@@ -24,7 +24,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 C="--locked --offline --quiet"
-LINUX_GRUPPEN="rechnen protokoll knoten klient"
+LINUX_GRUPPEN="rechnen protokoll knoten pruefstand klient"
 
 gruppe() {
   case "$1" in
@@ -39,8 +39,13 @@ gruppe() {
                      TOKENOMICS/myl-tokenomics VERIFICATION/myl-verifier STORAGE/myl-store
                      GATEWAY/myl-gateway SIMULATION/myl-simulation AGENT_LAYER/myl-agent
                      SYSTEM/golemos/einrichten GOVERNANCE/myl-governance" ;;
-    # Der Knoten und der Pruefstand, der auf ihm aufsetzt.
-    knoten) echo "NODE/myl-node TESTCLIENT/myl-testclient" ;;
+    # Der Knoten, und getrennt der Pruefstand, der auf ihm aufsetzt.
+    # ⚑ Getrennt seit 2026-12-04: Mit Bloecken von rund 7,4 KB (ML-DSA-87)
+    # braucht allein der Netzlauf des Pruefstands (15 Knoten, ueber 4 500
+    # Bloecke) auf einem M5 Pro 18 Minuten; zusammen mit dem Knoten riss die
+    # Gruppe zweimal die Grenze von 60 Minuten.
+    knoten) echo "NODE/myl-node" ;;
+    pruefstand) echo "TESTCLIENT/myl-testclient" ;;
     # Was ein Mensch anfasst; braucht unter Linux die Bibliotheken des Fensters.
     klient) echo "AGENT_LAYER/local-agent CLIENT/myl-senses CLIENT/myl-scan CLIENT/myl-module
                   CLIENT/myl-freigabe CLIENT/myl-console CLIENT/myl-client CLIENT/myl-oberflaeche" ;;

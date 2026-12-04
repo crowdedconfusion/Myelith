@@ -1,6 +1,6 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.253.1 (`myl-client` 0.146.0, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
+> **Version:** 0.253.2 (`myl-client` 0.146.0, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
 > **Datum:** 2026-12-04
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
@@ -210,6 +210,10 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.253.2 (2026-12-04): Freigeben in einem Befehl (`SYSTEM/install/freigeben.sh`)
+
+- Neu `SYSTEM/install/freigeben.sh <titeldatei>`: Commit mit Ed25519-Signatur, Prüfung gegen `freigabeschluessel`, Tag `freigabe/<commit>` mit ML-DSA-87 und SLH-DSA, dessen Prüfung, dann `git push --atomic` von Commit und Tag. Bricht vor dem Push ab, wenn eine Prüfung scheitert, nicht auf `main` gearbeitet wird oder die Geheimdatei fehlt (Laufwerk nicht eingehängt); baut den Prüfer, falls er fehlt. Der Pfad der Geheimdatei steht im Klon (`git config myelith.pqgeheimdatei`), nicht im Repositorium. Ersetzt die lange Befehlszeile; `SYSTEM/install/README.md` beschreibt es.
 
 ### v0.253.1 (2026-12-04): `freigabe.ps1` lässt ohne startbaren Prüfer nichts herein
 

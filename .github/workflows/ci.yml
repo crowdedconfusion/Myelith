@@ -186,7 +186,7 @@ jobs:
       - name: "Sicherheitskopie: Selbsttest der Regeln"
         run: python3 SYSTEM/install/sicherung.py --selbsttest
 
-  # ── Die Kisten unter Linux, in vier Gruppen ─────────────────────────
+  # ── Die Kisten unter Linux, in fuenf Gruppen ────────────────────────
   #
   # Clippy und Proben je Kiste, offline aus dem Vorrat; welche Kiste in
   # welcher Gruppe steht und was je Kiste laeuft, sagt `.github/ci/kisten.sh`.
@@ -198,7 +198,8 @@ jobs:
   #   Laeufen.
   #   Die Grenze steht bei 60 Minuten: Die Gruppe `knoten` brauchte am
   #   2026-11-25 38:52 und im naechsten Lauf mehr als 40, ohne dass eine
-  #   Probe rot war.
+  #   Probe rot war. Seit 2026-12-04 steht der Pruefstand in einer eigenen
+  #   Gruppe: Mit den groesseren Bloecken riss `knoten` zweimal die 60.
   kisten:
     name: Kisten ${{ matrix.gruppe }} (Linux)
     runs-on: ubuntu-latest
@@ -206,7 +207,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gruppe: [rechnen, protokoll, knoten, klient]
+        gruppe: [rechnen, protokoll, knoten, pruefstand, klient]
     # In der CI liegt kein Modell. Die Erlaubnis, Proben mit Gewichten zu
     # ueberspringen, steht deshalb fuer den ganzen Job; ohne sie schlaegt
     # ein fehlendes Modell fehl, statt still abzuspringen (Fund 113).
@@ -238,7 +239,7 @@ jobs:
           (cd INTEGER_LLM/conformance && ./run.sh reference)
 
       - name: Konformitaetswert (Linux, x86_64)
-        if: matrix.gruppe == 'knoten'
+        if: matrix.gruppe == 'pruefstand'
         run: .github/ci/kisten.sh konformitaet "x86_64/Linux"
 
   # ── Das Netz unter Laufzeit und Verlust (2026-10-22) ────────────────

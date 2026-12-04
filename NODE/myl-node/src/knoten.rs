@@ -8991,8 +8991,15 @@ impl Knoten {
             z.bytes += borsh::object_length(&b).unwrap_or(usize::MAX / 2);
             z.bloecke.push(b);
         }
-        let mehr = geliefert >= angefragt;
         let letzte = z.ab + z.bloecke.len() as u64;
+        // ⚑ **Mehr da, wenn die Lieferung voll war oder die gemeldete Höhe
+        // noch nicht erreicht ist** (2026-12-04). 📌 Seit die Gegenstelle nach
+        // Bytes kürzt ([`crate::nachschub::LIEFERUNG_HOECHSTENS_BYTES`]),
+        // kommen von 512 verlangten Blöcken rund 17; „voll“ allein hiess dann
+        // nie mehr, und die Suche gab einen längeren Zweig auf, bevor er die
+        // eigene Höhe überholte (Prüfstand: ein Knoten blieb 134 Blöcke
+        // zurück).
+        let mehr = geliefert > 0 && (geliefert >= angefragt || letzte <= z.ziel);
         let eintrag = |art: &str| {
             Eintrag::neu(art).text("bei", von.to_string()).zahl("ab", z.ab as i64).zahl("bloecke", z.bloecke.len() as i64).zahl("ziel", z.ziel as i64)
         };

@@ -606,12 +606,21 @@ geholt; das braucht **git ab 2.29** (Oktober 2020). Mit älterem git
 scheitert der Abruf, und die Prüfung weist ab: Es kommt nichts Ungeprüftes
 herein, aber auch kein Update, bis git neuer ist.
 
-Freigeben (auf der Maschine mit dem verschlüsselten Laufwerk, nach dem
-Commit und vor dem Push):
+Freigeben (auf der Maschine mit dem verschlüsselten Laufwerk) in einem Zug:
 
 ```sh
-myl-freigabe signieren <geheimdatei>
-git push --atomic origin main refs/tags/freigabe/$(git rev-parse HEAD)
+sh SYSTEM/install/freigeben.sh <titeldatei>
+```
+
+`freigeben.sh` legt den Commit mit Ed25519-Signatur an, prüft ihn gegen
+`freigabeschluessel`, signiert das Tag `freigabe/<commit>` mit ML-DSA-87
+und SLH-DSA, prüft es gegen `freigabeschluessel-pq` und schiebt Commit und
+Tag gemeinsam (`git push --atomic`). Scheitert eine Prüfung, bricht es vor
+dem Push ab. Den Pfad der Geheimdatei liest es aus dem Klon, nicht aus dem
+Repositorium; einmal je Klon:
+
+```sh
+git config myelith.pqgeheimdatei <geheimdatei>
 ```
 
 Einen Satz anlegen: `myl-freigabe schluessel <name> <geheimdatei>`. Die

@@ -1,6 +1,6 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.142.1
+> **Version:** 0.142.2
 > **Datum:** 2026-12-04
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
@@ -360,6 +360,11 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.142.2 (2026-12-04): Die Zweigsuche liest eine nach Bytes gekürzte Lieferung richtig (`myl-node` 0.142.2)
+
+- 📌 **Befund der CI nach 0.142.1** (Gruppe `knoten` nach 60 Minuten abgebrochen) und lokal im Netzlauf des Prüfstands (`tests/netzlauf.rs`, 15 Knoten): Ein Knoten blieb zu Beginn von Epoche 2 134 Blöcke zurück. Die Zweigsuche verlangt bis zu 512 Blöcke und nahm „es kommt mehr“ nur bei einer vollen Lieferung an; seit die Gegenstelle auf 128 KiB kürzt (0.142.1), kommen davon rund 17. Damit gab sie einen längeren Zweig auf, bevor er die eigene Höhe überholte.
+- Jetzt heisst eine Lieferung „mehr da“, wenn sie voll war **oder** die von der Gegenstelle gemeldete Höhe noch nicht erreicht ist; eine leere Lieferung beendet die Suche weiter. Belegt: Netzlauf des Prüfstands grün (vorher rot), Knoten 558 Proben grün, Prüfstand 306, Clippy ohne Befund.
 
 ### v0.142.1 (2026-12-04): Nachholen in kleinen Lieferungen über mehrere Gegenstellen (`myl-node` 0.142.1)
 
