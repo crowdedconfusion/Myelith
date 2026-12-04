@@ -41,11 +41,12 @@ fn beleg_von(nr: u8) -> Belegart {
     let sk = probeschluessel(nr);
     let u = uebergang();
     let sig = sk
+        .bls
         .sign(&u.to_sign_bytes_mit_rolle(Rolle::Shard))
         .expect("unterschreiben");
     Belegart::PrimaerHatGerechnet(Schuldbeleg {
         uebergang: u,
-        schluessel: sk.public_key().expect("Schluessel"),
+        schluessel: sk.kennschluessel().expect("Schluessel"),
         signatur: sig,
     })
 }
@@ -110,11 +111,12 @@ fn ein_gefaelschter_beleg_schlachtet_nicht() {
     // die Unterschrift stammt von 5.
     let u = uebergang();
     let sig = probeschluessel(5)
+        .bls
         .sign(&u.to_sign_bytes_mit_rolle(Rolle::Shard))
         .expect("unterschreiben");
     let falsch = Belegart::PrimaerHatGerechnet(Schuldbeleg {
         uebergang: u,
-        schluessel: probeschluessel(3).public_key().expect("Schluessel"),
+        schluessel: probeschluessel(3).kennschluessel().expect("Schluessel"),
         signatur: sig,
     });
 

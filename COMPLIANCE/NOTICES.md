@@ -131,17 +131,17 @@ The artefacts are integer-converted derivative works of the base weights.
 
 ## 5. Rust-Kisten / Rust crates
 
-909 Pakete aus 30 Kisten, offline aus `SYSTEM/crates-vorrat`. In die
+928 Pakete aus 31 Kisten, offline aus `SYSTEM/crates-vorrat`. In die
 Freigabebündel gehen nur die, die das jeweilige Programm zieht.
 
-909 packages from 30 crates, offline from `SYSTEM/crates-vorrat`.
+928 packages from 31 crates, offline from `SYSTEM/crates-vorrat`.
 Release bundles contain only those the respective program pulls in.
 
 | Lizenz / licence | Pakete / packages |
 |---|---|
-| MIT OR Apache-2.0 | 418 |
+| MIT OR Apache-2.0 | 429 |
 | MIT | 185 |
-| Apache-2.0 OR MIT | 105 |
+| Apache-2.0 OR MIT | 113 |
 | MIT/Apache-2.0 | 43 |
 | Unicode-3.0 | 35 |
 | Zlib OR Apache-2.0 OR MIT | 21 |
@@ -185,8 +185,10 @@ Release bundles contain only those the respective program pulls in.
 | `ab_glyph_rasterizer` | 0.1.10 | Apache-2.0 | https://github.com/alexheretic/ab-glyph |
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://github.com/oyvindln/adler2 |
 | `aead` | 0.5.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| `aead` | 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | `aes` | 0.8.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-ciphers |
-| `aes-gcm` | 0.10.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/AEADs |
+| `aes` | 0.9.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-ciphers |
+| `aes-gcm` | 0.11.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/AEADs |
 | `ahash` | 0.8.12 | MIT OR Apache-2.0 | https://github.com/tkaitchuck/ahash |
 | `aho-corasick` | 1.1.5 | Unlicense OR MIT | https://github.com/BurntSushi/aho-corasick |
 | `alloc-no-stdlib` | 2.0.4 | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib |
@@ -194,6 +196,7 @@ Release bundles contain only those the respective program pulls in.
 | `android_system_properties` | 0.1.6 | MIT OR Apache-2.0 | https://github.com/nical/android_system_properties |
 | `anyhow` | 1.0.104 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
 | `anymap3` | 1.1.0 | BlueOak-1.0.0 OR MIT OR Apache-2.0 | https://github.com/reivilibre/anymap3 |
+| `argon2` | 0.6.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes |
 | `arrayvec` | 0.7.8 | MIT OR Apache-2.0 | https://github.com/bluss/arrayvec |
 | `asn1-rs` | 0.7.2 | MIT OR Apache-2.0 | https://github.com/rusticata/asn1-rs.git |
 | `asn1-rs-derive` | 0.6.0 | MIT OR Apache-2.0 | https://github.com/rusticata/asn1-rs.git |
@@ -224,7 +227,7 @@ Release bundles contain only those the respective program pulls in.
 | `bitflags` | 1.3.2 | MIT/Apache-2.0 | https://github.com/bitflags/bitflags |
 | `bitflags` | 2.13.1 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
-| `blake2` | 0.10.6 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
+| `blake2` | 0.11.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `block-buffer` | 0.12.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `block2` | 0.6.2 | MIT | https://github.com/madsmtm/objc2 |
@@ -261,8 +264,10 @@ Release bundles contain only those the respective program pulls in.
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/stream-ciphers |
 | `chacha20` | 0.9.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/stream-ciphers |
 | `chacha20poly1305` | 0.10.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305 |
+| `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/AEADs |
 | `chrono` | 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono |
 | `cipher` | 0.4.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| `cipher` | 0.5.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | `cmake` | 0.1.58 | MIT OR Apache-2.0 | https://github.com/rust-lang/cmake-rs |
 | `cmov` | 0.5.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | `color` | 0.3.3 | Apache-2.0 OR MIT | https://github.com/linebender/color |
@@ -272,6 +277,7 @@ Release bundles contain only those the respective program pulls in.
 | `concurrent-queue` | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/concurrent-queue |
 | `console` | 0.15.11 | MIT | https://github.com/console-rs/console |
 | `const-oid` | 0.10.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
+| `const-oid` | 0.10.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `const-oid` | 0.9.6 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/const-oid |
 | `const-str` | 0.4.3 | MIT | https://github.com/Nugine/const-str |
 | `convert_case` | 0.10.0 | MIT | https://github.com/rutrum/convert-case |
@@ -281,6 +287,7 @@ Release bundles contain only those the respective program pulls in.
 | `core-foundation-sys` | 0.8.7 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | `core-graphics` | 0.25.0 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | `core-graphics-types` | 0.2.0 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
+| `cpubits` | 0.1.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `cpufeatures` | 0.3.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `cpufeatures` | 0.3.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
@@ -305,10 +312,11 @@ Release bundles contain only those the respective program pulls in.
 | `cssparser-macros` | 0.6.1 | MPL-2.0 | https://github.com/servo/rust-cssparser |
 | `ctor` | 0.8.0 | Apache-2.0 OR MIT | https://github.com/mmastrac/rust-ctor |
 | `ctor-proc-macro` | 0.0.7 | Apache-2.0 OR MIT | https://github.com/mmastrac/rust-ctor |
+| `ctr` | 0.10.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes |
 | `ctr` | 0.9.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes |
-| `ctutils` | 0.4.5 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
+| `ctutils` | 0.4.8 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | `curve25519-dalek` | 4.1.3 | BSD-3-Clause | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek |
-| `curve25519-dalek` | 5.0.0 | BSD-3-Clause | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek |
 | `curve25519-dalek-derive` | 0.1.1 | MIT/Apache-2.0 | https://github.com/dalek-cryptography/curve25519-dalek |
 | `darling` | 0.20.11 | MIT | https://github.com/TedDriggs/darling |
 | `darling` | 0.24.1 | MIT | https://github.com/TedDriggs/darling |
@@ -326,6 +334,7 @@ Release bundles contain only those the respective program pulls in.
 | `defmt-parser` | 1.0.0 | MIT OR Apache-2.0 | https://github.com/knurling-rs/defmt |
 | `der` | 0.7.10 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/der |
 | `der` | 0.8.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
+| `der` | 0.8.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `der-parser` | 10.0.0 | MIT OR Apache-2.0 | https://github.com/rusticata/der-parser.git |
 | `deranged` | 0.5.8 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged |
 | `derive-new` | 0.7.0 | MIT | https://github.com/nrc/derive-new |
@@ -424,7 +433,7 @@ Release bundles contain only those the respective program pulls in.
 | `getrandom` | 0.2.17 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | `getrandom` | 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | `getrandom` | 0.4.3 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
-| `ghash` | 0.5.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
+| `ghash` | 0.6.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
 | `gio` | 0.18.4 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | `gio-sys` | 0.18.1 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | `glib` | 0.18.5 | MIT | https://github.com/gtk-rs/gtk-rs-core |
@@ -508,6 +517,7 @@ Release bundles contain only those the respective program pulls in.
 | `indicatif` | 0.17.11 | MIT | https://github.com/console-rs/indicatif |
 | `infer` | 0.19.0 | MIT | https://github.com/bojand/infer |
 | `inout` | 0.1.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
+| `inout` | 0.2.6 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `inventory` | 0.3.25 | MIT OR Apache-2.0 | https://github.com/dtolnay/inventory |
 | `ipconfig` | 0.3.4 | MIT/Apache-2.0 | https://github.com/liranringel/ipconfig |
 | `ipnet` | 2.12.1 | MIT OR Apache-2.0 | https://github.com/krisprice/ipnet |
@@ -604,8 +614,9 @@ Release bundles contain only those the respective program pulls in.
 | `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
 | `mio` | 1.2.2 | MIT | https://github.com/tokio-rs/mio |
 | `mio` | 1.2.3 | MIT | https://github.com/tokio-rs/mio |
+| `ml-dsa` | 0.1.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/signatures |
 | `ml-kem` | 0.3.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/KEMs |
-| `module-lattice` | 0.2.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/KEMs |
+| `module-lattice` | 0.2.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/KEMs |
 | `moka` | 0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 | https://github.com/moka-rs/moka |
 | `monostate` | 0.1.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/monostate |
 | `monostate-impl` | 0.1.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/monostate |
@@ -671,12 +682,14 @@ Release bundles contain only those the respective program pulls in.
 | `parking_lot` | 0.13.0 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | `parking_lot_core` | 0.10.0 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
+| `password-hash` | 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | `paste` | 1.0.15 | MIT OR Apache-2.0 | https://github.com/dtolnay/paste |
 | `pastey` | 0.2.3 | MIT OR Apache-2.0 | https://github.com/as1100k/pastey |
 | `pbkdf2` | 0.12.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2 |
 | `pem` | 3.0.6 | MIT | https://github.com/jcreekmore/pem-rs.git |
 | `peniko` | 0.6.1 | Apache-2.0 OR MIT | https://github.com/linebender/peniko |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ |
+| `phc` | 0.6.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `phf` | 0.13.1 | MIT | https://github.com/rust-phf/rust-phf |
 | `phf_codegen` | 0.13.1 | MIT | https://github.com/rust-phf/rust-phf |
 | `phf_generator` | 0.13.1 | MIT | https://github.com/rust-phf/rust-phf |
@@ -685,7 +698,7 @@ Release bundles contain only those the respective program pulls in.
 | `pic-scale` | 0.7.12 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/pic-scale |
 | `pin-project` | 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project |
 | `pin-project-internal` | 1.1.13 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | `pkcs8` | 0.10.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/pkcs8 |
 | `pkcs8` | 0.11.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `pkg-config` | 0.3.33 | MIT OR Apache-2.0 | https://github.com/rust-lang/pkg-config-rs |
@@ -695,8 +708,9 @@ Release bundles contain only those the respective program pulls in.
 | `png` | 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | `polling` | 3.11.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/polling |
 | `poly1305` | 0.8.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
+| `poly1305` | 0.9.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
 | `polycool` | 0.4.0 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo |
-| `polyval` | 0.6.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
+| `polyval` | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic |
 | `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic-util |
 | `potential_utf` | 0.1.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
@@ -796,6 +810,7 @@ Release bundles contain only those the respective program pulls in.
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | `sha2` | 0.11.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | `sha3` | 0.11.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
+| `shake` | 0.1.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/XOFs |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | `signal-hook` | 0.3.18 | Apache-2.0/MIT | https://github.com/vorner/signal-hook |
 | `signal-hook-mio` | 0.2.5 | MIT OR Apache-2.0 | https://github.com/vorner/signal-hook |
@@ -810,10 +825,11 @@ Release bundles contain only those the respective program pulls in.
 | `skrifa` | 0.44.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | `skrifa` | 0.49.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | `slab` | 0.4.12 | MIT | https://github.com/tokio-rs/slab |
+| `slh-dsa` | 0.2.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/signatures |
 | `smallvec` | 1.15.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-smallvec |
 | `smallvec` | 1.16.0 | MIT OR Apache-2.0 | https://github.com/servo/rust-smallvec |
 | `smallvec` | 1.16.5 | MIT OR Apache-2.0 | https://github.com/servo/rust-smallvec |
-| `snow` | 0.10.0 | Apache-2.0 OR MIT | https://github.com/mcginty/snow |
+| `snow` | 0.10.2 | Apache-2.0 OR MIT | https://github.com/mcginty/snow |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/socket2 |
 | `softbuffer` | 0.4.8 | MIT OR Apache-2.0 | https://github.com/rust-windowing/softbuffer |
 | `soup3` | 0.5.0 | MIT | https://gitlab.gnome.org/World/Rust/soup3-rs |
@@ -821,7 +837,9 @@ Release bundles contain only those the respective program pulls in.
 | `spin` | 0.9.9 | MIT | https://github.com/mvdnes/spin-rs.git |
 | `spki` | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/spki |
 | `spki` | 0.8.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
+| `spki` | 0.8.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `spm_precompiled` | 0.1.4 | Apache-2.0 | https://github.com/huggingface/spm_precompiled |
+| `sponge-cursor` | 0.1.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/stable_deref_trait |
 | `static_assertions` | 1.1.0 | MIT OR Apache-2.0 | https://github.com/nvzqz/static-assertions-rs |
 | `strength_reduce` | 0.2.4 | MIT OR Apache-2.0 | http://github.com/ejmahler/strength_reduce |
@@ -934,6 +952,7 @@ Release bundles contain only those the respective program pulls in.
 | `unicode-width` | 0.2.3 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-width |
 | `unicode_categories` | 0.1.1 | MIT OR Apache-2.0 | https://github.com/swgillespie/unicode-categories |
 | `universal-hash` | 0.5.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| `universal-hash` | 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | `unsigned-varint` | 0.8.0 | MIT | https://github.com/paritytech/unsigned-varint |
 | `untrusted` | 0.9.0 | ISC | https://github.com/briansmith/untrusted |
 | `url` | 2.5.9 | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
@@ -1098,6 +1117,7 @@ Release bundles contain only those the respective program pulls in.
 |---|---|---|---|---|
 | [WikiText-2 (wikitext-2-raw-v1, Testsplit)](https://huggingface.co/datasets/Salesforce/wikitext) | Kalibrierung der ganzzahligen Skalen und Messung der Perplexitaet; kein Training | CC-BY-SA-3.0 oder GFDL | vom Einrichtungsskript geholt / fetched by the setup script | 2026-09-25, Hugging-Face-API (license=cc-by-sa-3.0, gfdl) |
 | [BIP-39-Wortliste, englisch (bip-0039/english.txt)](https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt) | Wiederherstellungswoerter der Testwallets im Client (zwoelf Woerter nach BIP-39), unveraendert; SHA-256 2f5eed53…dbda | MIT | mitgeliefert / shipped | 2026-10-26, Kopf von bip-0039.mediawiki (License: MIT), Abdruck gegen die Probe in myl-client |
+| [NIST-ACVP-Testvektoren (ML-DSA-87, SLH-DSA-SHAKE-256s, ML-KEM-1024), Auszug](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files) | Proben, die die gesperrten Fassungen von ml-dsa, slh-dsa und ml-kem an FIPS 203, 204 und 205 binden (CLIENT/myl-freigabe/tests/acvp, NETWORKING/myl-siegel/tests/acvp); kein Teil eines Programms | NIST-Software-Hinweis (Werk der US-Bundesverwaltung, in den USA nicht urheberrechtlich geschuetzt; Weitergabe mit Hinweis, Aenderungen benannt, NIST als Quelle genannt) | mitgeliefert / shipped | 2026-12-04, Abschnitt License der README des Repositoriums; Hinweis und Aenderungen in den README.md der beiden Ordner |
 
 ## 7. Medien / Media
 

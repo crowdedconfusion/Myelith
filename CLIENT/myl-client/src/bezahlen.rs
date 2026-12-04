@@ -99,6 +99,8 @@ pub fn gebuehr(stand: &Kontostand, anweisung: &Anweisung) -> u64 {
         max_gebuehr: 0,
         anweisung: anweisung.clone(),
         signatur: myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]),
+        absender_pq: myl_types::pq::MlDsaSchluessel::aus_bytes(&[0; myl_types::pq::ML_DSA_87_PK_LEN]).expect("feste Laenge"),
+        signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("feste Laenge"),
     };
     stand.grundpreis_je_byte.saturating_mul(muster.gebuehreneinheiten())
 }
@@ -193,7 +195,7 @@ pub fn ueberweisen(leitung: &Knotenleitung, w: &Wallet, vorschau: &Ueberweisungs
 /// **Der Auftrag zu einer Vorschau**, für ein kaltes Wallet (CLIENT 7.12):
 /// dieselbe Nonce, derselbe Netzwert, dieselbe Gebührengrenze, die ein
 /// warmes Wallet unterschriebe.
-pub fn ueberweisung_als_auftrag(vorschau: &Ueberweisungsvorschau, absender: myl_types::bls::BlsPublicKey) -> Result<crate::kalt::Auftrag, String> {
+pub fn ueberweisung_als_auftrag(vorschau: &Ueberweisungsvorschau, absender: myl_types::pq::Kennschluessel) -> Result<crate::kalt::Auftrag, String> {
     if Address::aus_schluessel(&absender) != vorschau.von {
         return Err("Der Schlüssel gehört nicht zum Absender der Vorschau.".into());
     }
@@ -527,7 +529,7 @@ pub fn agentenordner() -> PathBuf {
 }
 
 /// Der Schlüssel eines Agenten; beim ersten Mal angelegt (`0600`).
-fn agentenschluessel(agent: &str) -> Result<myl_types::bls::BlsSecretKey, String> {
+fn agentenschluessel(agent: &str) -> Result<myl_types::pq::Schluesselbund, String> {
     wallet::name_pruefen(agent)?;
     let pfad = agentenordner().join(format!("{agent}.key"));
     let ikm = match std::fs::read_to_string(&pfad) {
@@ -540,7 +542,9 @@ fn agentenschluessel(agent: &str) -> Result<myl_types::bls::BlsSecretKey, String
             ikm.to_vec()
         }
     };
-    myl_types::bls::BlsSecretKey::key_gen(&ikm).map_err(|_| "Agentenschlüssel nicht ableitbar".to_string())
+    // ⚑ Beide Schlüssel aus demselben Material (2026-12-04): Die Adresse des
+    //   Agenten folgt aus beiden.
+    myl_types::pq::Schluesselbund::aus_ausgangsmaterial(&ikm).map_err(|_| "Agentenschlüssel nicht ableitbar".to_string())
 }
 
 /// **Eröffnet einen Sitzungskontrakt für einen Agenten** und stellt ihm die
@@ -555,7 +559,7 @@ pub fn sitzung_eroeffnen(
     epochen: u64,
 ) -> Result<Sitzung, String> {
     let agent_sk = agentenschluessel(agent)?;
-    let agent_pk = agent_sk.public_key().map_err(|_| "Agentenschlüssel".to_string())?;
+    let agent_pk = agent_sk.kennschluessel().map_err(|_| "Agentenschlüssel".to_string())?;
     let stand = leitung.kontostand(&w.adresse)?;
     let empfaenger = vec![stand.betreiber];
     let kontrakt = Sitzungskontrakt {
@@ -574,7 +578,8 @@ pub fn sitzung_eroeffnen(
     getrandom::fill(&mut saat).map_err(|e| e.to_string())?;
     let beweis = myl_types::sitzung::empfaengerbeweis(&empfaenger, &stand.betreiber).ok_or("Empfängerbeweis")?;
     let vollmacht = myl_types::vollmacht::Vollmacht::ausstellen(
-        &agent_sk,
+        &agent_sk.bls,
+        &agent_pk.pq,
         vec![
             myl_types::vollmacht::Vorbehalt::NurSitzung(id),
             myl_types::vollmacht::Vorbehalt::GueltigBis(kontrakt.gueltig_bis),

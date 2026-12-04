@@ -1,7 +1,7 @@
 # VERIFICATION: wer falsch rechnet, fällt auf (`myl-verifier`)
 
-> **Version:** 0.30.0
-> **Datum:** 2026-11-18
+> **Version:** 0.30.2
+> **Datum:** 2026-12-04
 > **Status:** In Gebrauch: Redundanzvergleich (Stufe 1), Bisektionsspiel
 > (Stufe 2) mit Prüfmodul, Schiedsrunde in der Kette und Bestrafung;
 > Nachrechnen als Prefill, Prüfung der Tokenwahl; Sicherheitssimulationen
@@ -129,6 +129,15 @@ gegen zwei eingebaute Fehler geeicht worden (Grenzverschiebung um eins,
 umgedrehter Vergleich); beide fliegen auf.
 
 ## Changelog
+
+### v0.30.2 (2026-12-04): Belege mit dem Kennschlüssel (`myl-verifier` 0.30.2)
+
+- Schuld- und Anfechtungsbelege nennen den Kennschlüssel (BLS und Fingerabdruck des ML-DSA-Schlüssels), aus dem die Kennung folgt; geprüft wird weiter die BLS-Unterschrift. Proben angepasst (SHARED_TYPES 0.78.0).
+
+### v0.30.1 (2026-12-04): `pin-project-lite` 0.2.19 (`myl-verifier` 0.30.1)
+
+- `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19.
+- Proben ohne Netz gegen das Lager grün.
 
 ### v0.30.0 (2026-11-25): Eine Sitzung einmal nachrechnen (Fund 729, `myl-verifier` 0.30.0)
 

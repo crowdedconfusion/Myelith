@@ -343,7 +343,7 @@ pub fn zu_messen(zustand: &LedgerState, ich: &MinerId) -> Vec<(u32, myl_types::m
     let Some(pod) = zuteilung.pods.iter().find(|p| p.mitglieder().any(|m| m.miner_id == *ich)) else {
         return Vec::new();
     };
-    pod.shards.iter().filter(|s| s.miner.miner_id != *ich).map(|s| (pod.pod_index, s.miner)).collect()
+    pod.shards.iter().filter(|s| s.miner.miner_id != *ich).map(|s| (pod.pod_index, s.miner.clone())).collect()
 }
 
 /// **Wer diesen Knoten misst**: alle anderen Mitglieder seines Pods, die
@@ -354,7 +354,7 @@ pub fn messende(zustand: &LedgerState, ich: &MinerId) -> Vec<myl_types::miner::M
     let Some(pod) = zuteilung.pods.iter().find(|p| p.mitglieder().any(|m| m.miner_id == *ich)) else {
         return Vec::new();
     };
-    pod.mitglieder().filter(|m| m.miner_id != *ich).copied().collect()
+    pod.mitglieder().filter(|m| m.miner_id != *ich).cloned().collect()
 }
 
 /// **Darf `von` diesem Knoten eine Zeitprobe stellen?** Nur, wenn es ein
@@ -405,7 +405,7 @@ impl Fristsammlung {
         }
         let reg = zustand.miner.get(&zeugnis.zeuge)?;
         let probe = Fristmeldung { epoche, pod, gemeldeter, zeugnisse: Vec::new() };
-        if !zeugnis.ist_vom_zeugen(&reg.schluessel, &probe) {
+        if !zeugnis.ist_vom_zeugen(&reg.kennschluessel(), &probe) {
             return None;
         }
         let frist = frist_des_mitglieds(zustand, pod, &gemeldeter)?;
@@ -736,13 +736,13 @@ mod tests {
         let zuteilung = crate::kette::Kette::zuteilung_der_laufenden_epoche(&z);
         let pod = &zuteilung.pods[0];
         let ich = pod.shards[0].miner.miner_id;
-        let mitglieder: Vec<_> = pod.mitglieder().copied().collect();
+        let mitglieder: Vec<_> = pod.mitglieder().cloned().collect();
         assert!(mitglieder.len() >= 2);
         for m in mitglieder.iter().filter(|m| m.miner_id != ich) {
-            let aktuell = z.miner[&m.miner_id];
+            let aktuell = z.miner[&m.miner_id].clone();
             assert!(misst_mich(&z, &ich, &peer(&aktuell)), "ein Mitglied darf messen");
         }
-        let eigen = z.miner[&ich];
+        let eigen = z.miner[&ich].clone();
         assert!(!misst_mich(&z, &ich, &peer(&eigen)), "sich selbst misst niemand");
         let fremd = libp2p::PeerId::random();
         assert!(!misst_mich(&z, &ich, &fremd), "ein Fremder darf keine Zeitprobe stellen");
@@ -769,7 +769,7 @@ mod tests {
         let nummer = |m: &MinerId| (0..6u8).find(|w| MinerId::new(*crate::kette::probekonto(*w).as_bytes()) == *m).unwrap();
         let zeugen: Vec<MinerId> = pod.mitglieder().map(|m| m.miner_id).filter(|m| *m != gemeldeter).collect();
         let zeugnis = |m: &MinerId, us: u64| {
-            Fristzeugnis::neu(&crate::kette::probeschluessel(nummer(m)), *m, z.epoch, pod.pod_index, &gemeldeter, us)
+            Fristzeugnis::neu(&crate::kette::probeschluessel(nummer(m)).bls, *m, z.epoch, pod.pod_index, &gemeldeter, us)
                 .expect("Zeugnis")
         };
         let mut s = Fristsammlung::default();

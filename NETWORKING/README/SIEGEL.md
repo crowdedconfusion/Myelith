@@ -1,7 +1,7 @@
 # networking / siegel (`myl-siegel`)
 
-> **Version:** 0.3.0
-> **Datum:** 2026-10-23
+> **Version:** 0.6.0
+> **Datum:** 2026-12-04
 > **Status:** Der vertrauliche Sitzungskanal, aus `myl-net` herausgelöst
 > (B6-4). **57 Tests grün** (gezählt am 2026-10-24).
 
@@ -9,8 +9,14 @@
 
 Ende-zu-Ende-verschlüsselte Sitzungen zwischen zwei Endpunkten
 (Whitepaper Kap. 9.2): hybrider Schlüsselaustausch aus **X25519** und
-**ML-KEM-768**, abgeleitet über HKDF-SHA256, versiegelt mit
+**ML-KEM-1024** (Verfahren 2, seit 2026-12-04; vorher ML-KEM-768), abgeleitet über HKDF-SHA256, versiegelt mit
 **ChaCha20-Poly1305**.
+
+⚑ **Die Ankündigung trägt zwei Signaturen** (seit 2026-12-04): BLS und
+ML-DSA-87 über dieselbe Botschaft, beide Pflicht. Der Endpunkt folgt aus
+beiden Schlüsseln (dieselbe Ableitung wie `MinerId` und `Address`); mit BLS
+allein wäre nach einem Bruch des Pairings ein Mittelsmann möglich gewesen,
+und ML-KEM-1024 wäre umgangen, ohne angegriffen zu sein.
 
 ⚑ **Kein Transport.** Wer die Bytes bewegt, entscheidet der Aufrufer.
 Diese Kiste kennt kein libp2p, kein tokio und kein `async`.

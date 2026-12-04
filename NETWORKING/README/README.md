@@ -1,7 +1,7 @@
 # NETWORKING: das Netz zwischen den Knoten (`myl-net`, `myl-siegel`)
 
-> **Version:** 0.30.1
-> **Datum:** 2026-11-25
+> **Version:** 0.32.0 (`myl-net` 0.30.3, `myl-siegel` 0.6.0)
+> **Datum:** 2026-12-04
 > **Status:** In Gebrauch im Knoten: Gegenstellen finden (Einstiegsliste,
 > Kademlia, mDNS, Adressen mit Namen), Gossip, das nur Geprüftes
 > weitergibt, ein Anfragekanal, Latenzmessung mit Attesten,
@@ -108,6 +108,23 @@ NETWORKING/
 ```
 
 ## Changelog
+
+### v0.32.0 (2026-12-04): Die Ankündigung mit BLS und ML-DSA-87 (`myl-siegel` 0.6.0, `myl-net` 0.30.3)
+
+- ⚑ `Epochenankuendigung` trägt `pq_schluessel` und `signatur_pq`; beide Unterschriften sind Pflicht, im Kontext `myelith-ankuendigung`. Mit BLS allein wäre nach einem Bruch des Pairings ein Mittelsmann möglich, und ML-KEM-1024 wäre umgangen, ohne angegriffen zu sein. `DST_EPOCHENPUNKT` v2 (der Fingerabdruck steht in der Botschaft). Der Endpunkt folgt aus beiden Schlüsseln (`endpunkt_aus_schluessel(&Kennschluessel)`), dieselbe Ableitung wie `MinerId`.
+- Eine Ankündigung wiegt 8 972 Byte (Deckel der Ortsleitung 12 288).
+- Proben: `eine_ankuendigung_braucht_beide_unterschriften` (fremdes und gekipptes ML-DSA-Bein, der Mittelsmann mit eigenem ML-DSA-Schlüssel und der BLS-Unterschrift des Opfers landet bei einem anderen Endpunkt), Aufbau der Botschaft mit Fingerabdruck festgenagelt.
+
+### v0.31.0 (2026-12-04): Sitzungen mit ML-KEM-1024, Verfahren 2 (`myl-siegel` 0.5.0, `myl-net` 0.30.2)
+
+- **Anlass:** Die gemeinsame Warnung von NSA, CISA und ONCD vom 2026-12-02 vor Entdeckungen gegen eingesetzte Kryptografie nennt Kurven unter P-384, also auch X25519. Dann trägt die Vertraulichkeit allein das KEM, und dann die höchste Stufe: ML-KEM-1024 (Kategorie 5, wie CNSA 2.0 sie verlangt und das CIRG am 2026-11-30 empfahl).
+- **Jetzt:** `VERFAHREN` = 2 heißt X25519 **und** ML-KEM-1024, HKDF-SHA256, ChaCha20-Poly1305. Kapselpunkt und Kapsel je 1 568 Byte (vorher 1 184 und 1 088). X25519 bleibt als zweites Bein im Schlüsselmaterial (32 Byte). Eine Botschaft mit Verfahren 1 (ML-KEM-768) wird als unbekanntes Verfahren abgewiesen, nicht herabgestuft; die Proben für fremde Verfahren prüfen genau das.
+- **Gegen die Norm gebunden:** `tests/acvp.rs` prüft die gesperrte `ml-kem` 0.3.2 gegen einen Auszug der offiziellen NIST-Vektoren (ACVP, FIPS 203): Schlüssel aus `d || z` (so leitet die Kiste ab), Kapseln, Entkapseln samt impliziter Ablehnung eines veränderten Chiffrats, Prüfung beider Schlüssel. Auszug und Prüfsummen der Quelldateien in `tests/acvp/ml-kem-1024.json`; jede Gegenprobe (ein Byte der Erwartung verändert) wird rot.
+- **Simulation** (`tests/simulation.rs`, voll mit `MYL_SIMULATION=voll`): Jedes Byte eines gültigen ML-KEM-1024-Chiffrats, mit drei Masken gekippt, ergibt einen anderen Schlüssel, und keine zwei Änderungen denselben; voller Lauf 64 Schlüsselpaare, 301 056 gekippte Chiffrate in 15 s. 📌 Die Stichprobe zog zuerst dieselbe Stelle zweimal und meldete das als gleichen Schlüssel; die Stellen sind jetzt eine Menge.
+- ⚠️ **Befund, offen:** Die Epochenankündigung ist mit BLS unterschrieben. Fällt BLS, ist ein aktiver Mittelsmann möglich, auch mit ML-KEM-1024; die Abhilfe (eine zweite Unterschrift mit ML-DSA-87) gehört zur Entscheidung über die Konsenssignaturen.
+- Geprüft: `myl-siegel` 62 + 5 Proben, `myl-net`, `myl-node`, `myl-pod` und `myl-testclient` gegen die neue Fassung. Dev-Abhängigkeit `serde_json` (im Lager).
+
+- **Sperrdatei von `myl-net` (0.30.2), am selben Tag:** RUSTSEC-2026-0626 (`snow` 0.10.0: ein gescheiterter Schritt des Noise-Handschlags setzt den Chiffrierzustand nicht zurück; Folge ist eine Störung ohne Anmeldung und möglicherweise ein Leck des verschlüsselten öffentlichen Schlüssels), behoben mit 0.10.2; `snow` zieht dabei den neuen RustCrypto-Stapel (`aead` 0.6, `aes-gcm` 0.11, `chacha20poly1305` 0.11) unter libp2p nach; `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19; RUSTSEC-2026-0620 (`curve25519-dalek`, Rechenfehler im AVX-512-Zweig): unter libp2p 5.0.0 auf 5.1.0; für 4.1.3 gibt es keine behobene Fassung, sie steht mit Begründung als einzige Ausnahme in `deny.toml` (betroffen nur mit nightly, gebaut wird stabil). Clippy und Proben ohne Netz gegen das Lager grün.
 
 ### v0.30.1 (2026-11-25): `url` 2.5.9 wegen RUSTSEC-2026-0592 (`myl-net` 0.30.1)
 

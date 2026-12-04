@@ -27,15 +27,24 @@
 //! Diese Datei ist der Ort, an dem das auffällt, bevor es passiert.
 
 use myl_node::stimmsatzdatei::Stimmberechtigter;
-use myl_types::bls::BlsSecretKey;
+use myl_types::pq::Schluesselbund;
+
+fn validator_mit(sk: &Schluesselbund, stake: u64) -> Stimmberechtigter {
+    Stimmberechtigter {
+        pubkey: sk.bls.public_key().expect("Schlüssel"),
+        pop: sk.bls.prove_possession().expect("Besitznachweis"),
+        stake,
+        pq: sk.pq.oeffentlich().clone(),
+    }
+}
 
 fn validator(saat: u8, stake: u64) -> Stimmberechtigter {
-    let sk = BlsSecretKey::key_gen(&[saat; 32]).expect("Schlüsselerzeugung");
-    Stimmberechtigter {
-        pubkey: sk.public_key().expect("Schlüssel"),
-        pop: sk.prove_possession().expect("Besitznachweis"),
-        stake,
-    }
+    validator_mit(&Schluesselbund::probe(saat), stake)
+}
+
+/// ⚑ Seit 2026-12-04 hängen beide an beiden Schlüsseln.
+fn kenn(v: &Stimmberechtigter) -> myl_types::pq::Kennschluessel {
+    myl_types::pq::Kennschluessel::neu(v.pubkey, &v.pq)
 }
 
 #[test]
@@ -45,7 +54,7 @@ fn die_minerid_des_stimmsatzes_ist_der_sitzungsendpunkt() {
     for saat in [1u8, 7, 42, 200] {
         let v = validator(saat, 1_000);
         let aus_dem_stimmsatz = v.kennung();
-        let aus_der_netzschicht = myl_net::endpunkt_aus_schluessel(&v.pubkey);
+        let aus_der_netzschicht = myl_net::endpunkt_aus_schluessel(&kenn(&v));
         assert_eq!(
             aus_der_netzschicht.bytes(),
             aus_dem_stimmsatz.as_bytes(),
@@ -61,8 +70,8 @@ fn verschiedene_schluessel_geben_verschiedene_endpunkte() {
     let a = validator(1, 1_000);
     let b = validator(2, 1_000);
     assert_ne!(
-        myl_net::endpunkt_aus_schluessel(&a.pubkey),
-        myl_net::endpunkt_aus_schluessel(&b.pubkey)
+        myl_net::endpunkt_aus_schluessel(&kenn(&a)),
+        myl_net::endpunkt_aus_schluessel(&kenn(&b))
     );
     assert_ne!(a.kennung(), b.kennung());
 }
@@ -72,12 +81,8 @@ fn eine_ankuendigung_wird_gegen_die_stimmsatz_kennung_geprueft() {
     // Der Weg, wie er im Betrieb läuft: Der Pod-Pfad nennt eine
     // MinerId, die Ankündigung kommt vom Netz, und geprüft wird gegen
     // genau diese MinerId. Ohne Register, ohne Zuordnungstabelle.
-    let sk = BlsSecretKey::key_gen(&[9u8; 32]).expect("Schlüsselerzeugung");
-    let v = Stimmberechtigter {
-        pubkey: sk.public_key().expect("Schlüssel"),
-        pop: sk.prove_possession().expect("Besitznachweis"),
-        stake: 1_000,
-    };
+    let sk = Schluesselbund::probe(9);
+    let v = validator_mit(&sk, 1_000);
     let aus_dem_pod_pfad = myl_net::Endpunkt::aus_bytes(*v.kennung().as_bytes());
 
     let epochenschluessel = myl_net::Epochenschluessel::probe(myl_types::ids::EpochId(9), [3u8; 32]);
@@ -93,7 +98,7 @@ fn eine_ankuendigung_wird_gegen_die_stimmsatz_kennung_geprueft() {
     );
 
     // Und ein anderer Validator kommt darüber nicht herein.
-    let fremd = BlsSecretKey::key_gen(&[10u8; 32]).expect("Schlüsselerzeugung");
+    let fremd = Schluesselbund::probe(10);
     let fremde = myl_net::Epochenankuendigung::neu(&fremd, &epochenschluessel).expect("ankündigen");
     assert!(fremde
         .pruefe(aus_dem_pod_pfad, myl_types::ids::EpochId(9))

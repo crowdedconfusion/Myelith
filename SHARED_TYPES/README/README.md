@@ -1,7 +1,7 @@
 # SHARED_TYPES: die gemeinsamen Typen (`myl-types`)
 
-> **Version:** 0.76.0
-> **Datum:** 2026-11-18
+> **Version:** 0.78.0
+> **Datum:** 2026-12-04
 > **Status:** In Gebrauch bei jeder Kiste des Protokolls: Hash,
 > Merkle-Baum, VRF (bitgenau gegen die Vektoren aus RFC 9381), BLS12-381
 > mit Aggregation und Besitznachweis, Erasure-Codierung über GF(2⁸),
@@ -48,6 +48,20 @@ SHARED_TYPES/
 ```
 
 ## Changelog
+
+### v0.78.0 (2026-12-04): ML-DSA-87 prüft und unterschreibt, die Kennung bindet beide Schlüssel (`myl-types` 0.78.0)
+
+- ⚑ **ML-DSA-87 gebaut** (`pq.rs`): `MlDsaSchluessel` (2 592 Byte, geteilt über `Arc`), `MlDsaSignatur` (4 627 Byte), beide Borsh ohne Längenvorsatz; `MlDsaGeheimnis` aus einer Saat von 32 Byte, deterministisch signiert; `gilt(kontext, botschaft, signatur)` nach FIPS 204 mit Kontext. Je Botschaftsart ein Kontext (`kontext::{PRUEFPUNKT, ERZEUGER, TRANSAKTION, ANKUENDIGUNG, SAAT}`); eine Unterschrift aus einem gilt in keinem anderen. Dieselbe Kiste und Fassung wie `myl-freigabe` (`ml-dsa` 0.1.2, dort mit den NIST-Vektoren).
+- ⚑ **Die Kennung aus beiden Schlüsseln:** `Address` und `MinerId` sind `SHA-256(DST ‖ BLS ‖ SHA3-256(ML-DSA))` (`Kennschluessel`), nicht mehr `SHA-256(BLS)`. Wer BLS bricht, kann keinen eigenen quantensicheren Schlüssel unter eine fremde Kennung schieben. Verworfen: den zweiten Schlüssel nachträglich eintragen (ein Wettlauf, den nach einem Bruch der Brecher gewinnt). Alle Kennungen ändern sich (Probelauf).
+- `Schluesselbund` (BLS und ML-DSA), `Doppelschluessel` (beide öffentlich, ganz). ⚑ Die ML-DSA-Saat folgt aus dem **Ausgangsmaterial** einer Schlüsseldatei (`SHA3-256` mit eigenem Trennzeichen), nie aus dem BLS-Skalar: Wer BLS bricht, hat den Skalar, nicht das Material.
+- `MinerRegistration::pq_schluessel` (angehängt, nicht mehr `Copy`). Zusage, Quittung, Anfechtung, Fristzeugnis, Schuldbeleg und Vollmacht prüfen gegen den Kennschlüssel (unterschrieben bleibt mit BLS). `MAX_ANKUENDIGUNG_BYTES` 12 288.
+- Proben mit Gegenprobe: Kontext, Botschaft, fremder Schlüssel, jedes gekippte Byte (Stichprobe über die ganze Länge), Borsh fester Länge, Kennung hängt an jedem Bein, Saat aus dem Material und nicht aus dem Skalar.
+
+### v0.77.0 (2026-12-04): Die Stufe `Beide` heißt UND, ML-DSA-87 statt -65 (`myl-types` 0.77.0)
+
+- ⚑ **`Signaturstufe::Beide` verlangt beide Signaturen** (UND). Bis hierher hieß es „jede der beiden gilt“ (ODER), und der Kommentar nannte es selbst die verwundbarste Stellung. Nach der Warnung von NSA, CISA und ONCD vom 2026-12-02 (Inventar: pairing-basierte Kryptografie) ist ein ODER-Fenster offen; unter UND ist `Beide` die stärkste Stellung. `akzeptiert` (ohne Aufrufer außerhalb der Datei) ist ersetzt durch `verlangt`, die Liste der Verfahren, die eine Stimme **alle** tragen muss.
+- **`Signaturverfahren::MlDsa87`** statt `MlDsa65` (FIPS 204, 2 592 und 4 627 Byte; Index im Drahtformat unverändert). Die höchste Stufe wie bei der Freigabe eines Stands; 21 Validatoren kosten 97 167 Byte je Zertifikat. Die Prüfung im Konsens ist weiterhin nicht gebaut (offene Entscheidung über die Kosten).
+- ⚠️ **Berichtigt:** `protocol.rs` und `vrf.rs` nannten ein „deterministisches ML-DSA-basiertes Signatur-Hash-VRF“ als späteren Kandidaten. ML-DSA- und SLH-DSA-Signaturen sind nicht eindeutig (der Prüfer sieht den Zufall nicht), taugen also nicht als VRF; der Kommentar sagt das jetzt.
 
 ### v0.76.0 (2026-11-23): Der Deckel je Bündel und die Grenze der Spurablage (`myl-types` 0.76.0)
 

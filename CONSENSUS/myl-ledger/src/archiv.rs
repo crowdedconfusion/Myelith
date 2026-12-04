@@ -568,6 +568,7 @@ mod tests {
                     zone: [GeoRegion::Europe, GeoRegion::Asia, GeoRegion::Africa][i as usize % 3],
                     schluessel: myl_types::bls::BlsPublicKey([0; 48]),
                     netzadresse: myl_types::latency_attest::PeerIdBytes([i; 32]),
+                    pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
                 },
             );
         }

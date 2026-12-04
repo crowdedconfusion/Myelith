@@ -639,12 +639,14 @@ impl ParameterRegistry {
             Abstimmungsfenster,
             Wert::Ganzzahl(crate::abstimmung::FENSTER_VORGABE),
         );
-        // Heute gilt nur BLS12-381, und es gibt kein zweites Verfahren.
-        // Der Parameter steht trotzdem, damit der Schalter eine Stellung
-        // hat und die Invariante etwas zu bewachen.
+        // ⚑ **`Beide` ab Genesis** (2026-12-04): Prüfpunktstimmen,
+        // Erzeugerunterschriften, Transaktionen und Ankündigungen tragen BLS
+        // **und** ML-DSA-87, beide Pflicht. Bis dahin stand hier „nur
+        // klassisch“, weil es kein zweites Verfahren gab. Der einzige
+        // erlaubte Schritt ist jetzt der nach `NurQuantensicher`.
         werte.insert(
             Signaturstufe,
-            Wert::Ganzzahl(myl_types::pq::Signaturstufe::NurKlassisch.zahl()),
+            Wert::Ganzzahl(myl_types::pq::Signaturstufe::Beide.zahl()),
         );
         // Design-Entscheidung 2026-08-13: 2 s.
         werte.insert(Blockzeit, Wert::Ganzzahl(2_000));

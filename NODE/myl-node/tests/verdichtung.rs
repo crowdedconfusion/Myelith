@@ -39,19 +39,22 @@ fn miner(b: u8) -> MinerRegistration {
 
 /// Die Kennung des Probekontos `b`.
 fn kennung(b: u8) -> MinerId {
-    MinerId::aus_schluessel(&probeschluessel(b).public_key().expect("Schlüssel"))
+    MinerId::aus_schluessel(&probeschluessel(b).kennschluessel().expect("Schlüssel"))
 }
 
 /// Ein Miner mit dem Schlüssel des Probekontos `b`, damit er belegen kann.
 fn miner_ab(b: u8, epoche: u64) -> MinerRegistration {
-    let pk = probeschluessel(b).public_key().expect("Schlüssel");
+    let bund = probeschluessel(b);
+    let k = bund.kennschluessel().expect("Schlüssel");
+    let pk = k.bls;
     MinerRegistration {
-        miner_id: MinerId::aus_schluessel(&pk),
+        miner_id: MinerId::aus_schluessel(&k),
         hardware_class: HardwareClass::MediumGpu,
         registration_epoch: epoche,
         zone: myl_types::node_metadata::GeoRegion::Europe,
         schluessel: pk,
         netzadresse: myl_types::latency_attest::PeerIdBytes([b; 32]),
+        pq_schluessel: bund.pq.oeffentlich().clone(),
     }
 }
 

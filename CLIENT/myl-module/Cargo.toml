@@ -1,6 +1,6 @@
 [package]
 name = "myl-module"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.99"
 description = "Module der Konsole: Protokoll, Beschreibung, Signatur und Wirt"
@@ -28,7 +28,7 @@ required-features = ["wirt"]
 # Konsole und Fenster; ein natives Modul bekommt keine Laufzeit mitgeliefert.
 [features]
 default = ["wirt"]
-wirt = ["dep:sha2", "dep:hex", "dep:ed25519-dalek", "dep:getrandom"]
+wirt = ["dep:sha2", "dep:hex", "dep:myl-freigabe"]
 wasm = ["wirt", "dep:wasmi"]
 
 [dependencies]
@@ -36,8 +36,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.10", optional = true }
 hex = { version = "0.4", optional = true }
-ed25519-dalek = { version = "2", optional = true }
-getrandom = { version = "0.2", optional = true }
+# ⚑ Die Signatur der Module ist seit 2026-12-04 ML-DSA-87 und SLH-DSA, beide
+# Pflicht; der Baustein ist derselbe wie bei der Freigabe eines Stands.
+myl-freigabe = { path = "../myl-freigabe", optional = true }
 # ⚑ **Genau diese Fassung** (2026-11-09): die 2.x hat einen neu geschriebenen
 # Kern, und hier laeuft fremder Code. Eine neue Fassung ist eine Entscheidung,
 # kein `cargo update`.

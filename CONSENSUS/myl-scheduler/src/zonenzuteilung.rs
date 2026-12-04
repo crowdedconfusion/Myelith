@@ -127,7 +127,7 @@ pub fn zonen_cluster(
 ) -> Vec<MinerCluster> {
     let mut nach_zone: BTreeMap<GeoRegion, Vec<MinerRegistration>> = BTreeMap::new();
     for m in miner {
-        nach_zone.entry(m.zone).or_default().push(*m);
+        nach_zone.entry(m.zone).or_default().push(m.clone());
     }
 
     let mut cluster = Vec::new();
@@ -335,6 +335,7 @@ mod tests {
             zone,
             schluessel: myl_types::bls::BlsPublicKey([0; 48]),
             netzadresse: myl_types::latency_attest::PeerIdBytes([0; 32]),
+            pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
         }
     }
 
@@ -359,7 +360,7 @@ mod tests {
         let ist_angreifer = |m: &MinerId| m.as_bytes()[0] >= 100;
         let epochen = 300u64;
         let zaehle = |angreifer: &[MinerRegistration]| -> (usize, usize) {
-            let register: Vec<MinerRegistration> = ehrlich.iter().chain(angreifer).copied().collect();
+            let register: Vec<MinerRegistration> = ehrlich.iter().chain(angreifer).cloned().collect();
             let mut ganz = 0;
             let mut vorn = 0;
             for e in 0..epochen {
@@ -440,7 +441,7 @@ mod tests {
             assert_eq!(alle, (1..=18u8).collect::<Vec<_>>(), "Saat {saat}: niemand fehlt, niemand doppelt");
             assert_eq!(z, zuteilung_der_epoche_mit_zusagen(&register, 5, &hash, 4, &podmodell, &zusage));
             // Die Gegenprobe: dieselbe Bildung ungeprüft.
-            let mit: Vec<MinerRegistration> = register.iter().copied().filter(|m| zusage(&m.miner_id).is_some()).collect();
+            let mit: Vec<MinerRegistration> = register.iter().filter(|&m| zusage(&m.miner_id).is_some()).cloned().collect();
             let roh = zuteilung_aus_saat(&mit, 5, &epochenseed(&hash, 5), 4, &HardwareClass::all());
             if roh.pods.iter().any(|p| !machbar(p)) {
                 gegenprobe += 1;
@@ -708,7 +709,7 @@ mod tests {
         let mut register: Vec<MinerRegistration> =
             (1..=6).map(|b| miner(b, GeoRegion::Europe, 0)).collect();
         let zu_spaet = miner(7, GeoRegion::Europe, 5); // Schluss ist e-2 = 3
-        register.push(zu_spaet);
+        register.push(zu_spaet.clone());
 
         let z = zuteilung_der_epoche(&register, 5, &hash(4), 4);
         let alle: Vec<MinerId> = z

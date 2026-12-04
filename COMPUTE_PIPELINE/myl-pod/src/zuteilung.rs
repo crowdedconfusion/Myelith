@@ -234,6 +234,7 @@ mod tests {
             zone: myl_types::node_metadata::GeoRegion::Europe,
             schluessel: myl_types::bls::BlsPublicKey([0; 48]),
             netzadresse: myl_types::latency_attest::PeerIdBytes([0; 32]),
+            pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
         }
     }
 

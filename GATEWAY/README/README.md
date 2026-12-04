@@ -1,7 +1,7 @@
 # GATEWAY: die Tür zum Netzmodell (`myl-gateway`)
 
-> **Version:** 0.17.0
-> **Datum:** 2026-11-26
+> **Version:** 0.18.0
+> **Datum:** 2026-12-04
 > **Status:** Die eigene Tür eines Knotens auf der Rückschleife
 > (Vorgabe `127.0.0.1:4160`): `/v1/models`, `/v1/completions` und
 > `/v1/chat/completions`. Zugang über eine Vollmacht aus einem
@@ -99,6 +99,15 @@ Sitzungen nicht denselben Wert bekommt und eine Bindung nicht
 übertragbar ist.
 
 ## Changelog
+
+### v0.18.0 (2026-12-04): Die Zugangsanfrage nennt den Kennschlüssel (`myl-gateway` 0.18.0)
+
+- `Zugangsanfrage::schluessel` und die Drahtform tragen den Kennschlüssel (BLS und Fingerabdruck des ML-DSA-Schlüssels, 80 Byte), aus dem die Adresse des Agenten folgt; unterschrieben wird weiter mit BLS. Vollmachten mit dem Fingerabdruck des Agenten. Proben angepasst.
+
+### v0.17.1 (2026-12-04): `pin-project-lite` 0.2.19 (`myl-gateway` 0.17.1)
+
+- `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19.
+- Proben ohne Netz gegen das Lager grün.
 
 ### v0.17.0 (2026-11-26): Ein übernommenes, gekürztes Ergebnis endet mit `length` (Fund 731, `myl-gateway` 0.17.0)
 

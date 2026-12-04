@@ -126,7 +126,7 @@ impl ProtokollValidator {
         let bekannt = self
             .erzeuger
             .read()
-            .map(|e| e.get(&s.kopf.erzeuger()) == Some(&s.kopf.schluessel))
+            .map(|e| e.get(&s.kopf.erzeuger()) == Some(&s.kopf.schluessel.bls))
             .unwrap_or(false);
         if !bekannt {
             return false;
@@ -290,7 +290,7 @@ mod tests {
     fn burn(n: u8, betrag: u64) -> Transaktion {
         Transaktion::signiere(
             &crate::kette::Kette::startwert(),
-            &myl_types::bls::BlsSecretKey::key_gen(&[n; 32]).expect("Schlüssel"),
+            &myl_types::pq::Schluesselbund::probe(n),
             0,
             Anweisung::Burn { betrag },
         )
@@ -421,7 +421,7 @@ mod tests {
             segment_id: myl_types::ids::SegmentId::new([1u8; 32]),
             first_divergence: 3,
             primary_miner: myl_types::ids::MinerId::new([1u8; 32]),
-            redundant_miner: myl_types::ids::MinerId::aus_schluessel(&pk),
+            redundant_miner: myl_types::ids::MinerId::aus_schluessel(&myl_types::pq::Kennschluessel::probe(pk)),
             primary_hash: Hash::sha256(b"a"),
             redundant_hash: Hash::sha256(b"b"),
             timestamp_ms: 1_700_000_000_000,
@@ -439,7 +439,7 @@ mod tests {
         let v = ProtokollValidator::mit(satz);
         let pk = crate::validatorsatz::probe_schluessel("alpha")
             .expect("Schlüssel")
-            .public_key()
+            .kennschluessel()
             .expect("Punkt");
         let c = myl_types::Challenge {
             segment_id: myl_types::ids::SegmentId::new([1u8; 32]),
@@ -521,7 +521,7 @@ mod tests {
             "ein unsigniertes Attest kam durch"
         );
 
-        a.sign(&crate::validatorsatz::probe_schluessel("alpha").unwrap()).unwrap();
+        a.sign(&crate::validatorsatz::probe_schluessel("alpha").unwrap().bls).unwrap();
         assert!(
             v.validate(GossipTopic::LatencyAttests, &borsh::to_vec(&a).unwrap()),
             "das eigene, gültig signierte Attest wurde abgewiesen"
@@ -549,16 +549,16 @@ mod tests {
     fn zeugenstuecke_nur_von_bekannten_erzeugern() {
         let sk = myl_types::bls::BlsSecretKey::key_gen(&[5u8; 32]).unwrap();
         let pk = sk.public_key().unwrap();
-        let stuecke = myl_consensus::zeuge::zerlegen(3, myl_types::Hash::sha256(b"b"), b"zeuge", pk, |m| sk.sign(m).ok()).unwrap();
+        let stuecke = myl_consensus::zeuge::zerlegen(3, myl_types::Hash::sha256(b"b"), b"zeuge", myl_types::pq::Kennschluessel::probe(pk), |m| sk.sign(m).ok()).unwrap();
         let bytes = borsh::to_vec(&stuecke[0]).unwrap();
         let liste = Erzeugerliste::default();
         let v = ProtokollValidator::default().mit_erzeugern(liste.clone());
         assert!(!v.validate(GossipTopic::Zeugen, &bytes), "niemand bekannt");
-        liste.write().unwrap().insert(myl_types::MinerId::aus_schluessel(&pk), pk);
+        liste.write().unwrap().insert(myl_types::MinerId::aus_schluessel(&myl_types::pq::Kennschluessel::probe(pk)), pk);
         assert!(v.validate(GossipTopic::Zeugen, &bytes));
         assert!(v.validate(GossipTopic::Zeugen, &bytes), "aus dem Zwischenspeicher");
         let fremd = myl_types::bls::BlsSecretKey::key_gen(&[6u8; 32]).unwrap();
-        let fremde = myl_consensus::zeuge::zerlegen(3, myl_types::Hash::sha256(b"b"), b"zeuge", fremd.public_key().unwrap(), |m| fremd.sign(m).ok()).unwrap();
+        let fremde = myl_consensus::zeuge::zerlegen(3, myl_types::Hash::sha256(b"b"), b"zeuge", myl_types::pq::Kennschluessel::probe(fremd.public_key().unwrap()), |m| fremd.sign(m).ok()).unwrap();
         assert!(!v.validate(GossipTopic::Zeugen, &borsh::to_vec(&fremde[0]).unwrap()), "fremder Erzeuger");
         let mut falsch = stuecke[0].clone();
         falsch.bytes.push(0);

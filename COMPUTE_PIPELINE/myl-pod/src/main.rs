@@ -273,11 +273,14 @@ fn endpunkt_aus_datei(datei: &str) -> [u8; 32] {
         eprintln!("[myl-pod] --knotenschluessel {datei}: kein Schlüssel");
         std::process::exit(1)
     };
-    let pk = myl_types::bls::BlsSecretKey::key_gen(&ikm).and_then(|k| k.public_key()).unwrap_or_else(|_| {
+    // ⚑ Beide Schlüssel aus dem Material, wie der Knoten sie bildet
+    //   (`Schluesselbund::aus_ausgangsmaterial`, 2026-12-04): Der Endpunkt
+    //   folgt aus beiden.
+    let k = myl_types::pq::Schluesselbund::aus_ausgangsmaterial(&ikm).and_then(|b| b.kennschluessel()).unwrap_or_else(|_| {
         eprintln!("[myl-pod] --knotenschluessel {datei}: nicht ableitbar");
         std::process::exit(1)
     });
-    *myl_siegel::endpunkt_aus_schluessel(&pk).bytes()
+    *myl_siegel::endpunkt_aus_schluessel(&k).bytes()
 }
 
 /// Der Shard-Prozess als Dienst (Fund 169).

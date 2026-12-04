@@ -175,18 +175,50 @@ pub fn erzeugernachricht_zum_hash(hash: &Hash) -> Vec<u8> {
 /// dieses Mitglieds ist. Die Kennung folgt daraus
 /// ([`Erzeugerunterschrift::erzeuger`]), ein zweites Feld dafür liesse sich
 /// abweichend füllen.
+///
+/// ⚑ **Zwei Unterschriften, beide Pflicht** (2026-12-04, E8a C2): BLS und
+/// ML-DSA-87 über dieselbe Botschaft, die zweite im Kontext
+/// [`myl_types::pq::kontext::ERZEUGER`]. Ohne das zweite Bein übernähme, wer
+/// BLS bricht, Erzeugerplätze (Inhalt und Reihenfolge der Blöcke). Beide
+/// Schlüssel kommen mit, aus demselben Grund wie oben: Die Kennung folgt aus
+/// beiden, und ohne den ML-DSA-Schlüssel liesse sich nichts prüfen.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Erzeugerunterschrift {
-    /// Der öffentliche Schlüssel des Erzeugers.
+    /// Der öffentliche BLS-Schlüssel des Erzeugers.
     pub schluessel: BlsPublicKey,
-    /// Die Unterschrift über [`Block::erzeugernachricht`].
+    /// Die BLS-Unterschrift über [`Block::erzeugernachricht`].
     pub signatur: BlsSignature,
+    /// Der ML-DSA-87-Schlüssel des Erzeugers.
+    pub pq_schluessel: myl_types::pq::MlDsaSchluessel,
+    /// Die ML-DSA-87-Unterschrift über dieselbe Botschaft.
+    pub signatur_pq: myl_types::pq::MlDsaSignatur,
 }
 
 impl Erzeugerunterschrift {
-    /// Die Kennung des Erzeugers: der Hash seines Schlüssels.
+    /// Unterschreibt `nachricht` mit beiden Schlüsseln.
+    pub fn neu(bund: &myl_types::pq::Schluesselbund, nachricht: &[u8]) -> Result<Self, myl_types::bls::BlsError> {
+        Ok(Self {
+            schluessel: bund.bls.public_key()?,
+            signatur: bund.bls.sign(nachricht)?,
+            pq_schluessel: bund.pq.oeffentlich().clone(),
+            signatur_pq: bund.pq.signiere(myl_types::pq::kontext::ERZEUGER, nachricht),
+        })
+    }
+
+    /// Der Kennschlüssel des Erzeugers.
+    pub fn kennschluessel(&self) -> myl_types::pq::Kennschluessel {
+        myl_types::pq::Kennschluessel::neu(self.schluessel, &self.pq_schluessel)
+    }
+
+    /// Die Kennung des Erzeugers: aus beiden Schlüsseln.
     pub fn erzeuger(&self) -> MinerId {
-        MinerId::aus_schluessel(&self.schluessel)
+        MinerId::aus_schluessel(&self.kennschluessel())
+    }
+
+    /// ⚑ **Tragen beide Unterschriften über `nachricht`?** (UND)
+    pub fn traegt(&self, nachricht: &[u8]) -> bool {
+        self.schluessel.verify(nachricht, &self.signatur)
+            && self.pq_schluessel.gilt(myl_types::pq::kontext::ERZEUGER, nachricht, &self.signatur_pq)
     }
 }
 
@@ -580,6 +612,24 @@ pub enum Anweisung {
         /// Sitznummer und Anteil.
         teile: Vec<(u64, BlsSignature)>,
     },
+    /// ⚑ **Festlegung fuer die hybride Saat der Epoche `epoche`** (E8b,
+    /// 2026-12-04): `SHA3-256(DST ‖ e ‖ Kennung ‖ r)`, im ersten Drittel der
+    /// Epoche davor. Als Transaktion mit BLS und ML-DSA-87 unterschrieben,
+    /// also auch nach einem Bruch von BLS nicht faelschbar. Angehaengt.
+    SaatFestlegen {
+        /// Die Zielepoche.
+        epoche: u64,
+        /// Die Festlegung.
+        festlegung: [u8; 32],
+    },
+    /// ⚑ **Aufdeckung des festgelegten Werts** (E8b), im letzten Drittel
+    /// der Epoche davor. Angehaengt.
+    SaatAufdecken {
+        /// Die Zielepoche.
+        epoche: u64,
+        /// Der Wert `r`.
+        wert: [u8; 32],
+    },
 }
 
 /// Die Bytes, über die der Absender unterschreibt.
@@ -592,18 +642,24 @@ pub enum Anweisung {
 ///
 /// **Und die Nummer steht mit darin**, sonst wäre dieselbe Unterschrift
 /// beliebig oft einlösbar.
+///
+/// ⚑ **Beide Schluessel des Absenders stehen darin** (2026-12-04, E8c): der
+/// BLS-Schluessel und der Fingerabdruck des ML-DSA-Schluessels, also genau
+/// das, woraus die Adresse folgt. Dieselben Bytes unterschreiben beide
+/// Verfahren.
 pub fn transaktionsbytes(
     netz: &Hash,
-    absender: &BlsPublicKey,
+    absender: &myl_types::pq::Kennschluessel,
     nonce: u64,
     max_gebuehr: u64,
     anweisung: &Anweisung,
 ) -> Vec<u8> {
     let kodiert = borsh::to_vec(anweisung).expect("Anweisung ist stets serialisierbar");
-    let mut msg = Vec::with_capacity(DST_TRANSAKTION.len() + 32 + 48 + 16 + kodiert.len());
+    let mut msg = Vec::with_capacity(DST_TRANSAKTION.len() + 32 + 48 + 32 + 16 + kodiert.len());
     msg.extend_from_slice(DST_TRANSAKTION);
     msg.extend_from_slice(netz.as_bytes());
-    msg.extend_from_slice(&absender.0);
+    msg.extend_from_slice(&absender.bls.0);
+    msg.extend_from_slice(&absender.pq);
     msg.extend_from_slice(&nonce.to_le_bytes());
     msg.extend_from_slice(&max_gebuehr.to_le_bytes());
     msg.extend_from_slice(&kodiert);
@@ -616,6 +672,9 @@ pub enum TransaktionsFehler {
     /// Die Unterschrift passt nicht zu Schlüssel, Kette, Nummer oder
     /// Anweisung.
     SignaturStimmtNicht,
+    /// ⚑ Die ML-DSA-87-Unterschrift passt nicht (2026-12-04). Unter UND
+    /// genügt die BLS-Unterschrift allein nicht.
+    QuantensichereSignaturStimmtNicht,
     /// Der öffentliche Schlüssel ist kein gültiger Gruppenpunkt.
     SchluesselUngueltig,
 }
@@ -624,6 +683,7 @@ impl std::fmt::Display for TransaktionsFehler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignaturStimmtNicht => write!(f, "Unterschrift stimmt nicht"),
+            Self::QuantensichereSignaturStimmtNicht => write!(f, "ML-DSA-Unterschrift stimmt nicht"),
             Self::SchluesselUngueltig => write!(f, "Schlüssel ist kein gültiger Gruppenpunkt"),
         }
     }
@@ -655,6 +715,14 @@ pub struct Transaktion {
     pub anweisung: Anweisung,
     /// Unterschrift über [`transaktionsbytes`].
     pub signatur: BlsSignature,
+    /// ⚑ **Der ML-DSA-87-Schlüssel des Absenders** (2026-12-04, E8c),
+    /// angehängt. Sein Fingerabdruck geht in die Adresse ein; ein anderer
+    /// Schlüssel ergibt ein anderes Konto.
+    pub absender_pq: myl_types::pq::MlDsaSchluessel,
+    /// ⚑ **Die ML-DSA-87-Unterschrift über dieselben Bytes**, im Kontext
+    /// [`myl_types::pq::kontext::TRANSAKTION`]. Beide sind Pflicht (UND):
+    /// Wer BLS bricht, bewegt damit kein Konto.
+    pub signatur_pq: myl_types::pq::MlDsaSignatur,
 }
 
 impl Transaktion {
@@ -664,34 +732,50 @@ impl Transaktion {
         Hash::sha256(&borsh::to_vec(self).unwrap_or_default())
     }
 
-    /// Das Konto, das belastet wird: `SHA-256` über den Schlüssel.
+    /// Der Kennschlüssel des Absenders: BLS und Fingerabdruck des ML-DSA-Schlüssels.
+    pub fn absender_kennschluessel(&self) -> myl_types::pq::Kennschluessel {
+        myl_types::pq::Kennschluessel::neu(self.absender, &self.absender_pq)
+    }
+
+    /// Das Konto, das belastet wird: die Kennung aus beiden Schlüsseln.
     ///
     /// **Abgeleitet und nicht angegeben** — siehe [`Anweisung`].
     pub fn absender_adresse(&self) -> Address {
-        Address::aus_schluessel(&self.absender)
+        Address::aus_schluessel(&self.absender_kennschluessel())
     }
 
     /// Unterschreibt eine Anweisung, ohne Grenze für die Gebühr.
     pub fn signiere(
         netz: &Hash,
-        schluessel: &myl_types::bls::BlsSecretKey,
+        schluessel: &myl_types::pq::Schluesselbund,
         nonce: u64,
         anweisung: Anweisung,
     ) -> Result<Self, myl_types::bls::BlsError> {
         Self::signiere_mit_grenze(netz, schluessel, nonce, u64::MAX, anweisung)
     }
 
-    /// Unterschreibt eine Anweisung mit einer Grenze für die Gebühr (G1).
+    /// Unterschreibt eine Anweisung mit einer Grenze für die Gebühr (G1),
+    /// mit beiden Schlüsseln über dieselben Bytes.
     pub fn signiere_mit_grenze(
         netz: &Hash,
-        schluessel: &myl_types::bls::BlsSecretKey,
+        schluessel: &myl_types::pq::Schluesselbund,
         nonce: u64,
         max_gebuehr: u64,
         anweisung: Anweisung,
     ) -> Result<Self, myl_types::bls::BlsError> {
-        let absender = schluessel.public_key()?;
-        let signatur = schluessel.sign(&transaktionsbytes(netz, &absender, nonce, max_gebuehr, &anweisung))?;
-        Ok(Self { absender, nonce, max_gebuehr, anweisung, signatur })
+        let kenn = schluessel.kennschluessel()?;
+        let bytes = transaktionsbytes(netz, &kenn, nonce, max_gebuehr, &anweisung);
+        let signatur = schluessel.bls.sign(&bytes)?;
+        let signatur_pq = schluessel.pq.signiere(myl_types::pq::kontext::TRANSAKTION, &bytes);
+        Ok(Self {
+            absender: kenn.bls,
+            nonce,
+            max_gebuehr,
+            anweisung,
+            signatur,
+            absender_pq: schluessel.pq.oeffentlich().clone(),
+            signatur_pq,
+        })
     }
 
     /// Wie viele Bytes die Gebühr zählt: die kodierte Transaktion.
@@ -701,7 +785,7 @@ impl Transaktion {
 
     /// ⚑ **Die Einheiten der Gebühr** (2026-10-28, Festlegung des
     /// Projektinhabers): Bytes plus [`PRUEFEINHEIT`] je Unterschrift.
-    /// Eine Transaktion trägt genau eine.
+    /// ⚑ Eine Transaktion trägt zwei (BLS und ML-DSA-87, seit 2026-12-04).
     ///
     /// ⚑ **Dazu je Prüfung, die die Anweisung selbst verlangt** (2026-11-03):
     /// eine Austeilung je Bindungspunkt und den Kenntnisnachweis,
@@ -714,16 +798,28 @@ impl Transaktion {
             Anweisung::SaatOffenlegen { .. } => 1,
             _ => 0,
         };
-        self.gebuehrenbytes().saturating_add(PRUEFEINHEIT.saturating_mul(pruefungen.saturating_add(1)))
+        self.gebuehrenbytes().saturating_add(PRUEFEINHEIT.saturating_mul(pruefungen.saturating_add(2)))
     }
 
-    /// Prüft die Unterschrift gegen diese Kette.
+    /// Die Bytes, über die beide Unterschriften gehen.
+    pub fn bytes_zum_signieren(&self, netz: &Hash) -> Vec<u8> {
+        transaktionsbytes(netz, &self.absender_kennschluessel(), self.nonce, self.max_gebuehr, &self.anweisung)
+    }
+
+    /// Prüft beide Unterschriften gegen diese Kette (UND).
     pub fn pruefe(self, netz: &Hash) -> Result<GepruefteTransaktion, TransaktionsFehler> {
-        let bytes = transaktionsbytes(netz, &self.absender, self.nonce, self.max_gebuehr, &self.anweisung);
+        let bytes = self.bytes_zum_signieren(netz);
         if !self.absender.verify(&bytes, &self.signatur) {
             return Err(TransaktionsFehler::SignaturStimmtNicht);
         }
+        if !self.pq_gilt(&bytes) {
+            return Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht);
+        }
         Ok(GepruefteTransaktion(self))
+    }
+
+    fn pq_gilt(&self, bytes: &[u8]) -> bool {
+        self.absender_pq.gilt(myl_types::pq::kontext::TRANSAKTION, bytes, &self.signatur_pq)
     }
 }
 
@@ -773,15 +869,18 @@ pub fn pruefe_alle_ausser(txs: &[Transaktion], netz: &Hash, schon: &dyn Fn(&Tran
 
 pub fn pruefe_alle(txs: &[Transaktion], netz: &Hash) -> Vec<Option<GepruefteTransaktion>> {
     if txs.len() >= 2 {
-        let bytes: Vec<Vec<u8>> = txs
-            .iter()
-            .map(|t| transaktionsbytes(netz, &t.absender, t.nonce, t.max_gebuehr, &t.anweisung))
-            .collect();
+        let bytes: Vec<Vec<u8>> = txs.iter().map(|t| t.bytes_zum_signieren(netz)).collect();
         let msgs: Vec<&[u8]> = bytes.iter().map(|b| b.as_slice()).collect();
         let pks: Vec<BlsPublicKey> = txs.iter().map(|t| t.absender).collect();
         let sigs: Vec<BlsSignature> = txs.iter().map(|t| t.signatur).collect();
         if myl_types::bls::verify_batch(&pks, &msgs, &sigs) {
-            return txs.iter().map(|t| Some(GepruefteTransaktion(t.clone()))).collect();
+            // ⚑ Das BLS-Bein trägt als Stapel; das ML-DSA-Bein wird je
+            // Transaktion geprüft (es aggregiert nicht, 0,06 ms je Stück).
+            return txs
+                .iter()
+                .zip(&bytes)
+                .map(|(t, b)| if t.pq_gilt(b) { Some(GepruefteTransaktion(t.clone())) } else { None })
+                .collect();
         }
     }
     txs.iter().map(|t| t.clone().pruefe(netz).ok()).collect()
@@ -898,10 +997,9 @@ impl Block {
         erzeugernachricht_zum_hash(&self.hash())
     }
 
-    /// Unterschreibt den Block als Erzeuger.
-    pub fn unterschreiben(&mut self, sk: &myl_types::bls::BlsSecretKey) -> Result<(), myl_types::bls::BlsError> {
-        let signatur = sk.sign(&self.erzeugernachricht())?;
-        self.unterschrift = Some(Erzeugerunterschrift { schluessel: sk.public_key()?, signatur });
+    /// Unterschreibt den Block als Erzeuger, mit beiden Schlüsseln.
+    pub fn unterschreiben(&mut self, bund: &myl_types::pq::Schluesselbund) -> Result<(), myl_types::bls::BlsError> {
+        self.unterschrift = Some(Erzeugerunterschrift::neu(bund, &self.erzeugernachricht())?);
         Ok(())
     }
 
@@ -918,7 +1016,7 @@ impl Block {
         let Some(u) = &self.unterschrift else {
             return Ok(None);
         };
-        if !u.schluessel.verify(&self.erzeugernachricht(), &u.signatur) {
+        if !u.traegt(&self.erzeugernachricht()) {
             return Err(UnterschriftTraegtNicht);
         }
         Ok(Some(u.erzeuger()))
@@ -969,7 +1067,7 @@ mod tests {
         let netz = Hash::sha256(b"netz");
         let txs: Vec<Transaktion> = (1..=8u8)
             .map(|i| {
-                let sk = myl_types::bls::BlsSecretKey::key_gen(&[i; 32]).expect("Schlüssel");
+                let sk = myl_types::pq::Schluesselbund::probe(i);
                 Transaktion::signiere(&netz, &sk, u64::from(i), Anweisung::Burn { betrag: 1 }).expect("signieren")
             })
             .collect();
@@ -990,13 +1088,13 @@ mod tests {
     /// veränderter Block noch ein untergeschobener Schlüssel kommen durch.
     #[test]
     fn die_unterschrift_des_erzeugers_traegt_und_bindet_den_block() {
-        let sk = myl_types::bls::BlsSecretKey::key_gen(&[3u8; 32]).expect("Schlüssel");
+        let sk = myl_types::pq::Schluesselbund::probe(3u8);
         let mut block = Block::new(test_meta());
         assert_eq!(block.erzeuger(), Ok(None), "unsigniert ist kein Fehler");
         let vorher = block.hash();
         block.unterschreiben(&sk).expect("unterschreiben");
         assert_eq!(block.hash(), vorher, "die Unterschrift ändert den Blockhash");
-        let kennung = MinerId::aus_schluessel(&sk.public_key().expect("pk"));
+        let kennung = MinerId::aus_schluessel(&sk.kennschluessel().expect("pk"));
         assert_eq!(block.erzeuger(), Ok(Some(kennung)));
         // Kanonisch und rundweg: dieselben Bytes zurück.
         let bytes = borsh::to_vec(&block).expect("Borsh");
@@ -1010,10 +1108,10 @@ mod tests {
         let mut veraendert = block.clone();
         veraendert.header.timestamp_ms += 1;
         assert_eq!(veraendert.erzeuger(), Err(UnterschriftTraegtNicht), "ein veränderter Block trug die Unterschrift");
-        let fremd = myl_types::bls::BlsSecretKey::key_gen(&[4u8; 32]).expect("Schlüssel");
+        let fremd = myl_types::pq::Schluesselbund::probe(4u8);
         let mut untergeschoben = block.clone();
         if let Some(u) = untergeschoben.unterschrift.as_mut() {
-            u.schluessel = fremd.public_key().expect("pk");
+            u.schluessel = fremd.bls.public_key().expect("pk");
         }
         assert_eq!(untergeschoben.erzeuger(), Err(UnterschriftTraegtNicht), "ein fremder Schlüssel trug die Unterschrift");
     }
@@ -1086,8 +1184,8 @@ mod tests {
         Hash::sha256(b"Testkette")
     }
 
-    fn schluessel(n: u8) -> myl_types::bls::BlsSecretKey {
-        myl_types::bls::BlsSecretKey::key_gen(&[n; 32]).expect("Schlüsselerzeugung")
+    fn schluessel(n: u8) -> myl_types::pq::Schluesselbund {
+        myl_types::pq::Schluesselbund::probe(n)
     }
 
     fn burn(n: u8, betrag: u64) -> Transaktion {
@@ -1118,11 +1216,42 @@ mod tests {
         assert_eq!(erhoeht.pruefe(&netz()), Err(TransaktionsFehler::SignaturStimmtNicht));
         // Fremder Schlüssel davorgesetzt.
         let mut untergeschoben = tx.clone();
-        untergeschoben.absender = schluessel(2).public_key().expect("Schlüssel");
+        untergeschoben.absender = schluessel(2).bls.public_key().expect("Schlüssel");
         assert_eq!(
             untergeschoben.pruefe(&netz()),
             Err(TransaktionsFehler::SignaturStimmtNicht)
         );
+    }
+
+    /// ⚑ **UND (E8c, C3):** Eine Transaktion mit gültiger BLS-Unterschrift
+    /// und falscher, fremder oder gekippter ML-DSA-Unterschrift gilt nicht;
+    /// ein untergeschobener ML-DSA-Schlüssel auch nicht (er ändert die
+    /// unterschriebenen Bytes und die Adresse). Im Stapel genauso.
+    #[test]
+    fn beide_unterschriften_einer_transaktion_sind_pflicht() {
+        let tx = burn(1, 1_000);
+        let fremd = burn(2, 1_000);
+        let mut pq_fremd = tx.clone();
+        pq_fremd.signatur_pq = fremd.signatur_pq.clone();
+        assert_eq!(pq_fremd.clone().pruefe(&netz()), Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht));
+        for stelle in [0usize, 1234, 4626] {
+            let mut k = tx.clone();
+            let mut b = *k.signatur_pq.bytes();
+            b[stelle] ^= 0x80;
+            k.signatur_pq = myl_types::pq::MlDsaSignatur::aus_bytes(&b).expect("Laenge");
+            assert_eq!(k.pruefe(&netz()), Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht), "Byte {stelle}");
+        }
+        // Ein fremder ML-DSA-Schlüssel samt passender Unterschrift über
+        // dieselben Bytes: Die Bytes nennen den alten Fingerabdruck, also
+        // scheitert schon BLS, und die Adresse wäre eine andere.
+        let mut schluessel_fremd = tx.clone();
+        schluessel_fremd.absender_pq = fremd.absender_pq.clone();
+        assert!(schluessel_fremd.clone().pruefe(&netz()).is_err());
+        assert_ne!(schluessel_fremd.absender_adresse(), tx.absender_adresse());
+        // Im Stapel: das BLS-Bein trägt als Stapel, das ML-DSA-Bein nicht.
+        let stapel = vec![tx.clone(), pq_fremd, burn(3, 5)];
+        let aus = pruefe_alle(&stapel, &netz());
+        assert_eq!(aus.iter().map(Option::is_some).collect::<Vec<_>>(), vec![true, false, true]);
     }
 
     /// ⚑ Die Adresse wird aus dem Schlüssel gerechnet und steht nicht
@@ -1130,8 +1259,8 @@ mod tests {
     #[test]
     fn die_adresse_folgt_aus_dem_schluessel() {
         let tx = burn(7, 1);
-        let pk = schluessel(7).public_key().expect("Schlüssel");
-        assert_eq!(tx.absender_adresse(), Address::new(Hash::sha256(&pk.0).0));
+        let k = schluessel(7).kennschluessel().expect("Schlüssel");
+        assert_eq!(tx.absender_adresse(), Address::new(k.kennung()));
         assert_ne!(tx.absender_adresse(), burn(8, 1).absender_adresse());
     }
 
@@ -1246,7 +1375,7 @@ mod tests {
     #[test]
     fn schon_gepruefte_werden_uebersprungen() {
         let netz = Hash::sha256(b"netz");
-        let sk = myl_types::bls::BlsSecretKey::key_gen(&[7u8; 32]).expect("Schlüssel");
+        let sk = myl_types::pq::Schluesselbund::probe(7u8);
         let gut = Transaktion::signiere(&netz, &sk, 0, Anweisung::Burn { betrag: 1 }).expect("signieren");
         let mut schlecht = Transaktion::signiere(&netz, &sk, 1, Anweisung::Burn { betrag: 1 }).expect("signieren");
         schlecht.signatur = gut.signatur;
@@ -1287,7 +1416,7 @@ mod korpussaat {
                     prev_hash: [1u8; 32],
                     next_hash: [2u8; 32],
                 },
-                schluessel: myl_types::bls::BlsPublicKey([3u8; 48]),
+                schluessel: myl_types::pq::Kennschluessel { bls: myl_types::bls::BlsPublicKey([3u8; 48]), pq: [5u8; 32] },
                 signatur: myl_types::bls::BlsSignature([4u8; 96]),
             },
         );
@@ -1314,7 +1443,7 @@ mod korpussaat {
         let d = std::path::PathBuf::from(&ziel);
         std::fs::create_dir_all(&d).expect("Verzeichnis");
         let netz = Hash::sha256(b"korpus");
-        let sk = myl_types::bls::BlsSecretKey::key_gen(&[7u8; 32]).expect("Schluessel");
+        let sk = myl_types::pq::Schluesselbund::probe(7u8);
         let nach = myl_types::ids::Address::new([8u8; 32]);
         let proben = [
             Transaktion::signiere(&netz, &sk, 0, Anweisung::Ueberweisung { nach, betrag: 1 }).expect("signieren"),

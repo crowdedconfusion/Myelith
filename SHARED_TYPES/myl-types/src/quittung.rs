@@ -49,7 +49,7 @@
 //! gilt; die Epochennummer kommt aus dem Konsens, jeder rechnet
 //! dieselbe, und niemand kann sich hinter seiner Uhr verstecken.
 
-use crate::bls::{BlsPublicKey, BlsSecretKey, BlsSignature};
+use crate::bls::{BlsSecretKey, BlsSignature};
 use crate::gegenstand::Manifest;
 use crate::hash::Hash;
 use crate::ids::{EpochId, MerkleRoot, MinerId};
@@ -115,9 +115,9 @@ impl Speicherquittung {
     }
 
     /// Unterschrift **und** Identität, wie bei der Zusage (Fund 96).
-    pub fn ist_vom_halter(&self, pk: &BlsPublicKey) -> bool {
+    pub fn ist_vom_halter(&self, pk: &crate::pq::Kennschluessel) -> bool {
         MinerId::aus_schluessel(pk) == self.halter
-            && pk.verify(&self.signierbotschaft(), &self.signature)
+            && pk.bls.verify(&self.signierbotschaft(), &self.signature)
     }
 }
 
@@ -183,7 +183,7 @@ pub fn stichprobenlauf(
     quittungen: &[Speicherquittung],
     epoche: EpochId,
     seed: &[u8; 32],
-    schluessel: &dyn Fn(&MinerId) -> Option<BlsPublicKey>,
+    schluessel: &dyn Fn(&MinerId) -> Option<crate::pq::Kennschluessel>,
 ) -> Epochenbefund {
     let mut befund = Epochenbefund::default();
     let mut gutgeschrieben: BTreeMap<(MerkleRoot, MinerId), ()> = BTreeMap::new();
@@ -221,7 +221,7 @@ fn pruefe_quittung(
     gegenstaende: &BTreeMap<MerkleRoot, Manifest>,
     epoche: EpochId,
     seed: &[u8; 32],
-    schluessel: &dyn Fn(&MinerId) -> Option<BlsPublicKey>,
+    schluessel: &dyn Fn(&MinerId) -> Option<crate::pq::Kennschluessel>,
 ) -> Option<Untauglich> {
     if q.epoche != epoche {
         return Some(Untauglich::FremdeEpoche);
@@ -257,9 +257,9 @@ mod tests {
     const SEED: [u8; 32] = [3u8; 32];
     const EPOCHE: EpochId = EpochId(9);
 
-    fn schluesselpaar(b: u8) -> (BlsSecretKey, BlsPublicKey) {
+    fn schluesselpaar(b: u8) -> (BlsSecretKey, crate::pq::Kennschluessel) {
         let sk = BlsSecretKey::key_gen(&[b.wrapping_add(1); 32]).expect("Schlüssel");
-        let pk = sk.public_key().expect("pk");
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("pk"));
         (sk, pk)
     }
 
@@ -275,7 +275,7 @@ mod tests {
     }
 
     /// Ein Teilnehmer der Probe: Schlüsselpaar und Kennung.
-    type Teilnehmer = (BlsSecretKey, BlsPublicKey, MinerId);
+    type Teilnehmer = (BlsSecretKey, crate::pq::Kennschluessel, MinerId);
 
     /// Zwei Halter, ein Gegenstand, beide zugeteilt.
     fn aufbau() -> (BTreeMap<MerkleRoot, Manifest>, Zuteilung, Vec<Teilnehmer>) {
@@ -317,7 +317,7 @@ mod tests {
         leute: &[Teilnehmer],
         qs: &[Speicherquittung],
     ) -> Epochenbefund {
-        let paare: Vec<(MinerId, BlsPublicKey)> =
+        let paare: Vec<(MinerId, crate::pq::Kennschluessel)> =
             leute.iter().map(|(_, pk, id)| (*id, *pk)).collect();
         stichprobenlauf(z, g, qs, EPOCHE, &SEED, &|m: &MinerId| {
             paare.iter().find(|(id, _)| id == m).map(|(_, pk)| *pk)

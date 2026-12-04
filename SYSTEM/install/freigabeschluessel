@@ -1,5 +1,6 @@
 # Freigabeschluessel: wessen Signatur ein neuer Stand tragen muss, damit
-# `--aktualisieren` ihn einspielt (`freigabe.sh`, `installieren-windows.ps1`).
+# `--aktualisieren` ihn einspielt (`freigabe.sh`, `freigabe.ps1`). Dazu die
+# quantensichere Haelfte in `freigabeschluessel-pq`; beide sind Pflicht.
 #
 # Format von ssh-keygen (ALLOWED SIGNERS), eine Zeile je Schluessel:
 #   <name> namespaces="git" ssh-ed25519 AAAA...

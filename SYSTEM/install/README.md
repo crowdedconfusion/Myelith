@@ -578,6 +578,47 @@ Stand noch keine Liste mit Schlüssel hat (älter als Myelith 0.11.1), prüft
 das eine Update auf diesen Stand nicht und sagt es laut; jedes weitere
 prüft er.
 
+⚑ **Seit dem 2026-12-04 drei Signaturen, alle Pflicht.** Neben Ed25519
+über den Commit trägt jede Freigabe im Tag `freigabe/<commit>` zwei
+quantensichere Signaturen, **ML-DSA-87** (FIPS 204, Gitter) und
+**SLH-DSA-SHAKE-256s** (FIPS 205, allein Hashfunktionen), über den Commit
+und eine eigene Summe über den Inhalt jeder Datei (SHA-512 und SHA3-512
+nebeneinander, unabhängig von den SHA-1-Namen in git). Anlass war die
+gemeinsame Warnung von NSA, CISA und ONCD vom 2026-12-02 vor Entdeckungen
+gegen heute eingesetzte Kryptografie, darunter EdDSA. Eine Fälschung muss
+jetzt Kurve, Gitter und Hash zugleich brechen; ein gebrochenes Verfahren
+schwächt die beiden anderen nicht.
+
+| | Ed25519 | ML-DSA-87 und SLH-DSA |
+|---|---|---|
+| Liste | `freigabeschluessel` | `freigabeschluessel-pq` |
+| Signatur | im Commit (`git commit -S`) | im Tag `freigabe/<commit>` |
+| Prüfung | `git verify-commit` | `CLIENT/myl-freigabe` (`myl-freigabe pruefen`) |
+
+Listen **und Prüfer** kommen aus dem bisherigen Stand: Der Prüfer wird aus
+dem Arbeitsbaum gebaut, bevor der neue Stand eingespielt wird. Unter macOS,
+Linux und NixOS prüft `freigabe.sh`, unter Windows `freigabe.ps1`. Solange
+`freigabeschluessel-pq` keinen Satz enthält, wird nur Ed25519 geprüft, und
+das steht laut da; mit dem ersten Satz ist die quantensichere Freigabe
+Pflicht, und ein Stand ohne Tag, mit einem fremden Satz oder ohne baubaren
+Prüfer wird abgewiesen. ⚠️ Der Tag wird mit `git fetch --no-write-fetch-head`
+geholt; das braucht **git ab 2.29** (Oktober 2020). Mit älterem git
+scheitert der Abruf, und die Prüfung weist ab: Es kommt nichts Ungeprüftes
+herein, aber auch kein Update, bis git neuer ist.
+
+Freigeben (auf der Maschine mit dem verschlüsselten Laufwerk, nach dem
+Commit und vor dem Push):
+
+```sh
+myl-freigabe signieren <geheimdatei>
+git push --atomic origin main refs/tags/freigabe/$(git rev-parse HEAD)
+```
+
+Einen Satz anlegen: `myl-freigabe schluessel <name> <geheimdatei>`. Die
+Geheimdatei enthält nur die Saaten beider Verfahren, verschlüsselt mit
+Argon2id (256 MiB, drei Durchläufe) und ChaCha20-Poly1305; die Passphrase
+kommt nur vom Terminal, nie aus einer Umgebungsvariablen.
+
 ---
 
 ## Was die Skripte bewusst nicht tun

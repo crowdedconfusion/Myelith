@@ -33,9 +33,17 @@ pub const PROTOCOL_VRF_ALGORITHM: &str = "ECVRF-EDWARDS25519-SHA512-TAI (RFC 938
 pub const PROTOCOL_SERIALIZATION: &str = "Borsh";
 
 /// VRF-Algorithms-Versionen für das `VrfOutput`-Versionsfeld.
-/// Der spätere Post-Quantum-Tausch (Kandidat: deterministisches
-/// ML-DSA-basiertes Signatur-Hash-VRF, FIPS 204 §5.2) bekommt eine
-/// neue Versionsnummer, ohne die Blockstruktur zu brechen.
+/// Ein späterer Post-Quantum-Tausch bekommt eine neue Versionsnummer, ohne
+/// die Blockstruktur zu brechen.
+///
+/// ⚠️ **Kein Kandidat ist eine ML-DSA- oder SLH-DSA-Signatur über einen
+/// Hash** (berichtigt 2026-12-04; hier stand das als Kandidat). Beide sind
+/// keine eindeutigen Signaturen: Der Prüfer sieht nicht, mit welchem Zufall
+/// signiert wurde, und der Signierer kann unter vielen gültigen Ausgaben
+/// wählen. Ein VRF braucht genau diese Eindeutigkeit. Ein genormtes
+/// quantensicheres VRF gibt es nicht (Stand 2026-12); die Saat der Epoche
+/// hängt ohnehin nicht mehr an der VRF, sondern an der Schwellen-Signatur
+/// (`schwelle`).
 pub const VRF_ALGO_ECVRF_CURVE25519: u8 = 0;
 
 /// Signatur-Algorithms-Versionen für zukünftige Signaturtypen.

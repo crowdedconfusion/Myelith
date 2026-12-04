@@ -864,7 +864,7 @@ mod tests {
         b.txs.push(
             Transaktion::signiere(
                 &crate::kette::Kette::startwert(),
-                &myl_types::bls::BlsSecretKey::key_gen(&[hoehe as u8; 32]).expect("Schlüssel"),
+                &myl_types::pq::Schluesselbund::probe(hoehe as u8),
                 0,
                 Anweisung::Burn { betrag: 1_000 + hoehe },
             )

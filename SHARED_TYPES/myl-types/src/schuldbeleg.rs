@@ -21,7 +21,7 @@
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use crate::bls::{BlsPublicKey, BlsSignature};
+use crate::bls::{BlsSignature};
 use crate::challenge::Challenge;
 use crate::ids::MinerId;
 use crate::uebergang::{Rolle, TransitionSig};
@@ -36,8 +36,8 @@ use crate::uebergang::{Rolle, TransitionSig};
 pub struct Schuldbeleg {
     /// Der unterschriebene Übergang.
     pub uebergang: TransitionSig,
-    /// Der öffentliche Schlüssel des Unterzeichners.
-    pub schluessel: BlsPublicKey,
+    /// Der Kennschlüssel des Unterzeichners.
+    pub schluessel: crate::pq::Kennschluessel,
     /// Seine Signatur über den Übergang in der Rolle [`Rolle::Shard`].
     pub signatur: BlsSignature,
 }
@@ -56,7 +56,7 @@ impl Schuldbeleg {
     /// abgegeben hat, gilt hier nicht.
     pub fn ist_gueltig(&self) -> bool {
         self.uebergang
-            .verify_mit_rolle(&self.schluessel, &self.signatur, Rolle::Shard)
+            .verify_mit_rolle(&self.schluessel.bls, &self.signatur, Rolle::Shard)
     }
 }
 
@@ -69,8 +69,8 @@ impl Schuldbeleg {
 pub struct Anfechtungsbeleg {
     /// Die unterschriebene Anfechtung.
     pub anfechtung: Challenge,
-    /// Der öffentliche Schlüssel des Herausforderers.
-    pub schluessel: BlsPublicKey,
+    /// Der Kennschlüssel des Herausforderers.
+    pub schluessel: crate::pq::Kennschluessel,
 }
 
 impl Anfechtungsbeleg {

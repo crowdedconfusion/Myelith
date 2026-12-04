@@ -1,7 +1,7 @@
 # TESTCLIENT: das Messgerät (`myl-testclient`, Programm `myl-test`)
 
-> **Version:** 0.79.0
-> **Datum:** 2026-11-26
+> **Version:** 0.79.2
+> **Datum:** 2026-12-04
 > **Status:** `myl-test` fährt Hardware-, Determinismus- und
 > Konformitätsläufe mit einem Protokoll, das zwischen Maschinen und
 > Modellständen vergleichbar bleibt; `vergleich` urteilt über zwei
@@ -537,6 +537,17 @@ COMPUTE_PIPELINE Phase 1: erstmals über einen aufrufbaren Befehl statt
 über einen Integrationstest.
 
 ## Changelog
+
+### v0.79.2 (2026-12-04): Die Stufen auf beide Schlüssel umgestellt (`myl-testclient` 0.79.2)
+
+- Probekonten signieren mit dem Schlüsselbund (BLS und ML-DSA-87); die BFT-Stufe trägt die ML-DSA-Schlüssel der Validatoren ein (ohne sie kein Mitglied des Stimmsatzes); Vollmachten und Belege mit dem Kennschlüssel. Folgt CONSENSUS 0.94.0 und NODE 0.142.0.
+
+### v0.79.1 (2026-12-04): `snow` 0.10.2, `curve25519-dalek` 5.1.0, `pin-project-lite` 0.2.19 (`myl-testclient` 0.79.1)
+
+- RUSTSEC-2026-0626 (`snow` 0.10.0: ein gescheiterter Schritt des Noise-Handschlags setzt den Chiffrierzustand nicht zurück; Folge ist eine Störung ohne Anmeldung und möglicherweise ein Leck des verschlüsselten öffentlichen Schlüssels), behoben mit 0.10.2; `snow` zieht dabei den neuen RustCrypto-Stapel (`aead` 0.6, `aes-gcm` 0.11, `chacha20poly1305` 0.11) unter libp2p nach.
+- RUSTSEC-2026-0620 (`curve25519-dalek`, Rechenfehler im AVX-512-Zweig): unter libp2p 5.0.0 auf 5.1.0; für 4.1.3 gibt es keine behobene Fassung, sie steht mit Begründung als einzige Ausnahme in `deny.toml` (betroffen nur mit nightly, gebaut wird stabil).
+- `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19.
+- Dazu `ml-dsa` und `slh-dsa` über `myl-client` (Signatur v2 der Module), `ctutils` 0.4.8 und `module-lattice` 0.2.4 von `ml-dsa` verlangt; Proben ohne Netz gegen das Lager grün.
 
 ### v0.79.0 (2026-11-26): Der Auftragslauf meldet die Leistung je Pod; die Simulation zählt abgebuchte Credits als Auslastung (`myl-testclient` 0.79.0, mit NODE 0.141.0)
 

@@ -455,7 +455,8 @@ mod tests {
         // Ein Kontrakt, der erst ab Epoche 5 gilt.
         let agent_sk =
             myl_types::bls::BlsSecretKey::key_gen(&[9u8; 32]).expect("Schluessel");
-        let agent = Address::aus_schluessel(&agent_sk.public_key().expect("pk"));
+        let agent_k = myl_types::pq::Kennschluessel::probe(agent_sk.public_key().expect("pk"));
+        let agent = Address::aus_schluessel(&agent_k);
         let mut kontrakt = kontrakt(3);
         kontrakt.agent = agent;
         kontrakt.gueltig_ab = EpochId(5);
@@ -477,6 +478,7 @@ mod tests {
 
         let token = Vollmacht::ausstellen(
             &agent_sk,
+            &agent_k.pq,
             vec![Vorbehalt::NurSitzung(s_id), Vorbehalt::GueltigBis(EpochId(9))],
             [4u8; 32],
         )
@@ -617,7 +619,8 @@ mod tests {
         for n in [21u8, 22] {
             let sk = myl_types::bls::BlsSecretKey::key_gen(&[n; 32]).expect("Schluessel");
             let mut k = kontrakt(n);
-            k.agent = Address::aus_schluessel(&sk.public_key().expect("pk"));
+            let sk_k = myl_types::pq::Kennschluessel::probe(sk.public_key().expect("pk"));
+            k.agent = Address::aus_schluessel(&sk_k);
             k.credits = Grenzen { budget: 10_000, einzellimit: 1_000, schwelle: u64::MAX, zeugenleiter: Vec::new() };
             let id = k.adresse();
             // ⚑ Mit Guthaben des Inhabers (Fund 707): Ohne Credits lehnt die
@@ -628,7 +631,7 @@ mod tests {
                 expiry: EpochId(1_000),
             });
             zustand.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k, zustand: Sitzungszustand::neu() });
-            tokens.push(Vollmacht::ausstellen(&sk, vec![Vorbehalt::NurSitzung(id), Vorbehalt::GueltigBis(EpochId(9))], [4u8; 32]).expect("ausstellen").als_bearer());
+            tokens.push(Vollmacht::ausstellen(&sk, &sk_k.pq, vec![Vorbehalt::NurSitzung(id), Vorbehalt::GueltigBis(EpochId(9))], [4u8; 32]).expect("ausstellen").als_bearer());
         }
         let a = Kontraktabschrift::neu();
         a.setzen(&zustand);

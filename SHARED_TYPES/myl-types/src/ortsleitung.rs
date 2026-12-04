@@ -148,12 +148,16 @@ pub enum Ortsfrage {
 
 /// Der grösste erlaubte Umfang einer Ankündigung.
 ///
-/// Eine `Epochenankuendigung` ist rund 1 370 Bytes (Epoche, X25519-Punkt,
-/// ML-KEM-768-Kapselpunkt, BLS-Schlüssel, BLS-Signatur). ⚑ **Der Deckel
-/// steht trotzdem hier und nicht nur im Rahmen:** Ohne ihn liesse sich
-/// [`MAX_NUTZLAST_BYTES`] an Unsinn als Ankündigung einreichen, und der
-/// Shard buchstabierte sie durch, bevor er sie verwirft.
-pub const MAX_ANKUENDIGUNG_BYTES: usize = 2048;
+/// Eine `Epochenankuendigung` ist 8 972 Bytes (Verfahren, Epoche,
+/// X25519-Punkt, ML-KEM-1024-Kapselpunkt, BLS-Schlüssel und -Signatur,
+/// ML-DSA-87-Schlüssel und -Signatur). ⚑ **Seit 2026-12-04 12 KiB statt
+/// 2 048 Byte**: Die Ankündigung trägt zusätzlich die ML-DSA-87-Unterschrift
+/// samt Schlüssel (2 592 und 4 627 Byte), sonst wäre nach einem Bruch von
+/// BLS ein Mittelsmann möglich. ⚑ **Der Deckel steht trotzdem hier und
+/// nicht nur im Rahmen:** Ohne ihn liesse sich [`MAX_NUTZLAST_BYTES`] an
+/// Unsinn als Ankündigung einreichen, und der Shard buchstabierte sie
+/// durch, bevor er sie verwirft.
+pub const MAX_ANKUENDIGUNG_BYTES: usize = 12_288;
 
 /// Was zurückkommt.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

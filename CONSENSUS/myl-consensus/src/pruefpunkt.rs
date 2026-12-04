@@ -52,7 +52,8 @@
 //! umgekehrt.
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use myl_types::bls::{BlsAggregateSignature, BlsSecretKey, BlsSignature, aggregate_signatures};
+use myl_types::bls::{BlsAggregateSignature, BlsPublicKey, BlsSignature, aggregate_signatures};
+use myl_types::pq::{kontext, MlDsaSchluessel, MlDsaSignatur, Schluesselbund};
 use myl_types::hash::Hash;
 use myl_types::ids::MinerId;
 
@@ -151,22 +152,35 @@ pub struct Pruefpunktstimme {
     pub waehler: MinerId,
     /// Unterschrift über [`pruefpunktnachricht`].
     pub signatur: BlsSignature,
+    /// ⚑ **Die ML-DSA-87-Unterschrift über dieselbe Botschaft** (2026-12-04,
+    /// E8a C1), im Kontext [`kontext::PRUEFPUNKT`]. Beide sind Pflicht (UND):
+    /// Ein Bruch von BLS kostet damit keine Endgültigkeit, denn eine
+    /// gefälschte Stimme ohne gültige ML-DSA-Unterschrift zählt nicht.
+    /// Angehängt.
+    pub signatur_pq: MlDsaSignatur,
 }
 
 impl Pruefpunktstimme {
-    /// Unterschreibt den Block an `hoehe`.
+    /// Unterschreibt den Block an `hoehe`, mit beiden Schlüsseln.
     pub fn unterschreiben(
         hoehe: u64,
         block_hash: Hash,
         bindung: Hash,
         quelle: Quelle,
         waehler: MinerId,
-        geheim: &BlsSecretKey,
+        geheim: &Schluesselbund,
     ) -> Result<Self, RoundError> {
-        let signatur = geheim
-            .sign(&pruefpunktnachricht(hoehe, &block_hash, &bindung, &quelle))
-            .map_err(|_| RoundError::InvalidSignature)?;
-        Ok(Self { hoehe, block_hash, bindung, quelle, waehler, signatur })
+        let nachricht = pruefpunktnachricht(hoehe, &block_hash, &bindung, &quelle);
+        let signatur = geheim.bls.sign(&nachricht).map_err(|_| RoundError::InvalidSignature)?;
+        let signatur_pq = geheim.pq.signiere(kontext::PRUEFPUNKT, &nachricht);
+        Ok(Self { hoehe, block_hash, bindung, quelle, waehler, signatur, signatur_pq })
+    }
+
+    /// ⚑ **Tragen beide Unterschriften unter diesen beiden Schlüsseln?**
+    /// Ohne Prüfung der Kennung; das tut, wer die Schlüssel beschafft.
+    pub fn traegt_unter(&self, bls: &BlsPublicKey, pq: &MlDsaSchluessel) -> bool {
+        let n = self.nachricht();
+        bls.verify(&n, &self.signatur) && pq.gilt(kontext::PRUEFPUNKT, &n, &self.signatur_pq)
     }
 
     /// Die Botschaft dieser Stimme.
@@ -175,11 +189,15 @@ impl Pruefpunktstimme {
     }
 
     /// Trägt die Stimme? Ein Prüfpunkt, eine passende Quelle, ein Mitglied,
-    /// und die Unterschrift unter dem Schlüssel, den der Satz für es führt.
+    /// und **beide** Unterschriften unter den Schlüsseln, die der Satz für es
+    /// führt.
     pub fn traegt(&self, satz: &VotingSet) -> bool {
         ist_pruefpunkt(self.hoehe)
             && self.quelle.passt_zu(self.hoehe)
-            && satz.pubkey(&self.waehler).is_some_and(|pk| pk.verify(&self.nachricht(), &self.signatur))
+            && match (satz.pubkey(&self.waehler), satz.pq_schluessel(&self.waehler)) {
+                (Some(bls), Some(pq)) => self.traegt_unter(bls, pq),
+                _ => false,
+            }
     }
 }
 
@@ -199,6 +217,12 @@ pub struct Pruefpunktzertifikat {
     pub unterzeichner: Vec<MinerId>,
     /// Aggregierte BLS-Signatur aller Unterzeichner.
     pub aggregat: BlsAggregateSignature,
+    /// ⚑ **Die ML-DSA-87-Unterschriften, je Unterzeichner eine, in dessen
+    /// Reihenfolge** (2026-12-04, E8a C1). ML-DSA aggregiert nicht: Bei 21
+    /// Unterzeichnern sind es 97 167 Byte je Prüfpunkt, also rund 650 Byte
+    /// je Block. Das Zertifikat wird voll gespeichert; ohne diese Liste
+    /// wäre die Endgültigkeit so stark wie BLS allein. Angehängt.
+    pub signaturen_pq: Vec<MlDsaSignatur>,
 }
 
 impl Pruefpunktzertifikat {
@@ -208,26 +232,27 @@ impl Pruefpunktzertifikat {
     /// [`Self::verify`], beim Empfänger wie beim Bauenden.
     pub fn aus_stimmen(stimmen: &[Pruefpunktstimme]) -> Result<Self, RoundError> {
         let erste = stimmen.first().ok_or(RoundError::EmptyCertificate)?;
-        let mut paare: Vec<(MinerId, BlsSignature)> = Vec::with_capacity(stimmen.len());
+        let mut paare: Vec<(MinerId, BlsSignature, MlDsaSignatur)> = Vec::with_capacity(stimmen.len());
         for s in stimmen {
             if s.hoehe != erste.hoehe || s.block_hash != erste.block_hash || s.bindung != erste.bindung || s.quelle != erste.quelle {
                 return Err(RoundError::InconsistentCertificate);
             }
-            paare.push((s.waehler, s.signatur));
+            paare.push((s.waehler, s.signatur, s.signatur_pq.clone()));
         }
-        paare.sort_by_key(|(m, _)| *m);
+        paare.sort_by_key(|(m, _, _)| *m);
         if paare.windows(2).any(|w| w[0].0 == w[1].0) {
             return Err(RoundError::NonCanonicalCertificate);
         }
-        let sigs: Vec<BlsSignature> = paare.iter().map(|(_, s)| *s).collect();
+        let sigs: Vec<BlsSignature> = paare.iter().map(|(_, s, _)| *s).collect();
         let aggregat = aggregate_signatures(&sigs).map_err(|_| RoundError::InvalidSignature)?;
         Ok(Self {
             hoehe: erste.hoehe,
             block_hash: erste.block_hash,
             bindung: erste.bindung,
             quelle: erste.quelle,
-            unterzeichner: paare.into_iter().map(|(m, _)| m).collect(),
+            unterzeichner: paare.iter().map(|(m, _, _)| *m).collect(),
             aggregat,
+            signaturen_pq: paare.into_iter().map(|(_, _, q)| q).collect(),
         })
     }
 
@@ -239,12 +264,23 @@ impl Pruefpunktzertifikat {
         if !ist_pruefpunkt(self.hoehe) || !self.quelle.passt_zu(self.hoehe) {
             return Err(RoundError::InconsistentCertificate);
         }
-        crate::round_change::pruefe_aggregat(
-            &self.unterzeichner,
-            satz,
-            &pruefpunktnachricht(self.hoehe, &self.block_hash, &self.bindung, &self.quelle),
-            &self.aggregat,
-        )
+        let nachricht = pruefpunktnachricht(self.hoehe, &self.block_hash, &self.bindung, &self.quelle);
+        crate::round_change::pruefe_aggregat(&self.unterzeichner, satz, &nachricht, &self.aggregat)?;
+        // ⚑ **Und jedes ML-DSA-Bein** (UND): eine Unterschrift je
+        //   Unterzeichner, unter dem Schlüssel, den der Satz für ihn führt.
+        //   Gewicht und Kanonik hat `pruefe_aggregat` schon geprüft.
+        if self.signaturen_pq.len() != self.unterzeichner.len() {
+            return Err(RoundError::InconsistentCertificate);
+        }
+        for (m, s) in self.unterzeichner.iter().zip(&self.signaturen_pq) {
+            let Some(pq) = satz.pq_schluessel(m) else {
+                return Err(RoundError::InvalidSignature);
+            };
+            if !pq.gilt(kontext::PRUEFPUNKT, &nachricht, s) {
+                return Err(RoundError::InvalidSignature);
+            }
+        }
+        Ok(())
     }
 
     /// ⚑ **Macht dieses Zertifikat seine Quelle endgueltig?** Genau dann,
@@ -261,8 +297,8 @@ mod tests {
     use super::*;
     use crate::validator::VotingMember;
 
-    fn schluessel(b: u8) -> BlsSecretKey {
-        BlsSecretKey::key_gen(&[b; 32]).expect("Schlüssel")
+    fn schluessel(b: u8) -> Schluesselbund {
+        Schluesselbund::probe(b)
     }
 
     fn kennung(b: u8) -> MinerId {
@@ -273,7 +309,8 @@ mod tests {
     fn satz() -> VotingSet {
         let mut m = std::collections::BTreeMap::new();
         for b in 1..=4u8 {
-            m.insert(kennung(b), VotingMember { pubkey: schluessel(b).public_key().expect("pk"), weight: 1 });
+            let k = schluessel(b);
+            m.insert(kennung(b), VotingMember { pubkey: k.bls.public_key().expect("pk"), weight: 1, pq_schluessel: k.pq.oeffentlich().clone() });
         }
         VotingSet::from_members(m)
     }
@@ -322,7 +359,7 @@ mod tests {
         assert!(!falsch.traegt(&satz()));
         // Ein Commit der BFT-Runden über denselben Hash ist keine
         // Prüfpunktstimme (eigenes Trennzeichen).
-        let commit = schluessel(1).sign(&crate::signing::commit_message(150, &h)).expect("Commit");
+        let commit = schluessel(1).bls.sign(&crate::signing::commit_message(150, &h)).expect("Commit");
         let als_stimme = Pruefpunktstimme {
             hoehe: 150,
             block_hash: h,
@@ -330,6 +367,9 @@ mod tests {
             quelle: Quelle::GENESIS,
             waehler: kennung(1),
             signatur: commit,
+            // Das ML-DSA-Bein trägt hier (dieselbe Botschaft); unter UND
+            // reicht das nicht.
+            signatur_pq: stimme(1, 150, h).signatur_pq,
         };
         assert!(!als_stimme.traegt(&satz()));
     }
@@ -413,5 +453,57 @@ mod tests {
         let z = Pruefpunktzertifikat::aus_stimmen(&(1..=3).map(|b| stimme(b, 300, h)).collect::<Vec<_>>()).expect("Zertifikat");
         let bytes = borsh::to_vec(&z).expect("borsh");
         assert_eq!(borsh::from_slice::<Pruefpunktzertifikat>(&bytes).expect("lesen"), z);
+    }
+
+    /// ⚑ **UND, über beide Beine (E8a C1):** Eine Stimme mit gültiger
+    /// BLS-Unterschrift und gefälschter oder fremder ML-DSA-Unterschrift
+    /// trägt nicht; ein Zertifikat, dessen ML-DSA-Liste fehlt, zu kurz ist,
+    /// vertauscht ist oder ein gekipptes Byte trägt, auch nicht. Und ein
+    /// Satz, der für das Mitglied einen anderen ML-DSA-Schlüssel führt,
+    /// lässt seine Stimme nicht zählen.
+    #[test]
+    fn beide_beine_sind_pflicht() {
+        let h = Hash::sha256(b"Block an 150");
+        let echt = stimme(1, 150, h);
+        assert!(echt.traegt(&satz()));
+        // Fremde ML-DSA-Unterschrift über dieselbe Botschaft.
+        let mut fremd = echt.clone();
+        fremd.signatur_pq = stimme(2, 150, h).signatur_pq;
+        assert!(!fremd.traegt(&satz()), "fremdes ML-DSA-Bein trug");
+        // Ein gekipptes Byte im ML-DSA-Bein.
+        let mut gekippt = echt.clone();
+        let mut b = *gekippt.signatur_pq.bytes();
+        b[1000] ^= 0x10;
+        gekippt.signatur_pq = MlDsaSignatur::aus_bytes(&b).expect("Laenge");
+        assert!(!gekippt.traegt(&satz()), "gekipptes ML-DSA-Bein trug");
+        // Der Satz führt einen anderen ML-DSA-Schlüssel für Mitglied 1.
+        let mut m = std::collections::BTreeMap::new();
+        for x in 1..=4u8 {
+            let k = schluessel(x);
+            let pq = if x == 1 { schluessel(9).pq.oeffentlich().clone() } else { k.pq.oeffentlich().clone() };
+            m.insert(kennung(x), VotingMember { pubkey: k.bls.public_key().expect("pk"), weight: 1, pq_schluessel: pq });
+        }
+        assert!(!echt.traegt(&VotingSet::from_members(m)), "ML-DSA-Schluessel des Satzes nicht geprueft");
+
+        let drei: Vec<_> = (1..=3).map(|b| stimme(b, 150, h)).collect();
+        let z = Pruefpunktzertifikat::aus_stimmen(&drei).expect("Zertifikat");
+        assert_eq!(z.signaturen_pq.len(), 3);
+        assert_eq!(z.verify(&satz()), Ok(()));
+        let mut ohne = z.clone();
+        ohne.signaturen_pq.clear();
+        assert_eq!(ohne.verify(&satz()), Err(RoundError::InconsistentCertificate));
+        let mut kurz = z.clone();
+        kurz.signaturen_pq.pop();
+        assert_eq!(kurz.verify(&satz()), Err(RoundError::InconsistentCertificate));
+        let mut vertauscht = z.clone();
+        vertauscht.signaturen_pq.swap(0, 1);
+        assert_eq!(vertauscht.verify(&satz()), Err(RoundError::InvalidSignature));
+        for stelle in [0usize, 2000, 4626] {
+            let mut x = z.clone();
+            let mut b = *x.signaturen_pq[2].bytes();
+            b[stelle] ^= 1;
+            x.signaturen_pq[2] = MlDsaSignatur::aus_bytes(&b).expect("Laenge");
+            assert_eq!(x.verify(&satz()), Err(RoundError::InvalidSignature), "Byte {stelle}");
+        }
     }
 }

@@ -112,7 +112,7 @@ fn herkunft(p: Parameter) -> (Herkunft, &'static str) {
         Betrugsgewinn => (Entschieden, "Anhang B.1: g = 0,5 MYL"),
         ArbeitsschwelleZaehler => (Entschieden, "Entscheidung A3 vom 2026-09-02: Startwert null"),
         ArbeitsschwelleNenner => (Entschieden, "Entscheidung A3 vom 2026-09-02"),
-        Signaturstufe => (Entschieden, "es gibt nur BLS12-381; der Schalter braucht eine Stellung"),
+        Signaturstufe => (Entschieden, "Festlegung des Projektinhabers vom 2026-12-04: BLS und ML-DSA-87 ab Genesis"),
         GesamtangebotFestgelegtDurchBurnAndMint => (Entschieden, "Kap. 10.3, Verfassungsrang"),
         BurnAndMintPrinzip => (Entschieden, "Kap. 10.3, Verfassungsrang"),
         DeterminismusPflicht => (Entschieden, "Kap. 10.3, Verfassungsrang"),

@@ -98,9 +98,9 @@ mod tests {
     fn satz(gewichte: &[u64]) -> VotingSet {
         let mut m = BTreeMap::new();
         for (i, w) in gewichte.iter().enumerate() {
-            let sk = myl_types::bls::BlsSecretKey::key_gen(&[i as u8 + 1; 32]).expect("Schluessel");
-            let pk = sk.public_key().expect("oeffentlich");
-            m.insert(MinerId::aus_schluessel(&pk), VotingMember { pubkey: pk, weight: *w });
+            let sk = myl_types::pq::Schluesselbund::probe(i as u8 + 1);
+            let k = sk.kennschluessel().expect("oeffentlich");
+            m.insert(MinerId::aus_schluessel(&k), VotingMember { pubkey: k.bls, weight: *w, pq_schluessel: sk.pq.oeffentlich().clone() });
         }
         VotingSet::from_members(m)
     }

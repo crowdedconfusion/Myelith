@@ -227,7 +227,7 @@ pub fn probe_challenge(absender: &str, folge: u64) -> Option<Challenge> {
 
     let _ = redundant;
     let sk = crate::validatorsatz::probe_schluessel(absender)?;
-    let pk = sk.public_key().ok()?;
+    let pk = sk.kennschluessel().ok()?;
     let mut c = Challenge {
         segment_id: SegmentId::new(seg),
         first_divergence: (folge % 32) as usize,
@@ -240,7 +240,7 @@ pub fn probe_challenge(absender: &str, folge: u64) -> Option<Challenge> {
         timestamp_ms: crate::protokoll::jetzt_ms().max(0) as u64,
         signature: myl_types::bls::BlsSignature([0u8; 96]),
     };
-    c.signiere(&sk).ok()?;
+    c.signiere(&sk.bls).ok()?;
     Some(c)
 }
 
@@ -279,7 +279,7 @@ pub fn probe_attest(
         latencies: werte,
         signature: BlsSignatureBytes([0u8; 96]),
     };
-    a.sign(&sk).ok()?;
+    a.sign(&sk.bls).ok()?;
     Some(a)
 }
 
@@ -340,7 +340,7 @@ mod tests {
         // Weg, den eine echte Anfechtung nicht mehr nimmt (Fund 96).
         let pk = crate::validatorsatz::probe_schluessel("beta")
             .expect("Schlüssel")
-            .public_key()
+            .kennschluessel()
             .expect("Punkt");
         assert!(
             c.ist_vom_herausforderer(&pk),

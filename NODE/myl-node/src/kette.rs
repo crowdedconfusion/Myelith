@@ -872,11 +872,13 @@ pub const PROBE_STARTWERT: &[u8] =
 /// Aus einem festen Startwert abgeleitet, damit alle Knoten dieselben
 /// Konten sehen: Ein zufälliger Schlüssel machte zwei Läufe
 /// unvergleichbar.
-pub fn probeschluessel(nummer: u8) -> myl_types::bls::BlsSecretKey {
+pub fn probeschluessel(nummer: u8) -> myl_types::pq::Schluesselbund {
     let saat = Hash::sha256(
         format!("myelith-probekonto-{}", nummer % PROBEKONTEN).as_bytes(),
     );
-    myl_types::bls::BlsSecretKey::key_gen(saat.as_bytes())
+    // ⚑ Seit 2026-12-04 beide Schlüssel aus demselben Material, wie eine
+    //   Schlüsseldatei; der BLS-Teil ist derselbe wie zuvor.
+    myl_types::pq::Schluesselbund::aus_ausgangsmaterial(saat.as_bytes())
         .expect("32 Byte Startwert sind für key_gen immer gültig")
 }
 
@@ -903,7 +905,7 @@ pub fn probeanmeldung(nummer: u8) -> Transaktion {
 /// die Anmeldung: Ein Miner ohne Zusage kommt in keinen Pod.
 pub fn probezusage(nummer: u8, ab: EpochId, nonce: u64) -> Transaktion {
     let sk = probeschluessel(nummer);
-    let pk = sk.public_key().expect("aus einem gültigen Schlüssel folgt ein gültiger Punkt");
+    let pk = sk.kennschluessel().expect("aus einem gültigen Schlüssel folgt ein gültiger Punkt");
     let pm = crate::netz::PROBEKETTE.podmodell;
     let mut zusage = myl_types::zusage::Kapazitaetszusage::neu(myl_types::ids::MinerId::aus_schluessel(&pk), ab, 0)
         .mit_modell(myl_types::zusage::Modellzusage {
@@ -912,7 +914,7 @@ pub fn probezusage(nummer: u8, ab: EpochId, nonce: u64) -> Transaktion {
             ebenenzeit_us: 300,
             gehalten: None,
         });
-    zusage.signiere(&sk).expect("ein gültiger Schlüssel unterschreibt");
+    zusage.signiere(&sk.bls).expect("ein gültiger Schlüssel unterschreibt");
     Transaktion::signiere(&Kette::startwert(), &sk, nonce, Anweisung::ZusageEinreichen { zusage })
         .expect("ein gültiger Schlüssel unterschreibt")
 }
@@ -923,7 +925,7 @@ pub fn probezusage(nummer: u8, ab: EpochId, nonce: u64) -> Transaktion {
 /// Nur so passt sie zu der Unterschrift, die ihr Inhaber leisten kann.
 pub fn probekonto(nummer: u8) -> Address {
     let pk = probeschluessel(nummer)
-        .public_key()
+        .kennschluessel()
         .expect("aus einem gültigen Schlüssel folgt ein gültiger Punkt");
     Address::aus_schluessel(&pk)
 }
@@ -942,7 +944,7 @@ pub fn konto_fuer(name: &str) -> Address {
 /// Getrennte Funktion und kein zweites Ableiten: Wer hier etwas ändert,
 /// ändert es für Adresse und Schlüssel zugleich, und die beiden können
 /// nicht auseinanderlaufen.
-pub fn schluessel_fuer(name: &str) -> myl_types::bls::BlsSecretKey {
+pub fn schluessel_fuer(name: &str) -> myl_types::pq::Schluesselbund {
     let h = Hash::sha256(name.as_bytes());
     probeschluessel(h.as_bytes()[0])
 }
@@ -1413,7 +1415,7 @@ impl Kette {
                 return None;
             }
             return Some(myl_consensus::validator::VotingSet::from_members(
-                satz.iter().map(|(m, k, w)| (*m, myl_consensus::validator::VotingMember { pubkey: *k, weight: *w })).collect(),
+                satz.iter().map(|(m, k, w)| (*m, myl_consensus::validator::VotingMember { pubkey: k.bls, weight: *w, pq_schluessel: k.pq.clone() })).collect(),
             ));
         }
         if zustand.stimmsaetze.keys().all(|e| *e > epoche) {
@@ -2587,6 +2589,7 @@ impl Kette {
                     myl_consensus::validator::VotingMember {
                         pubkey: r.schluessel,
                         weight: einsatz,
+                        pq_schluessel: r.pq_schluessel.clone(),
                     },
                 ))
             })
@@ -2937,7 +2940,9 @@ impl Kette {
         let Some(satz) = satz else {
             return self.stimmsatz.is_none() && self.lernt_erzeuger;
         };
-        if satz.pubkey(&kennung) != Some(&u.schluessel) {
+        // ⚑ Beide Schlüssel des Satzes (2026-12-04); die Kennung bindet sie
+        //   ohnehin, der Vergleich macht es ausdrücklich.
+        if satz.pubkey(&kennung) != Some(&u.schluessel) || satz.pq_schluessel(&kennung) != Some(&u.pq_schluessel) {
             return false;
         }
         // 📌 Der Plan gilt nur für einen Block auf der eigenen Spitze: Ein
@@ -2972,7 +2977,7 @@ impl Kette {
             Some(satz) if satz.iter().any(|(m, _, _)| wach(m)) => Some(myl_consensus::validator::VotingSet::from_members(
                 satz.iter()
                     .filter(|(m, _, _)| wach(m))
-                    .map(|(m, k, w)| (*m, myl_consensus::validator::VotingMember { pubkey: *k, weight: *w }))
+                    .map(|(m, k, w)| (*m, myl_consensus::validator::VotingMember { pubkey: k.bls, weight: *w, pq_schluessel: k.pq.clone() }))
                     .collect(),
             )),
             _ => von_aussen.cloned(),
@@ -2998,7 +3003,9 @@ impl Kette {
         }
         Some(
             myl_ledger::saat::beta_der_epoche(zustand, jetzt)
-                .map(|b| myl_consensus::erzeugerplan::saat_aus_beta(&myl_types::schwelle::saat_aus_signatur(&b)))
+                .map(|b| {
+                    myl_consensus::erzeugerplan::saat_aus_beta(&myl_ledger::saat::hybride_saat(&b, myl_ledger::saat::mischung_der_epoche(zustand, jetzt)))
+                })
                 .unwrap_or(zustand.erzeugersaat),
         )
     }
@@ -3067,7 +3074,7 @@ impl Kette {
             return None;
         };
         let mut mitglieder = std::collections::BTreeMap::new();
-        mitglieder.insert(kennung, myl_consensus::validator::VotingMember { pubkey: u.schluessel, weight: 1 });
+        mitglieder.insert(kennung, myl_consensus::validator::VotingMember { pubkey: u.schluessel, weight: 1, pq_schluessel: u.pq_schluessel.clone() });
         Some(myl_consensus::validator::VotingSet::from_members(mitglieder))
     }
 
@@ -3154,7 +3161,7 @@ impl Kette {
         gezogen: &mut Option<(u64, Vec<crate::stichprobe::Segmentstichprobe>)>,
     ) {
         if e == jetzt {
-            zustand.epochensaat_naechste = myl_ledger::saat::epochensaat_aus(beta);
+            zustand.epochensaat_naechste = myl_ledger::saat::epochensaat_aus(beta, myl_ledger::saat::mischung_der_epoche(zustand, e));
         }
         Self::stichproben_mit_beta_ziehen(zustand, e, beta, gezogen);
     }
@@ -3948,7 +3955,8 @@ impl Kette {
         let (faellig, rest): (Vec<_>, Vec<_>) =
             std::mem::take(&mut zustand.stichproben_offen).into_iter().partition(|o| o.epoche < e);
         zustand.stichproben_offen = rest;
-        let quelle = myl_types::schwelle::saat_aus_signatur(beta);
+        // ⚑ Hybrid (E8b): `β` und die Mischung der Aufdeckungen.
+        let quelle = myl_ledger::saat::hybride_saat(beta, myl_ledger::saat::mischung_der_epoche(zustand, e));
         Self::stichproben_ziehen(zustand, faellig, |o| crate::stichprobe::stichprobensaat(&quelle, o), gezogen);
     }
 
@@ -4208,6 +4216,8 @@ impl Kette {
         //   (ohne neuen Schluessel gilt der alte weiter), die der naechsten
         //   anlegen (ihr Satz steht seit dem vorigen Wechsel), Altes raeumen.
         //   Schluessel von Minern, die abgemeldet sind, fallen weg.
+        // ⚑ Erst die Mischung der Aufdeckungen (E8b), dann der Schluessel.
+        myl_ledger::saat::mischung_abschliessen(zustand, neue_epoche);
         myl_ledger::saat::abschliessen(zustand, neue_epoche);
         myl_ledger::saat::runde_anlegen(zustand, neue_epoche + 1);
         myl_ledger::saat::aufraeumen(zustand, neue_epoche);
@@ -4527,7 +4537,10 @@ impl Kette {
                             &kennung,
                             *hardware,
                             *zone,
-                            geprueft.inhalt().absender,
+                            myl_types::pq::Doppelschluessel {
+                                bls: geprueft.inhalt().absender,
+                                pq: geprueft.inhalt().absender_pq.clone(),
+                            },
                             *netzadresse,
                         )
                         .is_ok()
@@ -4693,6 +4706,20 @@ impl Kette {
                     let wer = myl_types::ids::MinerId::new(*absender.as_bytes());
                     if let Ok(Some(beta)) = myl_ledger::saat::anteile_aufnehmen(zustand, *e, &wer, teile, epoch) {
                         Self::beta_verwenden(zustand, *e, &beta, epoch, gezogen);
+                    }
+                }
+                // ⚑ **Hybride Saat** (E8b, 2026-12-04): Festlegen und
+                //   Aufdecken fuer die Runde der naechsten Epoche.
+                Anweisung::SaatFestlegen { epoche: e, festlegung } => {
+                    let wer = myl_types::ids::MinerId::new(*absender.as_bytes());
+                    if *e == epoch + 1 {
+                        let _ = myl_ledger::saat::festlegung_aufnehmen(zustand, *e, &wer, *festlegung, Self::saatphase(hoehe));
+                    }
+                }
+                Anweisung::SaatAufdecken { epoche: e, wert } => {
+                    let wer = myl_types::ids::MinerId::new(*absender.as_bytes());
+                    if *e == epoch + 1 {
+                        let _ = myl_ledger::saat::aufdeckung_aufnehmen(zustand, *e, &wer, *wert, Self::saatphase(hoehe));
                     }
                 }
                 Anweisung::BuendelEinreichen { buendel } => {
@@ -4879,8 +4906,8 @@ impl Kette {
         let gewichte: Vec<(Address, u128)> = stimmen
             .iter()
             .filter_map(|(id, n)| {
-                let pk = satz.pubkey(id)?;
-                Some((Address::aus_schluessel(pk), satz.weight(id) as u128 * *n as u128))
+                let pk = myl_types::pq::Kennschluessel::neu(*satz.pubkey(id)?, satz.pq_schluessel(id)?);
+                Some((Address::aus_schluessel(&pk), satz.weight(id) as u128 * *n as u128))
             })
             .filter(|(_, g)| *g > 0)
             .collect();
@@ -4981,7 +5008,7 @@ impl Kette {
         }
         let (_, hoehe, roh) = self.eigene_zeugen.iter().rev().find(|(h, _, _)| h == hash)?.clone();
         let k = self.erzeugerschluessel.as_ref().or(self.zeugenschluessel.as_ref())?;
-        let stuecke = myl_consensus::zeuge::zerlegen(hoehe, *hash, &roh, k.oeffentlich(), |m| k.signiere(m).ok())?;
+        let stuecke = myl_consensus::zeuge::zerlegen(hoehe, *hash, &roh, k.kennschluessel(), |m| k.signiere(m).ok())?;
         let stuecke = std::sync::Arc::new(stuecke);
         self.zeugenstuecke.push_back((*hash, stuecke.clone()));
         if let Some(a) = self.zeugenablage.as_mut() {
@@ -5494,7 +5521,9 @@ impl Kette {
             if n > BLOCK_TXS_HOECHSTENS_BYTES {
                 continue;
             }
-            let e = (n as u64).saturating_add(myl_consensus::block::PRUEFEINHEIT);
+            // ⚑ Die Einheiten der Transaktion selbst (2026-12-04): seit ML-DSA
+            //   zwei Prüfeinheiten je Stück, nicht mehr eine.
+            let e = w.tx.gebuehreneinheiten();
             // Neulinge nur bis zu ihrer Grenze je Block (Fund 635).
             let neuling = w.neuling && ist_neuling(&self.zustand, &w.absender);
             if bytes + n <= BLOCK_TXS_HOECHSTENS_BYTES
@@ -5587,9 +5616,9 @@ impl Kette {
         // Unterschreiben, bevor der Block geschrieben und
         // verbreitet wird; die Unterschrift ändert den Blockhash nicht.
         if let Some(k) = &self.erzeugerschluessel {
-            if let Ok(signatur) = k.signiere(&block.erzeugernachricht()) {
-                block.unterschrift =
-                    Some(myl_consensus::block::Erzeugerunterschrift { schluessel: k.oeffentlich(), signatur });
+            // ⚑ Mit beiden Schlüsseln (E8a C2, 2026-12-04).
+            if let Ok(u) = k.erzeugerunterschrift(&block.erzeugernachricht()) {
+                block.unterschrift = Some(u);
             }
         }
         self.erzeuger_lernen(&block);

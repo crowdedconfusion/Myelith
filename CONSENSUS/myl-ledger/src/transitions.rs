@@ -987,7 +987,7 @@ pub fn miner_anmelden(
     miner: &MinerId,
     hardware: HardwareClass,
     zone: GeoRegion,
-    schluessel: myl_types::bls::BlsPublicKey,
+    schluessel: myl_types::pq::Doppelschluessel,
     netzadresse: myl_types::latency_attest::PeerIdBytes,
 ) -> Result<(), TransitionError> {
     if unterzeichner.as_bytes() != miner.as_bytes() {
@@ -1008,7 +1008,11 @@ pub fn miner_anmelden(
     // `DST_PRUEFPUNKT` und die übrigen). Ein eigener Besitznachweis im
     // Register wäre nötig, wenn je Schlüssel ohne diese Transaktion in
     // einen Satz kämen.
-    if MinerId::aus_schluessel(&schluessel) != *miner {
+    // ⚑ **Seit 2026-12-04 mit dem ML-DSA-Schlüssel** (E8a): Die Kennung
+    // folgt aus beiden, und der zweite kommt aus der Transaktion selbst
+    // (`Transaktion::absender_pq`), die auch mit ihm unterschrieben ist.
+    // Damit trägt dieselbe Überlegung für beide Schlüssel.
+    if MinerId::aus_schluessel(&schluessel.kennschluessel()) != *miner {
         return Err(TransitionError::SchluesselPasstNicht);
     }
     // ⚑ **Die Netzadresse muss ein Schlüssel sein** (Fund 701, 2026-11-11):
@@ -1032,8 +1036,9 @@ pub fn miner_anmelden(
             hardware_class: hardware,
             registration_epoch: seit,
             zone,
-            schluessel,
+            schluessel: schluessel.bls,
             netzadresse,
+            pq_schluessel: schluessel.pq,
         },
     );
     // Wer wegen Inaktivitaet ruht, kommt mit der Neuanmeldung wieder in
@@ -1104,8 +1109,8 @@ pub fn zusage_einreichen(
     //   Netzes, höchstens seine Ebenen samt Kopf. Ohne Podmodell gilt nur
     //   eine Zusage ohne Modelle, also reiner Speicher.
     match &state.podmodell {
-        Some(pm) => zusage.pruefen_im_netz(&reg.schluessel, state.epoch, pm),
-        None if zusage.modelle.is_empty() => zusage.pruefen(&reg.schluessel, state.epoch),
+        Some(pm) => zusage.pruefen_im_netz(&reg.kennschluessel(), state.epoch, pm),
+        None if zusage.modelle.is_empty() => zusage.pruefen(&reg.kennschluessel(), state.epoch),
         None => Err(myl_types::zusage::Zusagefehler::ModellNichtImNetz),
     }
     .map_err(|_| TransitionError::ZusageUngueltig)?;
@@ -1212,7 +1217,7 @@ pub fn fristverstoss_einreichen(
         let Some(reg) = state.miner.get(&z.zeuge) else {
             return Err(ungueltig);
         };
-        if !z.ist_vom_zeugen(&reg.schluessel, meldung) {
+        if !z.ist_vom_zeugen(&reg.kennschluessel(), meldung) {
             return Err(ungueltig);
         }
         if z.gemessen_us > frist {
@@ -1236,7 +1241,7 @@ pub fn fristverstoss_einreichen(
 /// nicht, und zwei Knoten kämen zu verschiedenen Zuteilungen, ohne dass
 /// etwas kaputt wäre.
 pub fn angemeldete_miner(state: &LedgerState) -> Vec<MinerRegistration> {
-    state.miner.values().copied().collect()
+    state.miner.values().cloned().collect()
 }
 
 // ⚑ **`arbeitsverteilung_setzen` ist am 2026-09-03 entfernt worden**
@@ -2401,7 +2406,8 @@ mod tests {
         // keinem Schlüssel.
         let agent_sk =
             myl_types::bls::BlsSecretKey::key_gen(&[3u8; 32]).expect("Schluessel");
-        let agent = Address::aus_schluessel(&agent_sk.public_key().expect("pk"));
+        let agent_k = myl_types::pq::Kennschluessel::probe(agent_sk.public_key().expect("pk"));
+        let agent = Address::aus_schluessel(&agent_k);
         let mut state = LedgerState::genesis(1);
         state.account_mut(&adresse(1)).credits.push(InferenceCredit {
             owner: adresse(1),
@@ -2432,6 +2438,7 @@ mod tests {
         };
         let vollmacht = Vollmacht::ausstellen(
             &agent_sk,
+            &agent_k.pq,
             vec![
                 Vorbehalt::NurSitzung(id),
                 Vorbehalt::HoechstensCredits(300),
@@ -2499,6 +2506,7 @@ mod tests {
         // Und eine Vollmacht eines Fremden trägt nicht.
         let fremde = Vollmacht::ausstellen(
             &myl_types::bls::BlsSecretKey::key_gen(&[9u8; 32]).expect("Schluessel"),
+            &[9u8; 32],
             vec![Vorbehalt::NurSitzung(id)],
             [7u8; 32],
         )
@@ -3057,7 +3065,7 @@ mod tests {
     fn abmelden_und_neu_anmelden_leitet_den_ertrag_nicht_um() {
         let mut st = LedgerState::genesis(1);
         let anmelden = |st: &mut LedgerState| {
-            miner_anmelden(st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
+            miner_anmelden(st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
         };
         anmelden(&mut st).expect("Anmeldung");
         let kalt = Address::new([9u8; 32]);
@@ -3158,14 +3166,27 @@ mod tests {
         sk.public_key().expect("pk")
     }
 
+    /// Der ML-DSA-Schluessel zu `probeschluessel(b)`.
+    fn pqprobe(b: u8) -> myl_types::pq::MlDsaSchluessel {
+        myl_types::pq::MlDsaSchluessel::probe(b)
+    }
+
+    fn doppel(b: u8) -> myl_types::pq::Doppelschluessel {
+        myl_types::pq::Doppelschluessel { bls: probeschluessel(b), pq: pqprobe(b) }
+    }
+
+    fn kennschluessel(b: u8) -> myl_types::pq::Kennschluessel {
+        myl_types::pq::Kennschluessel::neu(probeschluessel(b), &pqprobe(b))
+    }
+
     fn kennung(b: u8) -> MinerId {
-        MinerId::aus_schluessel(&probeschluessel(b))
+        MinerId::aus_schluessel(&kennschluessel(b))
     }
 
     /// Die Adresse desselben Schlüssels. Kennung und Adresse sind
     /// verschiedene Typen über denselben Bytes.
     fn miner_adresse(b: u8) -> Address {
-        Address::aus_schluessel(&probeschluessel(b))
+        Address::aus_schluessel(&kennschluessel(b))
     }
 
     /// ⚑ **Die Kapazitätszusage im Zustand** (Stufe 4, 2026-10-21): nur vom
@@ -3185,7 +3206,7 @@ mod tests {
         let mut st = LedgerState::genesis(1);
         st.podmodell = Some(myl_types::podmodell::Podmodell { abdruck: [7; 32], ebenen: 40, kopf_platz: 4, kopf_zeit: 1 });
         assert_eq!(zusage_einreichen(&mut st, &miner_adresse(1), &zusage(1, 1)), Err(TransitionError::MinerUnbekannt));
-        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
+        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("Anmeldung");
         assert_eq!(zusage_einreichen(&mut st, &miner_adresse(2), &zusage(1, 1)), Err(TransitionError::NichtDerMiner));
         assert_eq!(zusage_einreichen(&mut st, &miner_adresse(1), &zusage(1, 2)), Err(TransitionError::ZusageUngueltig), "fremder Schluessel");
@@ -3288,7 +3309,7 @@ mod tests {
     fn eine_anmeldung_steht_im_register() {
         let mut st = LedgerState::genesis(1);
         st.epoch = EpochId(7);
-        miner_anmelden(&mut st, &miner_adresse(3), &kennung(3), HardwareClass::MediumGpu, GeoRegion::Europe, probeschluessel(3), myl_types::latency_attest::PeerIdBytes([0; 32]))
+        miner_anmelden(&mut st, &miner_adresse(3), &kennung(3), HardwareClass::MediumGpu, GeoRegion::Europe, doppel(3), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("Anmeldung");
         let eintrag = st.miner.get(&kennung(3)).expect("eingetragen");
         assert_eq!(eintrag.hardware_class, HardwareClass::MediumGpu);
@@ -3301,7 +3322,7 @@ mod tests {
     fn die_epoche_kommt_aus_dem_zustand() {
         let mut st = LedgerState::genesis(1);
         st.epoch = EpochId(42);
-        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
+        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("Anmeldung");
         assert_eq!(st.miner[&kennung(1)].registration_epoch, 42);
     }
@@ -3312,12 +3333,12 @@ mod tests {
     fn eine_klassenaenderung_behaelt_das_datum() {
         let mut st = LedgerState::genesis(1);
         st.epoch = EpochId(5);
-        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
+        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("erste");
         st.epoch = EpochId(50);
-        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::LargeGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
+        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::LargeGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("zweite");
-        let eintrag = st.miner[&kennung(1)];
+        let eintrag = st.miner[&kennung(1)].clone();
         assert_eq!(eintrag.hardware_class, HardwareClass::LargeGpu);
         assert_eq!(eintrag.registration_epoch, 5, "das Datum wanderte mit");
     }
@@ -3327,7 +3348,7 @@ mod tests {
     fn ein_fremder_meldet_niemanden_an() {
         let mut st = LedgerState::genesis(1);
         assert_eq!(
-            miner_anmelden(&mut st, &miner_adresse(9), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32])),
+            miner_anmelden(&mut st, &miner_adresse(9), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32])),
             Err(TransitionError::NichtDerMiner)
         );
         assert!(st.miner.is_empty(), "der Fremde hat eingetragen");
@@ -3337,7 +3358,7 @@ mod tests {
     #[test]
     fn eine_abmeldung_wirkt_sofort() {
         let mut st = LedgerState::genesis(1);
-        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
+        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("Anmeldung");
         miner_abmelden(&mut st, &miner_adresse(1), &kennung(1)).expect("Abmeldung");
         assert!(st.miner.is_empty());
@@ -3347,7 +3368,7 @@ mod tests {
     #[test]
     fn ein_fremder_meldet_niemanden_ab() {
         let mut st = LedgerState::genesis(1);
-        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
+        miner_anmelden(&mut st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("Anmeldung");
         assert_eq!(
             miner_abmelden(&mut st, &miner_adresse(9), &kennung(1)),
@@ -3374,7 +3395,7 @@ mod tests {
     fn die_minerliste_ist_kanonisch_geordnet() {
         let mut st = LedgerState::genesis(1);
         for b in [9u8, 2, 7, 1] {
-            miner_anmelden(&mut st, &miner_adresse(b), &kennung(b), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(b), myl_types::latency_attest::PeerIdBytes([0; 32]))
+            miner_anmelden(&mut st, &miner_adresse(b), &kennung(b), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(b), myl_types::latency_attest::PeerIdBytes([0; 32]))
                 .expect("Anmeldung");
         }
         let ids: Vec<MinerId> = angemeldete_miner(&st).iter().map(|r| r.miner_id).collect();
@@ -3388,7 +3409,7 @@ mod tests {
     fn das_register_veraendert_das_commitment() {
         let leer = LedgerState::genesis(1);
         let mut mit = LedgerState::genesis(1);
-        miner_anmelden(&mut mit, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, probeschluessel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
+        miner_anmelden(&mut mit, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(1), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("Anmeldung");
         assert_ne!(leer.commitment(), mit.commitment());
     }
@@ -3576,7 +3597,7 @@ mod tests {
             &kennung(b),
             HardwareClass::MediumGpu,
             GeoRegion::Europe,
-            probeschluessel(b), myl_types::latency_attest::PeerIdBytes([0; 32]))
+            doppel(b), myl_types::latency_attest::PeerIdBytes([0; 32]))
             .expect("Anmeldung");
     }
 
@@ -3951,7 +3972,7 @@ mod tests {
                 &kennung(1),
                 HardwareClass::SmallGpu,
                 GeoRegion::Europe,
-                probeschluessel(2), myl_types::latency_attest::PeerIdBytes([0; 32])),
+                doppel(2), myl_types::latency_attest::PeerIdBytes([0; 32])),
             Err(TransitionError::SchluesselPasstNicht)
         );
         assert!(st.miner.is_empty());
@@ -3970,7 +3991,7 @@ mod tests {
         let mut st = LedgerState::genesis(1);
         let anmelden = |st: &mut LedgerState, adresse| {
             miner_anmelden(st, &miner_adresse(1), &kennung(1), HardwareClass::SmallGpu, GeoRegion::Europe,
-                probeschluessel(1), adresse)
+                doppel(1), adresse)
         };
         assert_eq!(anmelden(&mut st, kein_punkt), Err(TransitionError::NetzadresseKeinPunkt));
         assert!(st.miner.is_empty(), "eine abgewiesene Anmeldung hat das Register veraendert");

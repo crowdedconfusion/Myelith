@@ -29,7 +29,7 @@
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use crate::bls::{BlsPublicKey, BlsSecretKey, BlsSignature};
+use crate::bls::{BlsSecretKey, BlsSignature};
 use crate::ids::{EpochId, MinerId};
 use crate::uebergang::Rolle;
 
@@ -94,9 +94,9 @@ impl Fristzeugnis {
     /// Stammt das Zeugnis von seinem Zeugen, über diese Meldung?
     ///
     /// ⚑ **Schlüssel und Kennung zugleich**, nach dem Muster von Fund 96.
-    pub fn ist_vom_zeugen(&self, pk: &BlsPublicKey, meldung: &Fristmeldung) -> bool {
+    pub fn ist_vom_zeugen(&self, pk: &crate::pq::Kennschluessel, meldung: &Fristmeldung) -> bool {
         MinerId::aus_schluessel(pk) == self.zeuge
-            && pk.verify(
+            && pk.bls.verify(
                 &zeugnisbotschaft(meldung.epoche, meldung.pod, &meldung.gemeldeter, self.gemessen_us),
                 &self.signatur,
             )
@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn ein_zeugnis_gilt_nur_fuer_seine_meldung() {
         let zeuge = sk(1);
-        let pk = zeuge.public_key().expect("pk");
+        let pk = crate::pq::Kennschluessel::probe(zeuge.public_key().expect("pk"));
         let gemeldeter = MinerId::new([9; 32]);
         let z = Fristzeugnis::neu(&zeuge, MinerId::aus_schluessel(&pk), EpochId(4), 2, &gemeldeter, 5000)
             .expect("Zeugnis");
@@ -125,7 +125,7 @@ mod tests {
         assert!(!z.ist_vom_zeugen(&pk, &anderer_pod), "anderer Pod");
         let andere_zahl = Fristzeugnis { gemessen_us: 9000, ..z.clone() };
         assert!(!andere_zahl.ist_vom_zeugen(&pk, &meldung), "nachträglich erhöht");
-        let fremd = sk(2).public_key().expect("pk");
+        let fremd = crate::pq::Kennschluessel::probe(sk(2).public_key().expect("pk"));
         assert!(!z.ist_vom_zeugen(&fremd, &meldung), "fremder Schlüssel");
     }
 }

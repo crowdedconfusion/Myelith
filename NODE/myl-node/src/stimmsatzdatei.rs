@@ -88,14 +88,19 @@ pub struct Stimmberechtigter {
     pub pop: BlsProofOfPossession,
     /// Stake in MYL-Kleinstbeträgen (1 MYL = 10^6).
     pub stake: u64,
+    /// ⚑ **Der ML-DSA-87-Schlüssel** (2026-12-04, E8a). Kein Besitznachweis
+    /// nötig: ML-DSA aggregiert nicht, also gibt es keinen Rogue-Key-Angriff;
+    /// und wer einen fremden Schlüssel neben den eigenen schreibt, bekommt
+    /// eine Kennung, unter der er nie gültig stimmen kann.
+    pub pq: myl_types::pq::MlDsaSchluessel,
 }
 
 impl Stimmberechtigter {
-    /// Die Kennung: `sha256(pubkey)`.
+    /// Die Kennung: aus beiden Schlüsseln.
     ///
     /// Abgeleitet und nicht aufgeschrieben, siehe Modulkopf.
     pub fn kennung(&self) -> MinerId {
-        MinerId::aus_schluessel(&self.pubkey)
+        MinerId::aus_schluessel(&myl_types::pq::Kennschluessel::neu(self.pubkey, &self.pq))
     }
 }
 
@@ -258,8 +263,11 @@ impl Stimmsatzdatei {
     /// ```text
     /// netz       <name>
     /// start      <millisekunden seit der epoche>
-    /// validator  <pubkey-hex>  <pop-hex>  <stake>
+    /// validator  <pubkey-hex>  <pop-hex>  <stake>  <ml-dsa-87-hex>
     /// ```
+    ///
+    /// ⚑ Das fünfte Feld seit 2026-12-04: der ML-DSA-87-Schlüssel, 5 184
+    /// Hexzeichen. Ohne ihn kein Validator.
     ///
     /// Die Reihenfolge der `validator`-Zeilen ist ohne Bedeutung: Sie
     /// werden nach Kennung sortiert, bevor irgendetwas daraus folgt.
@@ -294,7 +302,7 @@ impl Stimmsatzdatei {
                         bekommen: felder.len(),
                     })
                 }
-                ["validator", pk, pop, stake] => {
+                ["validator", pk, pop, stake, pq] => {
                     let pubkey =
                         BlsPublicKey(hex_feld::<BLS_PK_LEN>(pk, zeile, "pubkey")?);
                     let pop =
@@ -305,12 +313,14 @@ impl Stimmsatzdatei {
                     if stake == 0 {
                         return Err(Stimmsatzfehler::UnbrauchbarerStake { zeile });
                     }
-                    validatoren.push(Stimmberechtigter { pubkey, pop, stake });
+                    let pq = myl_types::pq::MlDsaSchluessel::aus_bytes(&hex_feld::<{ myl_types::pq::ML_DSA_87_PK_LEN }>(pq, zeile, "ml-dsa")?)
+                        .map_err(|_| Stimmsatzfehler::KeinHex { zeile, feld: "ml-dsa", erwartete_zeichen: 2 * myl_types::pq::ML_DSA_87_PK_LEN })?;
+                    validatoren.push(Stimmberechtigter { pubkey, pop, stake, pq });
                 }
                 ["validator", ..] => {
                     return Err(Stimmsatzfehler::FalscheFeldzahl {
                         zeile,
-                        erwartet: 4,
+                        erwartet: 5,
                         bekommen: felder.len(),
                     })
                 }
@@ -346,10 +356,11 @@ impl Stimmsatzdatei {
         }
         for v in &self.validatoren {
             s.push_str(&format!(
-                "validator {} {} {}\n",
+                "validator {} {} {} {}\n",
                 als_hex(&v.pubkey.0),
                 als_hex(&v.pop.0),
-                v.stake
+                v.stake,
+                als_hex(v.pq.bytes())
             ));
         }
         s
@@ -399,6 +410,7 @@ impl Stimmsatzdatei {
                     VotingMember {
                         pubkey: v.pubkey,
                         weight: v.stake,
+                        pq_schluessel: v.pq.clone(),
                     },
                 )
             })
@@ -534,6 +546,30 @@ mod tests {
     use super::*;
     use myl_types::bls::BlsSecretKey;
 
+    /// ⚑ Seit 2026-12-04 trägt jede `validator`-Zeile den ML-DSA-87-Schlüssel
+    /// als fünftes Feld. Die Proben schreiben ihre Zeilen wie bisher mit
+    /// vier; hier kommt ein fester Schlüssel je BLS-Schlüssel dazu.
+    fn mit_pq(text: &str) -> String {
+        text.lines()
+            .map(|l| {
+                let felder: Vec<&str> = l.split('#').next().unwrap_or("").split_whitespace().collect();
+                if felder.len() == 4 && felder[0] == "validator" {
+                    let b = u8::from_str_radix(&felder[1][..2.min(felder[1].len())], 16).unwrap_or(0);
+                    // Vor einem Kommentar, nicht dahinter.
+                    let (vorn, hinten) = l.split_once('#').map_or((l, String::new()), |(v, h)| (v, format!(" #{h}")));
+                    format!("{} {}{hinten}", vorn.trim_end(), als_hex(myl_types::pq::MlDsaSchluessel::probe(b).bytes()))
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn aus_text(text: &str) -> Result<Stimmsatzdatei, Stimmsatzfehler> {
+        Stimmsatzdatei::aus_text(&mit_pq(text))
+    }
+
     /// Ein Schlüsselpaar samt Besitznachweis, aus einer festen Saat.
     fn schluessel(byte: u8) -> (BlsPublicKey, BlsProofOfPossession) {
         let sk = BlsSecretKey::key_gen(&[byte.wrapping_add(1); 32]).expect("key_gen");
@@ -575,18 +611,18 @@ mod tests {
         let ohne = probenetz();
         assert_eq!(ohne.start_ms, None);
         let text = ohne.als_text().replacen("validator", "start 1794000000000\nvalidator", 1);
-        let mit = Stimmsatzdatei::aus_text(&text).expect("lesbar");
+        let mit = aus_text(&text).expect("lesbar");
         assert_eq!(mit.start_ms, Some(1_794_000_000_000));
         assert_ne!(mit.hash(), ohne.hash());
-        assert_eq!(Stimmsatzdatei::aus_text(&mit.als_text()).expect("wieder lesbar"), mit);
+        assert_eq!(aus_text(&mit.als_text()).expect("wieder lesbar"), mit);
         assert_eq!(
-            Stimmsatzdatei::aus_text(&ohne.als_text().replacen("validator", "start bald\nvalidator", 1)),
+            aus_text(&ohne.als_text().replacen("validator", "start bald\nvalidator", 1)),
             Err(Stimmsatzfehler::UnbrauchbarerStart { zeile: 3 })
         );
     }
 
     fn probenetz() -> Stimmsatzdatei {
-        Stimmsatzdatei::aus_text(&probenetz_text()).expect("Probenetz muss lesbar sein")
+        aus_text(&probenetz_text()).expect("Probenetz muss lesbar sein")
     }
 
     #[test]
@@ -603,10 +639,9 @@ mod tests {
         // irgendwann. Deshalb steht die Kennung nicht in der Datei.
         let g = probenetz();
         for v in &g.validatoren {
-            assert_eq!(
-                v.kennung().as_bytes(),
-                Hash::sha256(&v.pubkey.0).as_bytes()
-            );
+            // ⚑ Seit 2026-12-04 aus beiden Schlüsseln.
+            assert_eq!(v.kennung().as_bytes(), &myl_types::pq::Kennschluessel::neu(v.pubkey, &v.pq).kennung());
+            assert_ne!(v.kennung().as_bytes(), Hash::sha256(&v.pubkey.0).as_bytes(), "noch die alte Ableitung");
         }
     }
 
@@ -619,7 +654,7 @@ mod tests {
         let kopf: Vec<&str> = zeilen.drain(..2).collect();
         zeilen.reverse();
         let rueckwaerts_text = format!("{}\n{}\n", kopf.join("\n"), zeilen.join("\n"));
-        let rueckwaerts = Stimmsatzdatei::aus_text(&rueckwaerts_text).expect("lesbar");
+        let rueckwaerts = aus_text(&rueckwaerts_text).expect("lesbar");
         assert_eq!(vorwaerts.hash(), rueckwaerts.hash());
         assert_eq!(vorwaerts, rueckwaerts);
     }
@@ -627,7 +662,7 @@ mod tests {
     #[test]
     fn kommentare_und_leerraum_aendern_den_hash_nicht() {
         let ohne = probenetz();
-        let mit = Stimmsatzdatei::aus_text(&format!(
+        let mit = aus_text(&format!(
             "# oben\n\n   \n{}\n# unten\n",
             probenetz_text().replace('\n', "   # Anmerkung\n")
         ))
@@ -638,7 +673,7 @@ mod tests {
     #[test]
     fn ein_anderer_netzname_ist_ein_anderes_netz() {
         let a = probenetz();
-        let b = Stimmsatzdatei::aus_text(&probenetz_text().replace("probenetz-1", "probenetz-2"))
+        let b = aus_text(&probenetz_text().replace("probenetz-1", "probenetz-2"))
             .expect("lesbar");
         assert_ne!(a.hash(), b.hash());
     }
@@ -646,7 +681,7 @@ mod tests {
     #[test]
     fn ein_anderer_stake_ist_ein_anderer_hash() {
         let a = probenetz();
-        let b = Stimmsatzdatei::aus_text(&probenetz_text().replace("100000000", "110000000"))
+        let b = aus_text(&probenetz_text().replace("100000000", "110000000"))
             .expect("lesbar");
         assert_ne!(a.hash(), b.hash());
     }
@@ -686,7 +721,7 @@ mod tests {
             als_hex(&pk_c.0),
             als_hex(&pop_c.0),
         );
-        match Stimmsatzdatei::aus_text(&text) {
+        match aus_text(&text) {
             Err(Stimmsatzfehler::ZuVielGewicht { stake, gesamt, .. }) => {
                 assert_eq!((stake, gesamt), (300, 900));
             }
@@ -706,7 +741,7 @@ mod tests {
                 stake
             ));
         }
-        Stimmsatzdatei::aus_text(&text)
+        aus_text(&text)
     }
 
     #[test]
@@ -805,7 +840,7 @@ mod tests {
                 als_hex(&pop.0)
             ));
         }
-        let g = Stimmsatzdatei::aus_text(&text).expect("lesbar");
+        let g = aus_text(&text).expect("lesbar");
         assert!(
             g.unterscheidet_koepfe_von_gewicht().is_none(),
             "bei gleichen Gewichten darf es kein unterscheidendes Paar geben"
@@ -872,7 +907,7 @@ mod tests {
                     stake
                 ));
             }
-            let g = Stimmsatzdatei::aus_text(&text)
+            let g = aus_text(&text)
                 .unwrap_or_else(|e| panic!("{stakes:?} sollte gültig sein: {e}"));
             assert!(
                 g.unterscheidet_koepfe_von_gewicht().is_none(),
@@ -903,7 +938,7 @@ mod tests {
             felder[3]
         );
         assert!(matches!(
-            Stimmsatzdatei::aus_text(&text.replace(erste, &verfaelscht)),
+            aus_text(&text.replace(erste, &verfaelscht)),
             Err(Stimmsatzfehler::BesitzNichtNachgewiesen { .. })
         ));
     }
@@ -919,7 +954,7 @@ mod tests {
             als_hex(&pop2.0)
         );
         assert!(matches!(
-            Stimmsatzdatei::aus_text(&text),
+            aus_text(&text),
             Err(Stimmsatzfehler::DoppelterSchluessel { .. })
         ));
     }
@@ -929,7 +964,7 @@ mod tests {
     #[test]
     fn die_datei_laesst_sich_zurueckschreiben_und_wieder_lesen() {
         let g = probenetz();
-        let wieder = Stimmsatzdatei::aus_text(&g.als_text()).expect("Rückschrift muss lesbar sein");
+        let wieder = aus_text(&g.als_text()).expect("Rückschrift muss lesbar sein");
         assert_eq!(g, wieder);
         assert_eq!(g.hash(), wieder.hash());
     }
@@ -938,13 +973,13 @@ mod tests {
     fn eine_datei_ohne_netznamen_wird_abgewiesen() {
         let (pk, pop) = schluessel(60);
         let text = format!("validator {} {} 100\n", als_hex(&pk.0), als_hex(&pop.0));
-        assert_eq!(Stimmsatzdatei::aus_text(&text), Err(Stimmsatzfehler::OhneNetznamen));
+        assert_eq!(aus_text(&text), Err(Stimmsatzfehler::OhneNetznamen));
     }
 
     #[test]
     fn eine_datei_ohne_validatoren_wird_abgewiesen() {
         assert_eq!(
-            Stimmsatzdatei::aus_text("netz leer\n"),
+            aus_text("netz leer\n"),
             Err(Stimmsatzfehler::OhneValidatoren)
         );
     }
@@ -952,7 +987,7 @@ mod tests {
     #[test]
     fn ein_tippfehler_im_schluessel_faellt_auf_und_nennt_die_zeile() {
         let text = "netz x\nvalidator abcd deadbeef 100\n";
-        match Stimmsatzdatei::aus_text(text) {
+        match aus_text(text) {
             Err(Stimmsatzfehler::KeinHex { zeile, feld, .. }) => {
                 assert_eq!((zeile, feld), (2, "pubkey"));
             }
@@ -966,7 +1001,7 @@ mod tests {
         // jemand für wirksam hält.
         let text = format!("netz x\nvalidatoren 5\n{}", probenetz_text());
         assert!(matches!(
-            Stimmsatzdatei::aus_text(&text),
+            aus_text(&text),
             Err(Stimmsatzfehler::UnbekannteZeile { zeile: 2, .. })
         ));
     }
@@ -982,7 +1017,7 @@ mod tests {
             als_hex(&pop.0)
         );
         assert!(matches!(
-            Stimmsatzdatei::aus_text(&text),
+            aus_text(&text),
             Err(Stimmsatzfehler::UnbrauchbarerStake { zeile: 2 })
         ));
     }
@@ -998,5 +1033,24 @@ mod tests {
         for v in &g.validatoren {
             assert_eq!(menge.weight(&v.kennung()), v.stake);
         }
+    }
+
+    /// ⚑ **Ohne ML-DSA-Schlüssel kein Validator** (2026-12-04): Eine Zeile
+    /// mit vier Feldern wird abgewiesen, ein fünftes falscher Länge auch; die
+    /// Kennung hängt am fünften.
+    #[test]
+    fn ohne_ml_dsa_schluessel_kein_validator() {
+        let text = probenetz_text();
+        assert!(matches!(
+            Stimmsatzdatei::aus_text(&text),
+            Err(Stimmsatzfehler::FalscheFeldzahl { erwartet: 5, bekommen: 4, .. })
+        ));
+        let kurz = text.lines().map(|l| if l.starts_with("validator") { format!("{l} abcd") } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+        assert!(matches!(Stimmsatzdatei::aus_text(&kurz), Err(Stimmsatzfehler::KeinHex { feld: "ml-dsa", .. })));
+        let g = aus_text(&text).expect("mit Schlüssel");
+        let v = &g.validatoren[0];
+        let mit_anderem = Stimmberechtigter { pq: myl_types::pq::MlDsaSchluessel::probe(250), ..v.clone() };
+        assert_ne!(v.kennung(), mit_anderem.kennung(), "die Kennung hängt am ML-DSA-Schlüssel");
+        assert_eq!(aus_text(&g.als_text()).expect("zurück"), g, "fünf Felder schreiben und lesen sich");
     }
 }

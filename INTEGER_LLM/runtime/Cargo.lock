@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-runtime"
-version = "0.107.0"
+version = "0.107.1"
 dependencies = [
  "integer-llm-kernels",
  "libc",
@@ -568,9 +568,9 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"

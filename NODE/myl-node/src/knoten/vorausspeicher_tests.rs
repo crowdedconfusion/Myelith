@@ -209,6 +209,8 @@ async fn eine_flut_von_transaktionen_bleibt_gedeckelt() {
         max_gebuehr: 0,
         anweisung: myl_consensus::block::Anweisung::Burn { betrag: 1 },
         signatur: myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]),
+        absender_pq: myl_types::pq::MlDsaSchluessel::aus_bytes(&[0; myl_types::pq::ML_DSA_87_PK_LEN]).expect("Laenge"),
+        signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("Laenge"),
     };
     for _ in 0..TX_PUFFER_HOECHSTENS + 10 {
         k.tx_annehmen(tx.clone(), None);
@@ -341,6 +343,7 @@ async fn eine_stimme_zu_weit_voraus_kostet_nichts() {
         quelle: myl_consensus::pruefpunkt::Quelle::GENESIS,
         waehler: myl_types::ids::MinerId::new([3; 32]),
         signatur: myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]),
+        signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("Laenge"),
     };
     let vorher = k.protokoll.geschrieben();
     k.pruefpunktstimme_aufnehmen(stimme);

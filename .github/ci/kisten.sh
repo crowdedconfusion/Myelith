@@ -43,7 +43,7 @@ gruppe() {
     knoten) echo "NODE/myl-node TESTCLIENT/myl-testclient" ;;
     # Was ein Mensch anfasst; braucht unter Linux die Bibliotheken des Fensters.
     klient) echo "AGENT_LAYER/local-agent CLIENT/myl-senses CLIENT/myl-scan CLIENT/myl-module
-                  CLIENT/myl-console CLIENT/myl-client CLIENT/myl-oberflaeche" ;;
+                  CLIENT/myl-freigabe CLIENT/myl-console CLIENT/myl-client CLIENT/myl-oberflaeche" ;;
     # Windows und macOS: nur, was sich zwischen den Systemen unterscheiden
     # kann (Rechnen auf einer zweiten Architektur, Pfade, Prozesse, Fenster).
     plattform-kerne) echo "INTEGER_LLM/kernels SHARED_TYPES/myl-types CONSENSUS/myl-ledger
@@ -51,7 +51,7 @@ gruppe() {
                            TESTCLIENT/myl-testclient CLIENT/myl-client" ;;
     plattform-klient) echo "STORAGE/myl-store COMPUTE_PIPELINE/dispatcher AGENT_LAYER/myl-agent
                             AGENT_LAYER/local-agent CLIENT/myl-senses CLIENT/myl-scan CLIENT/myl-module
-                            CLIENT/myl-console CLIENT/myl-oberflaeche" ;;
+                            CLIENT/myl-freigabe CLIENT/myl-console CLIENT/myl-oberflaeche" ;;
     # Kisten mit Proben, die ein Artefakt laden. In der CI springen sie mit
     # `MYL_OHNE_ARTEFAKTE` ab; ganz laufen sie nur ueber `artefakte`.
     artefakt) echo "INTEGER_LLM/runtime COMPUTE_PIPELINE/myl-pod TESTCLIENT/myl-testclient

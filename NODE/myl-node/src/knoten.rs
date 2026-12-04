@@ -2637,10 +2637,10 @@ impl Knoten {
             let Some(k) = self.kette.erzeugerschluessel().cloned() else {
                 return;
             };
-            let Ok(signatur) = k.signiere(&zweiter.erzeugernachricht()) else {
+            let Ok(u) = k.erzeugerunterschrift(&zweiter.erzeugernachricht()) else {
                 return;
             };
-            zweiter.unterschrift = Some(myl_consensus::block::Erzeugerunterschrift { schluessel: k.oeffentlich(), signatur });
+            zweiter.unterschrift = Some(u);
             if let Ok(daten) = borsh::to_vec(&zweiter) {
                 let ok = self.veroeffentliche(GossipTopic::Blocks, daten).await;
                 self.protokoll.schreibe(
@@ -2665,10 +2665,10 @@ impl Knoten {
             let Some(k) = self.kette.erzeugerschluessel().cloned() else {
                 return;
             };
-            let Ok(signatur) = k.signiere(&erfunden.erzeugernachricht()) else {
+            let Ok(u) = k.erzeugerunterschrift(&erfunden.erzeugernachricht()) else {
                 return;
             };
-            erfunden.unterschrift = Some(myl_consensus::block::Erzeugerunterschrift { schluessel: k.oeffentlich(), signatur });
+            erfunden.unterschrift = Some(u);
             if let Ok(daten) = borsh::to_vec(&erfunden) {
                 let ok = self.veroeffentliche(GossipTopic::Blocks, daten).await;
                 self.protokoll.schreibe(
@@ -2952,7 +2952,7 @@ impl Knoten {
     ///    legt es in einen Block, aber jeder hat es.
     async fn pruefpunkt_pflegen(&mut self) {
         use myl_consensus::block::epoche_fuer_hoehe;
-        use myl_consensus::pruefpunkt::{BLOECKE_JE_PRUEFPUNKT, Pruefpunktstimme, Pruefpunktzertifikat, pruefpunktnachricht};
+        use myl_consensus::pruefpunkt::{BLOECKE_JE_PRUEFPUNKT, Pruefpunktstimme, Pruefpunktzertifikat};
         let bestaetigt = self.kette.gerechtfertigt_bis();
         let juengster = self.kette.hoehe() / BLOECKE_JE_PRUEFPUNKT * BLOECKE_JE_PRUEFPUNKT;
         // ⚑ Es stimmt, wer die Finalitaet der Epoche des Pruefpunkts traegt
@@ -2986,8 +2986,8 @@ impl Knoten {
                     if !gebucht {
                         self.stimmbuch.stimme = vorher;
                     }
-                    if let Some(signatur) = gebucht.then(|| k.signiere(&pruefpunktnachricht(juengster, &block_hash, &bindung, &quelle)).ok()).flatten() {
-                        let stimme = Pruefpunktstimme { hoehe: juengster, block_hash, bindung, quelle, waehler: k.kennung(), signatur };
+                    // ⚑ Mit beiden Schlüsseln (E8a C1, 2026-12-04).
+                    if let Some(stimme) = gebucht.then(|| k.pruefpunktstimme(juengster, block_hash, bindung, quelle).ok()).flatten() {
                         self.pruefpunkt_eigene.entry(juengster).or_insert((block_hash, false));
                         self.pruefpunktstimmen.entry(juengster).or_default().insert(stimme.waehler, stimme.clone());
                         let wiederholt = self.pruefpunkt_gestimmt.0 == juengster;
@@ -3160,6 +3160,8 @@ impl Knoten {
                 myl_consensus::block::Anweisung::SaatBeschweren { epoche, .. } => ("beschweren", *epoche),
                 myl_consensus::block::Anweisung::SaatOffenlegen { epoche, .. } => ("offenlegen", *epoche),
                 myl_consensus::block::Anweisung::SaatAnteile { epoche, .. } => ("anteile", *epoche),
+                myl_consensus::block::Anweisung::SaatFestlegen { epoche, .. } => ("festlegen", *epoche),
+                myl_consensus::block::Anweisung::SaatAufdecken { epoche, .. } => ("aufdecken", *epoche),
                 _ => ("?", 0),
             };
             if let Some(tx) = self.netz_tx(a) {
@@ -3200,11 +3202,13 @@ impl Knoten {
             .find(|a| myl_consensus::pruefpunkt::widersprechen(a, &stimme))
             .cloned();
         if let Some(alt) = alte {
-            if let Some(schluessel) = satz.as_ref().and_then(|s| s.pubkey(&stimme.waehler)).copied() {
+            let schluessel = satz.as_ref().and_then(|s| Some((*s.pubkey(&stimme.waehler)?, s.pq_schluessel(&stimme.waehler)?.clone())));
+            if let Some((schluessel, pq_schluessel)) = schluessel {
                 self.doppelbeleg_melden(myl_consensus::double_signing::Doppelbeleg::Pruefpunkt {
                     erste: Box::new(alt),
                     zweite: Box::new(stimme),
                     schluessel,
+                    pq_schluessel,
                 });
             }
             return;
@@ -4027,7 +4031,7 @@ impl Knoten {
                             block
                                 .unterschrift
                                 .as_ref()
-                                .map(|u| kurz_id(&myl_types::ids::MinerId::aus_schluessel(&u.schluessel)))
+                                .map(|u| kurz_id(&u.erzeuger()))
                                 .unwrap_or_else(|| "keiner".to_string()),
                         )
                         .zahl("slot", block.header.slot as i64)
@@ -4896,8 +4900,8 @@ impl Knoten {
                             let traegt = gepruefte.contains(&k)
                                 || borsh::to_vec(&s).is_ok_and(|d| self.zeugenpruefer.zeugenstueck_traegt(&d))
                                 || (s.passt()
-                                    && !self.zeugen_gesperrt.contains(&s.kopf.schluessel)
-                                    && self.kette.zustand().miner.get(&s.kopf.erzeuger()).is_some_and(|r| r.schluessel == s.kopf.schluessel)
+                                    && !self.zeugen_gesperrt.contains(&s.kopf.schluessel.bls)
+                                    && self.kette.zustand().miner.get(&s.kopf.erzeuger()).is_some_and(|r| r.schluessel == s.kopf.schluessel.bls)
                                     && s.kopf.traegt());
                             if traegt {
                                 if !gepruefte.contains(&k) {
@@ -5405,7 +5409,7 @@ impl Knoten {
         let Some(zeuge) = gelesen else {
             return;
         };
-        self.fertige_zeugen.push_back((blockhash, zeuge, bytes.len(), unterzeichner));
+        self.fertige_zeugen.push_back((blockhash, zeuge, bytes.len(), unterzeichner.bls));
         while self.fertige_zeugen.len() > FERTIGE_ZEUGEN
             || self.fertige_zeugen.iter().map(|(_, _, n, _)| n).sum::<usize>() > ZEUGEN_SAMMLER_BYTES
         {

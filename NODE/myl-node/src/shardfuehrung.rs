@@ -458,12 +458,12 @@ mod tests {
         };
         let unterzeichner = crate::kette::Kette::unterzeichner_des_buendels(pod, &[]).expect("Unterzeichner");
         let schluessel_von = |m: &MinerId| {
-            (0..crate::kette::PROBEKONTEN).map(crate::kette::probeschluessel).find(|sk| sk.public_key().is_ok_and(|pk| MinerId::aus_schluessel(&pk) == *m))
+            (0..crate::kette::PROBEKONTEN).map(crate::kette::probeschluessel).find(|sk| sk.kennschluessel().is_ok_and(|pk| MinerId::aus_schluessel(&pk) == *m))
         };
         let botschaft = myl_types::poi_botschaft::bundle_message(&buendel);
         let unterschreiben = |wer: &[(MinerId, myl_types::bls::BlsPublicKey)]| {
             let sigs: Vec<myl_types::bls::BlsSignature> =
-                wer.iter().map(|(m, _)| schluessel_von(m).expect("Probeschlüssel").sign(&botschaft).expect("unterschreiben")).collect();
+                wer.iter().map(|(m, _)| schluessel_von(m).expect("Probeschlüssel").bls.sign(&botschaft).expect("unterschreiben")).collect();
             myl_types::bls::BlsSignature(myl_types::bls::aggregate_signatures(&sigs).expect("Aggregat").0)
         };
         buendel.aggregate_sig = unterschreiben(&unterzeichner);

@@ -16,10 +16,13 @@
 //!
 //! Post-Quantum-Migrationspfad (Design-Entscheidung 2026-08-12):
 //! `VrfOutput.algorithm` trägt das Versionsfeld; ein späterer Tausch
-//! (Kandidat: deterministisches ML-DSA-basiertes Signatur-Hash-VRF,
-//! FIPS 204 §5.2) bekommt eine neue Versionsnummer, ohne die
-//! Blockstruktur zu brechen (siehe GOVERNANCE,
-//! Design-Entscheidung 4: Krypto-Agilität).
+//! bekommt eine neue Versionsnummer, ohne die Blockstruktur zu brechen
+//! (siehe GOVERNANCE, Design-Entscheidung 4: Krypto-Agilität). ⚠️ Eine
+//! ML-DSA- oder SLH-DSA-Signatur über einen Hash ist **kein** Kandidat
+//! (berichtigt 2026-12-04): Beide sind nicht eindeutig, der Signierer
+//! könnte unter vielen gültigen Ausgaben wählen. Ein genormtes
+//! quantensicheres VRF gibt es nicht (Stand 2026-12). Seit dem 2026-11-03
+//! haengt die Saat der Epoche nicht mehr an dieser VRF.
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;

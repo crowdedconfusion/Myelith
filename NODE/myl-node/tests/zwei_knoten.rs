@@ -812,8 +812,7 @@ async fn ein_zweiter_block_derselben_hoehe_wird_als_doppelbeleg_erkannt() {
     let neu_unterschrieben = |zeit: u64, k: &myl_node::schluessel::Konsensschluessel| {
         let mut b = erster.clone();
         b.header.timestamp_ms = zeit;
-        let signatur = k.signiere(&b.erzeugernachricht()).expect("unterschreiben");
-        b.unterschrift = Some(myl_consensus::block::Erzeugerunterschrift { schluessel: k.oeffentlich(), signatur });
+        b.unterschrift = Some(k.erzeugerunterschrift(&b.erzeugernachricht()).expect("unterschreiben"));
         b
     };
     let zweiter = neu_unterschrieben(erster.header.timestamp_ms + 1, &erzeuger);

@@ -72,7 +72,7 @@ impl std::fmt::Display for HardwareClass {
 ///
 /// Wird bei der Miner-Registrierung erstellt und im Ledger gespeichert.
 /// Der Scheduler verwendet diese Informationen für die Filterung.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct MinerRegistration {
     /// Die MinerId (eindeutige Identifikation).
     pub miner_id: MinerId,
@@ -174,9 +174,29 @@ pub struct MinerRegistration {
     /// **Additiv angehängt, nie eingefügt:** Die Feldreihenfolge ist
     /// Konsensvertrag.
     pub netzadresse: crate::latency_attest::PeerIdBytes,
+    /// ⚑ **Sein ML-DSA-87-Schlüssel** (E8a, 2026-12-04), angehängt.
+    ///
+    /// Gegen ihn prüft der Konsens das quantensichere Bein jeder Stimme und
+    /// jeder Erzeugerunterschrift. Gebunden ist er über die Kennung:
+    /// `MinerId` folgt aus [`Self::schluessel`] **und** dem Fingerabdruck
+    /// dieses Schlüssels ([`crate::pq::Kennschluessel`]); einen anderen
+    /// kann niemand unter derselben Kennung eintragen. Besitz ist bewiesen
+    /// wie beim BLS-Schlüssel: Die Anmeldung kommt als Transaktion, die
+    /// auch mit ihm unterschrieben ist. Mit 2 592 Byte nicht mehr `Copy`.
+    pub pq_schluessel: crate::pq::MlDsaSchluessel,
 }
 
 impl MinerRegistration {
+    /// Beide öffentlichen Schlüssel, ganz.
+    pub fn doppelschluessel(&self) -> crate::pq::Doppelschluessel {
+        crate::pq::Doppelschluessel { bls: self.schluessel, pq: self.pq_schluessel.clone() }
+    }
+
+    /// Der Kennschlüssel: BLS-Schlüssel und Fingerabdruck des ML-DSA-Schlüssels.
+    pub fn kennschluessel(&self) -> crate::pq::Kennschluessel {
+        crate::pq::Kennschluessel::neu(self.schluessel, &self.pq_schluessel)
+    }
+
     /// Prüft, ob der Miner für Epoche `target_epoch` qualifiziert ist.
     ///
     /// Ein Miner ist qualifiziert, wenn:

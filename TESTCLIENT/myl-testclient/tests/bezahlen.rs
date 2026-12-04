@@ -192,7 +192,7 @@ async fn ein_wallet_kauft_credits_eroeffnet_eine_sitzung_und_widerruft_sie() {
     // Auftrag am Netz, unterschrieben „auf dem anderen Gerät“ mit dem
     // Schlüssel, über Textdateien hin und zurück, eingereicht, angekommen.
     let pk = myl_client::wallet::oeffentlicher_schluessel(&zahler.name).expect("öffentlicher Schlüssel");
-    let pk_hex: String = pk.0.iter().map(|b| format!("{b:02x}")).collect();
+    let pk_hex = myl_client::wallet::kennschluessel_hex(&pk);
     let kalt = myl_client::wallet::beobachten("zahlerkalt", &pk_hex).expect("kaltes Wallet");
     assert_eq!(kalt.adresse, a, "das kalte Wallet hat eine andere Adresse");
     let (l, k) = (leitung, kalt.clone());

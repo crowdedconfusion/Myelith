@@ -80,7 +80,7 @@
 //! zugesagten**, und deshalb steht unten eine Obergrenze, die grobe
 //! Vertipper abfängt.
 
-use crate::bls::{BlsPublicKey, BlsSecretKey, BlsSignature};
+use crate::bls::{BlsSecretKey, BlsSignature};
 use crate::ids::{EpochId, MinerId};
 use crate::uebergang::Rolle;
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -231,15 +231,15 @@ impl Kapazitaetszusage {
     /// Die Unterschrift muss stimmen **und** der Schlüssel muss zu
     /// [`Self::halter`] gehören. Nur das erste zu prüfen hieße, jeden
     /// Beliebigen im Namen eines anderen zusagen zu lassen.
-    pub fn ist_vom_halter(&self, pk: &BlsPublicKey) -> bool {
+    pub fn ist_vom_halter(&self, pk: &crate::pq::Kennschluessel) -> bool {
         MinerId::aus_schluessel(pk) == self.halter
-            && pk.verify(&self.signierbotschaft(), &self.signature)
+            && pk.bls.verify(&self.signierbotschaft(), &self.signature)
     }
 
     /// Prüft Form und Unterschrift gegen die laufende Epoche.
     pub fn pruefen(
         &self,
-        pk: &BlsPublicKey,
+        pk: &crate::pq::Kennschluessel,
         jetzt: EpochId,
     ) -> Result<(), Zusagefehler> {
         if self.ab_epoche <= jetzt {
@@ -278,7 +278,7 @@ impl Kapazitaetszusage {
     /// Zusage soll ihren Grund nennen und nicht als „Unterschrift“ scheitern.
     pub fn pruefen_im_netz(
         &self,
-        pk: &BlsPublicKey,
+        pk: &crate::pq::Kennschluessel,
         jetzt: EpochId,
         podmodell: &crate::podmodell::Podmodell,
     ) -> Result<(), Zusagefehler> {
@@ -311,9 +311,9 @@ mod tests {
     }
 
     /// Zusage samt passendem Schlüsselpaar.
-    fn zusage(b: u8, ab: u64, bytes: u64) -> (Kapazitaetszusage, BlsPublicKey) {
+    fn zusage(b: u8, ab: u64, bytes: u64) -> (Kapazitaetszusage, crate::pq::Kennschluessel) {
         let sk = schluessel(b);
-        let pk = sk.public_key().expect("Öffentlicher Schlüssel");
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("Öffentlicher Schlüssel"));
         let mut z = Kapazitaetszusage::neu(MinerId::aus_schluessel(&pk), EpochId(ab), bytes);
         z.signiere(&sk).expect("signieren");
         (z, pk)
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn die_modelle_sind_unterschrieben_und_geprueft() {
         let sk = schluessel(9);
-        let pk = sk.public_key().expect("pk");
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("pk"));
         let neu = |m: Vec<Modellzusage>| {
             let mut z = Kapazitaetszusage::neu(MinerId::aus_schluessel(&pk), EpochId(11), 1024);
             z.modelle = m;
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn die_zusage_wird_gegen_das_podmodell_geprueft() {
         let sk = schluessel(8);
-        let pk = sk.public_key().expect("pk");
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("pk"));
         let podmodell = crate::podmodell::Podmodell { abdruck: [1; 32], ebenen: 28, kopf_platz: 20, kopf_zeit: 5 };
         let neu = |m: Modellzusage| {
             let mut z = Kapazitaetszusage::neu(MinerId::aus_schluessel(&pk), EpochId(11), 0).mit_modell(m);
@@ -419,14 +419,14 @@ mod tests {
     #[test]
     fn eine_zusage_im_namen_eines_anderen_gilt_nicht() {
         let sk_a = schluessel(4);
-        let pk_a = sk_a.public_key().expect("pk");
-        let pk_b = schluessel(5).public_key().expect("pk");
+        let pk_a = crate::pq::Kennschluessel::probe(sk_a.public_key().expect("pk"));
+        let pk_b = crate::pq::Kennschluessel::probe(schluessel(5).public_key().expect("pk"));
 
         let mut z = Kapazitaetszusage::neu(MinerId::aus_schluessel(&pk_b), EpochId(11), 4096);
         z.signiere(&sk_a).expect("signieren");
 
         // Die Unterschrift selbst ist gültig, gegen A geprüft.
-        assert!(pk_a.verify(&z.signierbotschaft(), &z.signature));
+        assert!(pk_a.bls.verify(&z.signierbotschaft(), &z.signature));
         // Sie trägt die Zusage trotzdem nicht.
         assert!(!z.ist_vom_halter(&pk_a), "fremder Halter kam durch");
         assert!(!z.ist_vom_halter(&pk_b), "fremde Unterschrift kam durch");
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn eine_unterschrift_aus_einer_anderen_rolle_gilt_nicht() {
         let sk = schluessel(7);
-        let pk = sk.public_key().expect("pk");
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("pk"));
         let z = Kapazitaetszusage::neu(MinerId::aus_schluessel(&pk), EpochId(11), 4096);
 
         // Dieselben Kernbytes, aber als Checker unterschrieben.

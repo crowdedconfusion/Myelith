@@ -357,7 +357,7 @@ impl Folge {
 
 /// Ein Satz aus dem Zustand als Stimmsatz.
 pub fn als_stimmsatz(satz: &Satz) -> VotingSet {
-    VotingSet::from_members(satz.iter().map(|(m, k, w)| (*m, VotingMember { pubkey: *k, weight: *w })).collect())
+    VotingSet::from_members(satz.iter().map(|(m, k, w)| (*m, VotingMember { pubkey: k.bls, weight: *w, pq_schluessel: k.pq.clone() })).collect())
 }
 
 /// **Die Ablage der Belege** neben der Kettendatei: je Beleg Laenge (u32,
@@ -437,12 +437,11 @@ pub(crate) mod probe {
     use super::*;
     use myl_consensus::block::BLOECKE_JE_EPOCHE;
     use myl_consensus::pruefpunkt::Pruefpunktstimme;
-    use myl_types::bls::BlsSecretKey;
     use myl_types::hash::Hash;
     use myl_types::ids::MinerId;
 
-    fn sk(b: u8) -> BlsSecretKey {
-        BlsSecretKey::key_gen(&[b; 32]).expect("Schluessel")
+    fn sk(b: u8) -> myl_types::pq::Schluesselbund {
+        myl_types::pq::Schluesselbund::probe(b)
     }
 
     fn id(b: u8) -> MinerId {
@@ -451,7 +450,12 @@ pub(crate) mod probe {
 
     /// Vier Mitglieder ab `von`, je mit dem Gewicht `gewicht`.
     pub(crate) fn satz_mit(von: u8, gewicht: u64) -> Satz {
-        (von..von + 4).map(|b| (id(b), sk(b).public_key().expect("pk"), gewicht)).collect()
+        (von..von + 4)
+            .map(|b| {
+                let k = sk(b);
+                (id(b), myl_types::pq::Doppelschluessel { bls: k.bls.public_key().expect("pk"), pq: k.pq.oeffentlich().clone() }, gewicht)
+            })
+            .collect()
     }
 
     /// Ein Zertifikat an `hoehe` mit der Quelle `quelle`, unterschrieben von

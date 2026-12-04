@@ -35,7 +35,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use myl_consensus::block::epoche_fuer_hoehe;
 use myl_consensus::pruefpunkt::{Pruefpunktzertifikat, Quelle};
 use myl_ledger::stimmsatz::Satz;
-use myl_types::bls::{BlsAggregateSignature, BlsPublicKey, BLS_PK_LEN};
+use myl_types::bls::{BlsAggregateSignature, BLS_PK_LEN};
+use myl_types::pq::{Doppelschluessel, MlDsaSignatur};
 use myl_types::hash::Hash;
 use myl_types::ids::MinerId;
 
@@ -46,13 +47,32 @@ use crate::wechsel::{Wechselbeleg, WECHSELBELEGE_BEHALTEN};
 /// ohnehin vollstaendig; eine Antwort traegt einen Teil davon. 64 MiB sind
 /// bei 17 000 Mitgliedern rund sechzehn volle Belege, mehr als eine Antwort
 /// je braucht, um weiterzukommen.
+///
+/// ⚠️ **Seit 2026-12-04 (ML-DSA-87 im Satz)** traegt ein ganzer Satz je
+/// Mitglied 2 592 Byte mehr. Verweise vervielfachen das nicht (der Schluessel
+/// ist geteilt, siehe `MITGLIED_BYTES`), aber ein **erster ganzer Satz**
+/// passt nur bis rund 1 500 Mitglieder in eine Antwort von 4 MiB. Groessere
+/// Saetze brauchen eine Uebergabe in Stuecken; noch nicht gebaut.
 pub const ENTFALTET_HOECHSTENS: u64 = 64 << 20;
 
 /// ⛔️ So viele Belege hoechstens in einer Folge: mehr haelt kein Knoten.
 pub const BELEGE_HOECHSTENS: usize = WECHSELBELEGE_BEHALTEN as usize;
 
 /// Was ein Mitglied eines Satzes entfaltet wiegt (Kennung, Schluessel, Gewicht).
-const MITGLIED_BYTES: u64 = 32 + BLS_PK_LEN as u64 + 8;
+///
+/// ⚑ Der ML-DSA-Schlüssel (seit 2026-12-04) zählt nur mit seinem Zeiger: Er
+/// wird geteilt (`MlDsaSchluessel` hält einen `Arc`), ein Verweis
+/// vervielfacht ihn also nicht; neue Schlüssel kommen nur aus der Antwort
+/// selbst und sind durch deren Größe begrenzt.
+const MITGLIED_BYTES: u64 = 32 + BLS_PK_LEN as u64 + 8 + std::mem::size_of::<usize>() as u64;
+/// Was ein Unterzeichner entfaltet wiegt: seine Kennung.
+const UNTERZEICHNER_BYTES: u64 = 32;
+/// ⚑ Was die ML-DSA-Unterschriften eines Zertifikats wiegen (2026-12-04):
+/// nach ihrer Zahl, nicht nach der der Unterzeichner; sie kommen so aus der
+/// Antwort, wie sie entfaltet werden.
+fn pq_bytes(n: usize) -> u64 {
+    (n as u64).saturating_mul(myl_types::pq::ML_DSA_87_SIG_LEN as u64)
+}
 /// Was ein Zertifikat ohne seine Unterzeichner wiegt, grob nach oben.
 const ZERTIFIKAT_BYTES: u64 = 8 + 32 + 32 + 8 + 32 + 96 + 8;
 
@@ -74,7 +94,7 @@ pub enum Satzangabe {
         /// Stelle in `basis` und neues Gewicht, aufsteigend nach Stelle.
         gewichte: Vec<(u32, u64)>,
         /// Neue Mitglieder, aufsteigend nach Kennung.
-        neu: Vec<(MinerId, BlsPublicKey, u64)>,
+        neu: Vec<(MinerId, Doppelschluessel, u64)>,
     },
 }
 
@@ -103,6 +123,11 @@ pub struct Kompaktzertifikat {
     pub quelle: Quelle,
     pub unterzeichner: Unterzeichnerangabe,
     pub aggregat: BlsAggregateSignature,
+    /// ⚑ Die ML-DSA-87-Unterschriften in der Reihenfolge der Unterzeichner
+    /// (2026-12-04, E8a C1). Sie lassen sich nicht falten: ML-DSA
+    /// aggregiert nicht, und ohne sie wäre die Endgültigkeit, der ein
+    /// Neueinsteiger folgt, nur so stark wie BLS.
+    pub signaturen_pq: Vec<MlDsaSignatur>,
 }
 
 /// Ein Beleg mit kompakten Saetzen und Zertifikaten.
@@ -159,7 +184,7 @@ fn kennungen(satz: &Satz) -> Vec<MinerId> {
 /// Wendet eine Aenderung auf `basis` an: erst die Gewichte, dann wegfallen,
 /// dann die neuen nach Kennung einsortiert (`basis` aufsteigend vorausgesetzt;
 /// sonst faltet [`falten`] gar nicht erst so).
-fn anwenden(basis: &Satz, entfernt: &[u32], gewichte: &[(u32, u64)], neu: &[(MinerId, BlsPublicKey, u64)]) -> Result<Satz, Faltfehler> {
+fn anwenden(basis: &Satz, entfernt: &[u32], gewichte: &[(u32, u64)], neu: &[(MinerId, Doppelschluessel, u64)]) -> Result<Satz, Faltfehler> {
     let n = basis.len();
     // Jede Stelle im Satz, streng aufsteigend.
     let streng = |stellen: &[u32]| stellen.iter().all(|i| (*i as usize) < n) && stellen.windows(2).all(|w| w[0] < w[1]);
@@ -197,9 +222,9 @@ fn satz_falten(ziel: &Option<Satz>, vorn: &BTreeMap<u64, Option<Satz>>) -> Satza
     let Some((basis_e, Some(basis))) = vorn.iter().rev().find(|(_, s)| s.is_some()) else {
         return voll;
     };
-    let in_basis: BTreeMap<MinerId, (u32, &BlsPublicKey, u64)> =
+    let in_basis: BTreeMap<MinerId, (u32, &Doppelschluessel, u64)> =
         basis.iter().enumerate().map(|(i, (m, k, w))| (*m, (i as u32, k, *w))).collect();
-    let im_ziel: BTreeMap<MinerId, (&BlsPublicKey, u64)> = ziel.iter().map(|(m, k, w)| (*m, (k, *w))).collect();
+    let im_ziel: BTreeMap<MinerId, (&Doppelschluessel, u64)> = ziel.iter().map(|(m, k, w)| (*m, (k, *w))).collect();
     let mut entfernt = Vec::new();
     let mut gewichte = Vec::new();
     for (m, (i, k, w)) in &in_basis {
@@ -214,7 +239,7 @@ fn satz_falten(ziel: &Option<Satz>, vorn: &BTreeMap<u64, Option<Satz>>) -> Satza
     }
     entfernt.sort_unstable();
     gewichte.sort_unstable();
-    let neu: Vec<(MinerId, BlsPublicKey, u64)> = ziel
+    let neu: Vec<(MinerId, Doppelschluessel, u64)> = ziel
         .iter()
         .filter(|(m, k, _)| in_basis.get(m).is_none_or(|(_, kb, _)| *kb != k))
         .cloned()
@@ -256,7 +281,15 @@ fn zertifikat_falten(z: &Pruefpunktzertifikat, vorn: &BTreeMap<u64, Option<Satz>
         }
         _ => Unterzeichnerangabe::Liste(z.unterzeichner.clone()),
     };
-    Kompaktzertifikat { hoehe: z.hoehe, block_hash: z.block_hash, bindung: z.bindung, quelle: z.quelle, unterzeichner, aggregat: z.aggregat }
+    Kompaktzertifikat {
+        hoehe: z.hoehe,
+        block_hash: z.block_hash,
+        bindung: z.bindung,
+        quelle: z.quelle,
+        unterzeichner,
+        aggregat: z.aggregat,
+        signaturen_pq: z.signaturen_pq.clone(),
+    }
 }
 
 /// **Belege falten**, nach Epochen aufsteigend; gleiche Epochen nur einmal.
@@ -290,7 +323,8 @@ pub fn falten_bis<'a>(belege: impl IntoIterator<Item = &'a Wechselbeleg>, bytes:
         let n = borsh::to_vec(&kb).map_or(usize::MAX, |v| v.len());
         let groesse = |s: &Option<Satz>| s.as_ref().map_or(0, |s| s.len() as u64);
         let zusatz = (groesse(&b.naechster) + groesse(&b.uebernaechster)) * MITGLIED_BYTES
-            + (b.zertifikat.unterzeichner.len() + b.abschluss.unterzeichner.len()) as u64 * 32
+            + (b.zertifikat.unterzeichner.len() + b.abschluss.unterzeichner.len()) as u64 * UNTERZEICHNER_BYTES
+            + pq_bytes(b.zertifikat.signaturen_pq.len() + b.abschluss.signaturen_pq.len())
             + 2 * ZERTIFIKAT_BYTES;
         let zu_viel = (!aus.is_empty() && gefaltet.saturating_add(n) > bytes) || entfaltet.saturating_add(zusatz) > ENTFALTET_HOECHSTENS;
         if zu_viel {
@@ -325,7 +359,7 @@ fn unterzeichnerzahl(u: &Unterzeichnerangabe, groesse: &BTreeMap<u64, u64>) -> R
 
 /// ⛔️ **Erst rechnen, dann bauen:** Reihenfolge, Verweise und die
 /// entfaltete Groesse aus den Zaehlungen allein.
-fn vorpruefen(f: &Belegfolge) -> Result<(), Faltfehler> {
+fn vorpruefen(f: &Belegfolge, deckel: u64) -> Result<(), Faltfehler> {
     if f.0.len() > BELEGE_HOECHSTENS {
         return Err(Faltfehler::ZuVieleBelege);
     }
@@ -344,9 +378,12 @@ fn vorpruefen(f: &Belegfolge) -> Result<(), Faltfehler> {
         let n2 = mitglieder(&b.uebernaechster, &groesse)?;
         groesse.insert(e + 2, n2);
         let a = unterzeichnerzahl(&b.abschluss.unterzeichner, &groesse)?;
-        let beleg = (n1 + n2) * MITGLIED_BYTES + (z + a) * 32 + 2 * ZERTIFIKAT_BYTES;
+        let beleg = (n1 + n2) * MITGLIED_BYTES
+            + (z + a) * UNTERZEICHNER_BYTES
+            + pq_bytes(b.zertifikat.signaturen_pq.len() + b.abschluss.signaturen_pq.len())
+            + 2 * ZERTIFIKAT_BYTES;
         summe = summe.saturating_add(beleg);
-        if summe > ENTFALTET_HOECHSTENS {
+        if summe > deckel {
             return Err(Faltfehler::ZuGross);
         }
     }
@@ -392,13 +429,19 @@ fn zertifikat_entfalten(z: &Kompaktzertifikat, vorn: &BTreeMap<u64, Option<Satz>
         quelle: z.quelle,
         unterzeichner,
         aggregat: z.aggregat,
+        signaturen_pq: z.signaturen_pq.clone(),
     })
 }
 
 /// **Eine Folge entfalten**, nach dem Deckel. Geprueft wird hier nur die
 /// Form; ob die Belege tragen, prueft die Folge des Knotens.
 pub fn entfalten(f: &Belegfolge) -> Result<Vec<Wechselbeleg>, Faltfehler> {
-    vorpruefen(f)?;
+    entfalten_mit_deckel(f, ENTFALTET_HOECHSTENS)
+}
+
+/// Wie [`entfalten`], mit einem anderen Deckel (fuer die Probe des Deckels).
+fn entfalten_mit_deckel(f: &Belegfolge, deckel: u64) -> Result<Vec<Wechselbeleg>, Faltfehler> {
+    vorpruefen(f, deckel)?;
     let mut vorn: BTreeMap<u64, Option<Satz>> = BTreeMap::new();
     let mut aus = Vec::with_capacity(f.0.len());
     for b in &f.0 {
@@ -433,7 +476,7 @@ mod tests {
                 let mut b = [0u8; 32];
                 b[..4].copy_from_slice(&i.to_be_bytes());
                 let w = 1_000 + (u64::from(i).wrapping_mul(2_654_435_761) ^ saat) % 1_000;
-                (MinerId::new(b), schluessel[(i % 4) as usize].1, w)
+                (MinerId::new(b), schluessel[(i % 4) as usize].1.clone(), w)
             })
             .collect()
     }
@@ -448,7 +491,7 @@ mod tests {
         let mut c = a.clone();
         c[1].2 = 17;
         c.pop();
-        c.push((id(9), satz_mit(9, 1)[0].1, 5));
+        c.push((id(9), satz_mit(9, 1)[0].1.clone(), 5));
         c.sort_by_key(|m| m.0);
         let belege = vec![
             beleg(1, &[100, 101, 102], None, Some(a.clone())),
@@ -509,7 +552,13 @@ mod tests {
         let f = falten(&belege);
         assert!(f.0.len() < belege.len(), "falten hielt den Deckel nicht ein: {} Belege", f.0.len());
         assert!(entfalten(&f).is_ok());
-        // Von aussen: nach dem ersten nur noch Verweise, jeder mit dem ganzen Satz.
+        // Von aussen: nach dem ersten nur noch Verweise, jeder mit dem ganzen
+        // Satz. ⚑ Seit 2026-12-04 traegt ein ganzer Satz die ML-DSA-Schluessel,
+        // und einer aus 17 000 passt nicht mehr in eine Antwort; der Angriff
+        // wird darum mit 1 000 Mitgliedern gegen einen Deckel von 2 MiB
+        // gefuehrt, dieselbe Form im kleineren Massstab.
+        let s = gross(1_000, 1);
+        let f = falten(&(1..3).map(|e| beleg(e, &[1, 2, 3], Some(s.clone()), Some(s.clone()))).collect::<Vec<_>>());
         let mut boese = Belegfolge(vec![f.0[0].clone()]);
         for e in 2..40u64 {
             let mut kb = f.0[0].clone();
@@ -520,7 +569,8 @@ mod tests {
             boese.0.push(kb);
         }
         assert!(borsh::to_vec(&boese).expect("borsh").len() < 4 << 20, "die Antwort selbst passt");
-        assert!(matches!(entfalten(&boese), Err(Faltfehler::ZuGross)));
+        assert!(matches!(entfalten_mit_deckel(&boese, 2 << 20), Err(Faltfehler::ZuGross)));
+        assert!(entfalten_mit_deckel(&Belegfolge(boese.0[..1].to_vec()), 2 << 20).is_ok(), "ein Beleg allein passt");
         // Gegenprobe: dieselbe Form mit kleinem Satz geht durch.
         let klein = satz_mit(1, 10);
         let kurz: Vec<Wechselbeleg> = (1..40).map(|e| beleg(e, &[1, 2, 3], Some(klein.clone()), Some(klein.clone()))).collect();
@@ -584,4 +634,22 @@ mod tests {
             Err(Faltfehler::ZuVieleBelege)
         );
     }
+
+    /// ⚑ **Die Grenze des Einstiegs, festgenagelt** (2026-12-04): Ein
+    /// Beleg mit einem ganzen Satz aus 1 000 Mitgliedern samt
+    /// ML-DSA-Schluesseln passt gefaltet in eine Antwort von 4 MiB, einer aus
+    /// 2 000 nicht mehr. Erreicht ein Satz 1 000 Mitglieder, ist die
+    /// Uebergabe in Stuecken faellig; faellt diese Probe, hat sich
+    /// das Mass verschoben.
+    #[test]
+    fn ein_ganzer_satz_passt_bis_tausend_mitglieder() {
+        let groesse = |n: u32| {
+            let s = gross(n, 1);
+            let f = falten(&[beleg(1, &[1, 2, 3], Some(s.clone()), Some(s))]);
+            borsh::to_vec(&f).expect("borsh").len()
+        };
+        assert!(groesse(1_000) < 4 << 20, "1 000 Mitglieder: {} Byte", groesse(1_000));
+        assert!(groesse(2_000) > 4 << 20, "2 000 Mitglieder passten doch: {} Byte", groesse(2_000));
+    }
 }
+

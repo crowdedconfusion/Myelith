@@ -226,14 +226,14 @@ mod tests {
         assert!(pruefe_vorschlag(&auf(0), &vorschlag(u64::MAX)).is_err());
     }
 
-    /// Der Genesis-Zustand steht auf „nur klassisch". Heute die einzige
-    /// mögliche Stellung, denn ein zweites Verfahren gibt es nicht.
+    /// ⚑ Der Genesis-Zustand steht seit 2026-12-04 auf `Beide` (UND): Der
+    /// Konsens verlangt ab dem ersten Block beide Signaturen.
     #[test]
-    fn genesis_steht_auf_nur_klassisch() {
+    fn genesis_steht_auf_beide() {
         let reg = ParameterRegistry::vorgabe();
         assert_eq!(
             reg.wert(Parameter::Signaturstufe).als_ganzzahl(),
-            Some(Signaturstufe::NurKlassisch.zahl())
+            Some(Signaturstufe::Beide.zahl())
         );
     }
 

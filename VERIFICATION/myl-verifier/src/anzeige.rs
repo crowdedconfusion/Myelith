@@ -137,7 +137,7 @@ mod tests {
 
     /// Die Kennung, die zu einem Schluessel gehoert.
     fn kennung(sk: &BlsSecretKey) -> MinerId {
-        MinerId::aus_schluessel(&sk.public_key().expect("public_key"))
+        MinerId::aus_schluessel(&myl_types::pq::Kennschluessel::probe(sk.public_key().expect("public_key")))
     }
 
     fn zustaendig() -> Vec<Zustaendigkeit> {
@@ -254,9 +254,9 @@ mod tests {
             1,
         )
         .expect("Anzeige");
-        assert!(c.ist_vom_herausforderer(&sk.public_key().expect("public_key")));
+        assert!(c.ist_vom_herausforderer(&myl_types::pq::Kennschluessel::probe(sk.public_key().expect("public_key"))));
         // ⚑ Und ein fremder Schluessel traegt sie nicht.
-        assert!(!c.ist_vom_herausforderer(&schluessel(8).public_key().expect("public_key")));
+        assert!(!c.ist_vom_herausforderer(&myl_types::pq::Kennschluessel::probe(schluessel(8).public_key().expect("public_key"))));
     }
 
     /// ⚑ **Wer sich selbst anzeigt, erzeugt einen Streit, den keine

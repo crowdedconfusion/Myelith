@@ -1175,7 +1175,7 @@ mod tests {
         let mut members = BTreeMap::new();
         for i in 0..n {
             let (_, pk) = keypair(i);
-            members.insert(test_miner(i), VotingMember { pubkey: pk, weight });
+            members.insert(test_miner(i), VotingMember { pubkey: pk, weight, pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0) });
         }
         VotingSet::from_members(members)
     }

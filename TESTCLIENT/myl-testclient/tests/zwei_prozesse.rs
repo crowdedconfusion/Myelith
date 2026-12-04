@@ -350,7 +350,8 @@ impl Aufbau {
 
         // --- 4. Kontrakt und Vollmacht ------------------------------
         let agent_sk = myl_types::bls::BlsSecretKey::key_gen(&[5u8; 32]).expect("Schluessel");
-        let agent = Address::aus_schluessel(&agent_sk.public_key().expect("pk"));
+        let agent_k = myl_types::pq::Kennschluessel::probe(agent_sk.public_key().expect("pk"));
+        let agent = Address::aus_schluessel(&agent_k);
         let kontrakt = Sitzungskontrakt::neu(
             Address::new([1u8; 32]),
             agent,
@@ -369,6 +370,7 @@ impl Aufbau {
         .expect("gueltiger Kontrakt");
         let bearer = Vollmacht::ausstellen(
             &agent_sk,
+            &agent_k.pq,
             vec![
                 Vorbehalt::NurSitzung(kontrakt.adresse()),
                 Vorbehalt::GueltigBis(EpochId(100)),

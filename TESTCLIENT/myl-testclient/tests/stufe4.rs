@@ -43,7 +43,7 @@ fn zusage(w: u8, ebenen_hoechstens: u32, ebenenzeit_us: u64, gehalten: Option<(u
         ebenenzeit_us,
         gehalten,
     });
-    z.signiere(&sk).expect("signieren");
+    z.signiere(&sk.bls).expect("signieren");
     Transaktion::signiere(&Kette::startwert(), &sk, 1, Anweisung::ZusageEinreichen { zusage: z }).expect("signieren")
 }
 
@@ -105,7 +105,7 @@ fn eine_ueberzusage_wird_gemeldet_und_gesperrt() {
     let epoche = k.zustand().epoch;
     let mut meldung = None;
     for w in &zeugen {
-        let z = myl_types::fristmeldung::Fristzeugnis::neu(&probeschluessel(*w), kennung(*w), epoche, pod.pod_index, &kennung(schnell), wirklich)
+        let z = myl_types::fristmeldung::Fristzeugnis::neu(&probeschluessel(*w).bls, kennung(*w), epoche, pod.pod_index, &kennung(schnell), wirklich)
             .expect("Zeugnis");
         meldung = sammlung.aufnehmen(k.zustand(), epoche, pod.pod_index, kennung(schnell), z).or(meldung);
     }
@@ -262,7 +262,7 @@ fn der_knoten_startet_seinen_shard_aus_der_kette() {
     use myl_pod::shardweg::{Shardanfrage, Shardantwort, Shardweg, UeberDenDraht};
     let weg = UeberDenDraht::neu(vec![(adresse, ausweis)]);
     match weg.frage(0, &Shardanfrage::Schluessel) {
-        Ok(Shardantwort::Schluessel(pk)) => assert_eq!(pk, probeschluessel(ich).public_key().expect("pk")),
+        Ok(Shardantwort::Schluessel(pk)) => assert_eq!(pk, probeschluessel(ich).bls.public_key().expect("pk")),
         anders => panic!("{anders:?}"),
     }
     match weg.frage(0, &Shardanfrage::Zuschnitt) {

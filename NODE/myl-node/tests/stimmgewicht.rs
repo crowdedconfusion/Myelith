@@ -25,7 +25,7 @@ use myl_types::node_metadata::GeoRegion;
 /// Meldet Miner `nr` an und hinterlegt `einsatz`.
 fn anmelden_mit_einsatz(k: &mut Kette, nr: u8, einsatz: u64) -> MinerId {
     let sk = probeschluessel(nr);
-    let kennung = MinerId::aus_schluessel(&sk.public_key().expect("Schluessel"));
+    let kennung = MinerId::aus_schluessel(&sk.kennschluessel().expect("Schluessel"));
     k.aufnehmen(
         Transaktion::signiere(
             &Kette::startwert(),

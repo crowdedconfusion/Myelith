@@ -124,7 +124,7 @@ mod tests {
     fn stuecke(hoehe: u64, groesse: usize) -> (Hash, Vec<Zeugenstueck>) {
         let sk = myl_types::bls::BlsSecretKey::key_gen(&[9u8; 32]).unwrap();
         let hash = Hash::sha256(&hoehe.to_le_bytes());
-        let s = myl_consensus::zeuge::zerlegen(hoehe, hash, &vec![(hoehe % 251) as u8; groesse], sk.public_key().unwrap(), |m| {
+        let s = myl_consensus::zeuge::zerlegen(hoehe, hash, &vec![(hoehe % 251) as u8; groesse], myl_types::pq::Kennschluessel::probe(sk.public_key().unwrap()), |m| {
             sk.sign(m).ok()
         })
         .unwrap();

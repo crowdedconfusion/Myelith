@@ -1,7 +1,7 @@
 # INTEGER_LLM: Inferenz ganz ohne Gleitkomma (`kernels`, `runtime`, `pipeline`, θ_v)
 
-> **Version:** 0.154.2 (θ_v 0.22.0; kernels 0.93.0, runtime 0.107.0, pipeline 0.15.5)
-> **Datum:** 2026-11-19
+> **Version:** 0.154.3 (θ_v 0.22.0; kernels 0.93.0, runtime 0.107.1, pipeline 0.15.6)
+> **Datum:** 2026-12-04
 > **Status:** Rechnet die Modelle des Katalogs bitgleich auf der CPU
 > (`reference`, `cpu-simd` mit NEON und AVX2), auf Apple-Grafik (`metal`)
 > und, nach bestandener Selbstprüfung, auf Karten von NVIDIA und AMD. Das
@@ -671,6 +671,11 @@ aber die numerische Validierung erfolgt ausschließlich auf GPU-Hardware
   volle Paritätstests nur auf GPU-Runnern (nightly oder PR-basiert)
 
 ## Changelog
+
+### v0.154.3 (2026-12-04): `pin-project-lite` 0.2.19 (runtime 0.107.1, pipeline 0.15.6)
+
+- `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19.
+- Am Rechenpfad nichts geändert; `cargo test --lib` beider Kisten ohne Netz gegen das Lager grün.
 
 ### v0.154.2 (2026-11-19): Ein veralteter Kommentar zu `pipeline_hash` (`pipeline` 0.15.5)
 

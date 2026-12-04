@@ -691,7 +691,7 @@ fn wallet(args: &[String]) -> i32 {
             myl_client::bezahlen::sitzung_widerrufen(&l, &w, myl_types::ids::SitzungId::new(id)).map(|z| println!("Widerruf verbreitet ({z})."))
         }),
         Some("oeffentlich") => wallet::oeffentlicher_schluessel(name).map(|pk| {
-            println!("{}", hex(&pk.0));
+            println!("{}", wallet::kennschluessel_hex(&pk));
             eprintln!("Öffentlich; auf dem Rechner, der mint: myl wallet beobachten <name> <diese Zeile>");
         }),
         Some("beobachten") => wallet::beobachten(name, args.get(2).map(String::as_str).unwrap_or("")).map(|w| {

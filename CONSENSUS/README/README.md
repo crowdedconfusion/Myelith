@@ -1,8 +1,8 @@
 # CONSENSUS: Abstimmung, Kette und Epochenplan (`myl-consensus`, `myl-ledger`, `myl-scheduler`)
 
-> **Version:** 0.92.0 (`myl-consensus` 0.52.1, `myl-scheduler` 0.19.2,
-> `myl-ledger` 0.62.0)
-> **Datum:** 2026-11-18
+> **Version:** 0.94.0 (`myl-consensus` 0.54.0, `myl-scheduler` 0.19.3,
+> `myl-ledger` 0.63.0)
+> **Datum:** 2026-12-04
 > **Status:** In Gebrauch im Knoten: BFT mit Gewicht nach Einsatz,
 > Rundenwechsel mit Sperre und Zertifikat, Beweis für Doppelsignaturen,
 > ein Erzeugerplan je Slot, Prüfpunkte und Wechselbelege für die
@@ -90,6 +90,22 @@ myl-consensus/tests/
 ```
 
 ## Changelog
+
+### v0.94.0 (2026-12-04): Prüfpunkte, Erzeuger und Transaktionen mit BLS und ML-DSA-87, hybride Saat (`myl-consensus` 0.54.0, `myl-ledger` 0.63.0, `myl-scheduler` 0.19.3)
+
+- ⚑ **C1, Endgültigkeit:** `Pruefpunktstimme::signatur_pq`, `Pruefpunktzertifikat::signaturen_pq` (je Unterzeichner eine, in dessen Folge; 21 Unterzeichner rund 97 KB je Prüfpunkt, rund 650 Byte je Block). `traegt` und `verify` prüfen beide Beine gegen die Schlüssel des Satzes (`VotingMember::pq_schluessel`, Pflicht). Ein Bruch von BLS kostet damit keine Endgültigkeit.
+- ⚑ **C2, Erzeuger:** `Erzeugerunterschrift` trägt beide Schlüssel und beide Unterschriften; die Kennung folgt aus beiden. `Block::unterschreiben(&Schluesselbund)`.
+- ⚑ **C3, Konten:** `Transaktion::absender_pq` und `signatur_pq`; die unterschriebenen Bytes nennen den Fingerabdruck. Stapelprüfung: BLS als Stapel, ML-DSA je Stück. Die Gebühr zählt zwei Prüfeinheiten.
+- **Doppelbelege** nur mit beiden gültigen Beinen; `schuldiger()` gibt den Kennschlüssel. Zeugenköpfe tragen den Kennschlüssel, unterschrieben nur mit BLS (sie schützen die Lebendigkeit, nicht die Sicherheit).
+- **Stimmsatz mit beiden Schlüsseln** (`Satz = Vec<(MinerId, Doppelschluessel, u64)>`): Die Bindung an die kommenden Sätze deckt die quantensicheren Schlüssel mit. `miner_anmelden(.., Doppelschluessel, ..)`: Die Kennung muss aus beiden folgen; der zweite kommt aus der Transaktion selbst, die mit ihm unterschrieben ist (damit ist auch die PeerId der Anmeldung quantensicher unterschrieben). `ValidatorRegistry::pq_schluessel_eintragen`; ohne ML-DSA-Schlüssel kein Mitglied eines `VotingSet`.
+- ⚑ **E8b, hybride Saat:** `Anweisung::{SaatFestlegen, SaatAufdecken}` (angehängt), `Saatrunde::{festlegungen, aufdeckungen, mischung}`; Festlegen im ersten, Aufdecken im letzten Drittel der Vorepoche, `mischung_abschliessen` am Wechsel (Säumige ruhen wie nach Inaktivität), `hybride_saat(β, Mischung)` für Zuteilung, Stichprobe und Erzeugerplan. Fällt BLS, bleibt die Saat unvorhersagbar, solange ein ehrliches Mitglied aufdeckt.
+- Proben mit Gegenprobe je Bein (gültiges BLS mit falschem, fremdem oder gekipptem ML-DSA und umgekehrt), Zertifikat mit fehlender, kurzer, vertauschter Liste; Saat: Fenster, Mitgliedschaft, doppelte, falsche, fremde Werte, Säumige. Neu `tests/simulation_pq.rs` (siehe NODE).
+- ⚠️ Weicht vom Whitepaper ab (3.5.2, 4.3, A.1, A.2, A.5); vom Projektinhaber am 2026-12-04 freigegeben, die Änderungen sind für die nächste Fassung gesammelt.
+
+### v0.93.0 (2026-12-04): Schon `Beide` verlangt jeden Validator (`myl-consensus` 0.53.0)
+
+- `alle_bereit_fuer` verlangt seit dieser Fassung auch für `Signaturstufe::Beide`, dass **alle** Validatoren einen quantensicheren Schlüssel veröffentlicht haben: Die Stufe heißt jetzt UND (SHARED_TYPES 0.77.0), und wer keinen zweiten Schlüssel hat, könnte ab dann nicht mehr gültig stimmen. Probe `nur_die_klassische_stufe_verlangt_keine_bereitschaft` mit Gegenprobe (einer ohne Schlüssel hält auch `Beide` auf). Proben auf ML-DSA-87 umgestellt.
+- ⚠️ **Befund (5.1):** `alle_bereit_fuer` hat außerhalb der Proben keinen Aufrufer; die Governance verweist auf sie, ruft sie aber nicht. Gebaut wird der Aufruf mit der Doppelprüfung (offene Entscheidung über die Konsenssignaturen); bis dahin kann die Stufe ohnehin nicht geschaltet werden, ohne dass die Kette anhält.
 
 ### v0.92.0 (2026-11-23): Ein Bündel trägt höchstens 100 000 Segmente (`myl-ledger` 0.62.0)
 

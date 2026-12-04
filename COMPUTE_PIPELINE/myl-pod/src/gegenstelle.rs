@@ -128,17 +128,17 @@ impl Gegenstellen for Betreibergegenstelle {
 mod tests {
     use super::*;
     use myl_siegel::Epochenschluessel;
-    use myl_types::bls::BlsSecretKey;
+    use myl_types::pq::Schluesselbund;
 
-    fn konsens(n: u8) -> BlsSecretKey {
-        BlsSecretKey::key_gen(&[n; 32]).expect("Schluessel")
+    fn konsens(n: u8) -> Schluesselbund {
+        Schluesselbund::probe(n)
     }
 
-    fn endpunkt_von(k: &BlsSecretKey) -> Endpunkt {
-        myl_siegel::endpunkt_aus_schluessel(&k.public_key().expect("pk"))
+    fn endpunkt_von(k: &Schluesselbund) -> Endpunkt {
+        myl_siegel::endpunkt_aus_schluessel(&k.kennschluessel().expect("pk"))
     }
 
-    fn ankuendigung(k: &BlsSecretKey, epoche: EpochId) -> Vec<u8> {
+    fn ankuendigung(k: &Schluesselbund, epoche: EpochId) -> Vec<u8> {
         let s = Epochenschluessel::probe(epoche, [7u8; 32]);
         borsh::to_vec(&Epochenankuendigung::neu(k, &s).expect("ankuendigen")).expect("kodieren")
     }

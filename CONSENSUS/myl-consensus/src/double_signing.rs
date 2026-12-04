@@ -170,9 +170,7 @@ impl Belegblock {
     }
 
     fn unterschrift_traegt(&self) -> bool {
-        self.unterschrift
-            .schluessel
-            .verify(&crate::block::erzeugernachricht_zum_hash(&self.hash()), &self.unterschrift.signatur)
+        self.unterschrift.traegt(&crate::block::erzeugernachricht_zum_hash(&self.hash()))
     }
 }
 
@@ -204,8 +202,13 @@ pub enum Doppelbeleg {
         erste: Box<crate::pruefpunkt::Pruefpunktstimme>,
         /// Die zweite Stimme.
         zweite: Box<crate::pruefpunkt::Pruefpunktstimme>,
-        /// Der Schlüssel des Wählers; seine Kennung muss daraus folgen.
+        /// Der BLS-Schlüssel des Wählers; seine Kennung muss aus ihm und
+        /// [`Self::Pruefpunkt::pq_schluessel`] folgen.
         schluessel: BlsPublicKey,
+        /// ⚑ Der ML-DSA-87-Schlüssel des Wählers (2026-12-04): Beide
+        /// Unterschriften jeder Stimme müssen tragen, sonst ist der Beleg
+        /// keiner (Vorlage E8a, Punkt 6).
+        pq_schluessel: myl_types::pq::MlDsaSchluessel,
     },
 }
 
@@ -216,10 +219,13 @@ impl Doppelbeleg {
     /// tragen und die beiden Werte sich widersprechen: beim Erzeuger zwei
     /// Blöcke derselben Höhe, bei Stimmen nach
     /// [`crate::pruefpunkt::widersprechen`].
-    pub fn schuldiger(&self) -> Result<BlsPublicKey, DoubleSignError> {
+    ///
+    /// ⚑ Seit 2026-12-04 der **Kennschlüssel** (BLS und Fingerabdruck des
+    /// ML-DSA-Schlüssels), aus dem die Kennung des Schuldigen folgt.
+    pub fn schuldiger(&self) -> Result<myl_types::pq::Kennschluessel, DoubleSignError> {
         match self {
             Self::Erzeuger(a, b) => {
-                if a.unterschrift.schluessel != b.unterschrift.schluessel {
+                if a.unterschrift.kennschluessel() != b.unterschrift.kennschluessel() {
                     return Err(DoubleSignError::VerschiedeneTaeter);
                 }
                 // ⚑ Derselbe Slot (2026-11-04, Erzeugerplan): Nach einem
@@ -234,10 +240,11 @@ impl Doppelbeleg {
                 if !a.unterschrift_traegt() || !b.unterschrift_traegt() {
                     return Err(DoubleSignError::InvalidSignature);
                 }
-                Ok(a.unterschrift.schluessel)
+                Ok(a.unterschrift.kennschluessel())
             }
-            Self::Pruefpunkt { erste, zweite, schluessel } => {
-                if erste.waehler != zweite.waehler || MinerId::aus_schluessel(schluessel) != erste.waehler {
+            Self::Pruefpunkt { erste, zweite, schluessel, pq_schluessel } => {
+                let kenn = myl_types::pq::Kennschluessel::neu(*schluessel, pq_schluessel);
+                if erste.waehler != zweite.waehler || MinerId::aus_schluessel(&kenn) != erste.waehler {
                     return Err(DoubleSignError::VerschiedeneTaeter);
                 }
                 // ⚑ Auch eine andere Bindung oder Quelle bei gleichem Block
@@ -250,11 +257,11 @@ impl Doppelbeleg {
                         DoubleSignError::VerschiedeneHoehen
                     });
                 }
-                let traegt = |s: &crate::pruefpunkt::Pruefpunktstimme| schluessel.verify(&s.nachricht(), &s.signatur);
+                let traegt = |s: &crate::pruefpunkt::Pruefpunktstimme| s.traegt_unter(schluessel, pq_schluessel);
                 if !traegt(erste) || !traegt(zweite) {
                     return Err(DoubleSignError::InvalidSignature);
                 }
-                Ok(*schluessel)
+                Ok(kenn)
             }
         }
     }
@@ -359,10 +366,13 @@ mod belegtests {
     use super::*;
     use crate::block::{Block, BlockHeader};
     use crate::pruefpunkt::{Pruefpunktstimme, Quelle};
-    use myl_types::bls::BlsSecretKey;
 
-    fn sk(b: u8) -> BlsSecretKey {
-        BlsSecretKey::key_gen(&[b; 32]).expect("Schlüssel")
+    fn sk(b: u8) -> myl_types::pq::Schluesselbund {
+        myl_types::pq::Schluesselbund::probe(b)
+    }
+
+    fn pq(b: u8) -> myl_types::pq::MlDsaSchluessel {
+        sk(b).pq.oeffentlich().clone()
     }
 
     fn block(hoehe: u64, zeit: u64, wer: u8) -> Belegblock {
@@ -389,7 +399,7 @@ mod belegtests {
     /// Block zweimal und eine gefälschte Unterschrift sind keiner.
     #[test]
     fn zwei_bloecke_derselben_hoehe_belegen_den_erzeuger() {
-        let pk = sk(7).public_key().expect("pk");
+        let pk = sk(7).kennschluessel().expect("pk");
         let erz = |a: Belegblock, b: Belegblock| Doppelbeleg::Erzeuger(Box::new(a), Box::new(b));
         let beleg = erz(block(10, 1, 7), block(10, 2, 7));
         assert_eq!(beleg.schuldiger(), Ok(pk));
@@ -401,52 +411,66 @@ mod belegtests {
         assert_eq!(erz(block(10, 1, 7), block(10, 2, 8)).schuldiger(), Err(DoubleSignError::VerschiedeneTaeter));
         assert_eq!(erz(block(10, 1, 7), block(10, 1, 7)).schuldiger(), Err(DoubleSignError::IdenticalBlocks));
         let mut gefaelscht = block(10, 2, 8);
-        gefaelscht.unterschrift.schluessel = pk;
+        gefaelscht.unterschrift.schluessel = pk.bls;
+        gefaelscht.unterschrift.pq_schluessel = pq(7);
         assert_eq!(erz(block(10, 1, 7), gefaelscht).schuldiger(), Err(DoubleSignError::InvalidSignature));
         // Ein veränderter Rumpf trägt die Unterschrift nicht mehr.
         let mut anderer_rumpf = block(10, 2, 7);
         anderer_rumpf.rumpf.push(0);
         assert_eq!(erz(block(10, 1, 7), anderer_rumpf).schuldiger(), Err(DoubleSignError::InvalidSignature));
+        // ⚑ UND (2026-12-04): Ein Block mit gültiger BLS- und falscher
+        //   ML-DSA-Unterschrift belegt nichts.
+        let mut halb = block(10, 2, 7);
+        halb.unterschrift.signatur_pq = block(10, 3, 7).unterschrift.signatur_pq;
+        assert_eq!(erz(block(10, 1, 7), halb).schuldiger(), Err(DoubleSignError::InvalidSignature));
     }
 
     /// Zwei Prüfpunktstimmen desselben Wählers für dieselbe Höhe und
     /// verschiedene Blöcke; die Kennung muss aus dem Schlüssel folgen.
     #[test]
     fn zwei_pruefpunktstimmen_belegen_den_waehler() {
-        let pk = sk(3).public_key().expect("pk");
+        let pk = sk(3).kennschluessel().expect("pk");
         let wer = MinerId::aus_schluessel(&pk);
         let stimme_von = |h: &[u8], hoehe: u64, quelle: u64| {
             let quelle = if quelle == 0 { Quelle::GENESIS } else { Quelle { hoehe: quelle, block_hash: Hash::sha256(&quelle.to_le_bytes()) } };
             Box::new(Pruefpunktstimme::unterschreiben(hoehe, Hash::sha256(h), Hash::sha256(b"bindung"), quelle, wer, &sk(3)).expect("Stimme"))
         };
         let stimme = |h: &[u8], hoehe: u64| stimme_von(h, hoehe, 0);
-        let beleg = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"b", 150), schluessel: pk };
+        let beleg = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"b", 150), schluessel: pk.bls, pq_schluessel: pq(3) };
         assert_eq!(beleg.schuldiger(), Ok(pk));
         // ⛔️ Gegenproben.
-        let gleich = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"a", 150), schluessel: pk };
+        let gleich = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"a", 150), schluessel: pk.bls, pq_schluessel: pq(3) };
         assert_eq!(gleich.schuldiger(), Err(DoubleSignError::IdenticalBlocks));
-        let hoehen = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"b", 300), schluessel: pk };
+        let hoehen = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"b", 300), schluessel: pk.bls, pq_schluessel: pq(3) };
         assert_eq!(hoehen.schuldiger(), Err(DoubleSignError::VerschiedeneHoehen), "nacheinander, gleiche Quelle");
         // ⚑ Eine umschliessende Stimme (7.7 Schritt 1): Genesis nach 600
         //   um 150 nach 450.
-        let umschliessend = Doppelbeleg::Pruefpunkt { erste: stimme_von(b"a", 450, 150), zweite: stimme_von(b"b", 600, 0), schluessel: pk };
+        let umschliessend = Doppelbeleg::Pruefpunkt { erste: stimme_von(b"a", 450, 150), zweite: stimme_von(b"b", 600, 0), schluessel: pk.bls, pq_schluessel: pq(3) };
         assert_eq!(umschliessend.schuldiger(), Ok(pk));
         assert_eq!((umschliessend.hoehe(), umschliessend.art()), (600, 2));
         assert_eq!(beleg.art(), 1);
-        let andere_quelle = Doppelbeleg::Pruefpunkt { erste: stimme_von(b"a", 300, 150), zweite: stimme_von(b"a", 300, 0), schluessel: pk };
+        let andere_quelle = Doppelbeleg::Pruefpunkt { erste: stimme_von(b"a", 300, 150), zweite: stimme_von(b"a", 300, 0), schluessel: pk.bls, pq_schluessel: pq(3) };
         assert_eq!(andere_quelle.schuldiger(), Ok(pk), "dasselbe Ziel mit anderer Quelle");
-        let fremder = sk(4).public_key().expect("pk");
-        let falscher_schluessel = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"b", 150), schluessel: fremder };
+        let fremder = sk(4).bls.public_key().expect("pk");
+        let falscher_schluessel = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"b", 150), schluessel: fremder, pq_schluessel: pq(3) };
+        assert_eq!(falscher_schluessel.schuldiger(), Err(DoubleSignError::VerschiedeneTaeter));
+        // ⚑ Ein fremder ML-DSA-Schlüssel: Die Kennung folgt nicht daraus.
+        let falscher_schluessel = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: stimme(b"b", 150), schluessel: pk.bls, pq_schluessel: pq(4) };
         assert_eq!(falscher_schluessel.schuldiger(), Err(DoubleSignError::VerschiedeneTaeter));
         // ⚑ Derselbe Block, eine andere Bindung: auch ein Widerspruch.
         let andere_bindung =
             Box::new(Pruefpunktstimme::unterschreiben(150, Hash::sha256(b"a"), Hash::sha256(b"andere"), Quelle::GENESIS, wer, &sk(3)).expect("Stimme"));
-        let bindung = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: andere_bindung, schluessel: pk };
+        let bindung = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: andere_bindung, schluessel: pk.bls, pq_schluessel: pq(3) };
         assert_eq!(bindung.schuldiger(), Ok(pk));
         let mut verfaelscht = stimme(b"b", 150);
         verfaelscht.block_hash = Hash::sha256(b"c");
-        let unecht = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: verfaelscht, schluessel: pk };
+        let unecht = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: verfaelscht, schluessel: pk.bls, pq_schluessel: pq(3) };
         assert_eq!(unecht.schuldiger(), Err(DoubleSignError::InvalidSignature));
+        // ⚑ UND: gültiges BLS-Bein, falsches ML-DSA-Bein.
+        let mut halb = stimme(b"b", 150);
+        halb.signatur_pq = stimme(b"c", 150).signatur_pq;
+        let halb = Doppelbeleg::Pruefpunkt { erste: stimme(b"a", 150), zweite: halb, schluessel: pk.bls, pq_schluessel: pq(3) };
+        assert_eq!(halb.schuldiger(), Err(DoubleSignError::InvalidSignature));
     }
 
     #[test]

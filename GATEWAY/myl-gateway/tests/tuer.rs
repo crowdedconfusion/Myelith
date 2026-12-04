@@ -159,7 +159,7 @@ use myl_gateway::zugang::{
     zugangsbotschaft, Anfragehuelle, Kontraktquelle, Zugangsanfrage, ZugangsanfrageRoh,
     Zugangsstelle,
 };
-use myl_types::bls::{BlsPublicKey, BlsSecretKey};
+use myl_types::bls::BlsSecretKey;
 use myl_types::ids::{Address, SitzungId};
 use myl_types::sitzung::{Grenzen, Sitzungskontrakt, Sitzungszustand};
 
@@ -167,8 +167,8 @@ fn geheim(b: u8) -> BlsSecretKey {
     BlsSecretKey::key_gen(&[b.wrapping_add(1); 32]).expect("Schluessel")
 }
 
-fn oeffentlich(b: u8) -> BlsPublicKey {
-    geheim(b).public_key().expect("gueltiger Punkt")
+fn oeffentlich(b: u8) -> myl_types::pq::Kennschluessel {
+    myl_types::pq::Kennschluessel::probe(geheim(b).public_key().expect("gueltiger Punkt"))
 }
 
 fn kontrakt(agent: u8) -> Sitzungskontrakt {
@@ -385,6 +385,7 @@ async fn ein_bearer_token_reicht_fuer_einen_beleg() {
     let s_id = k.adresse();
     let token = Vollmacht::ausstellen(
         &geheim(7),
+        &oeffentlich(7).pq,
         vec![Vorbehalt::NurSitzung(s_id), Vorbehalt::GueltigBis(EpochId(100))],
         [11u8; 32],
     )
@@ -433,7 +434,7 @@ async fn ein_bearer_token_reicht_fuer_einen_beleg() {
 async fn eine_abgeschwaechte_vollmacht_gilt_enger() {
     let k = kontrakt(7);
     let s_id = k.adresse();
-    let eng = Vollmacht::ausstellen(&geheim(7), vec![Vorbehalt::NurSitzung(s_id)], [11u8; 32])
+    let eng = Vollmacht::ausstellen(&geheim(7),&oeffentlich(7).pq, vec![Vorbehalt::NurSitzung(s_id)], [11u8; 32])
         .expect("ausstellen")
         .abschwaechen(vec![Vorbehalt::GueltigBis(EpochId(4))], [12u8; 32])
         .expect("abschwaechen")
@@ -466,7 +467,7 @@ async fn ein_fremdes_token_wird_wie_alles_andere_abgewiesen() {
     let s_id = k.adresse();
     // Agent 9 stellt sich selbst eine Vollmacht aus: formal gueltig,
     // aber nicht der Agent dieses Kontrakts.
-    let fremd = Vollmacht::ausstellen(&geheim(9), vec![Vorbehalt::NurSitzung(s_id)], [11u8; 32])
+    let fremd = Vollmacht::ausstellen(&geheim(9),&oeffentlich(9).pq, vec![Vorbehalt::NurSitzung(s_id)], [11u8; 32])
         .expect("ausstellen")
         .als_bearer();
 
@@ -570,6 +571,7 @@ fn get_bearer(weg: &str, token: &str) -> Vec<u8> {
 fn bearer_fuer(agent: u8, sitzung: SitzungId) -> String {
     Vollmacht::ausstellen(
         &geheim(agent),
+        &oeffentlich(agent).pq,
         vec![Vorbehalt::NurSitzung(sitzung), Vorbehalt::GueltigBis(EpochId(100))],
         [11u8; 32],
     )

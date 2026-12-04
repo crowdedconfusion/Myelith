@@ -366,7 +366,8 @@ async fn alle_kompartimente_verzahnt() {
     assert!(klein.ja(), "ein Betrag unter der Schwelle wurde ohne Not abgewiesen");
     assert!(!gross.ja(), "ein Betrag ueber der Schwelle kam ohne Zeugen durch");
     let token = Vollmacht::ausstellen(
-        &agent_sk,
+        &agent_sk.bls,
+        &agent_sk.kennschluessel().expect("Kennschluessel").pq,
         vec![
             Vorbehalt::NurSitzung(s_id),
             Vorbehalt::HoechstensCredits(64),
@@ -620,7 +621,7 @@ async fn alle_kompartimente_verzahnt() {
         let w = (0..6u8)
             .find(|w| MinerId::new(*probekonto(*w).as_bytes()) == m.miner_id)
             .expect("Mitglied ist ein Probekonto");
-        teile.push(probeschluessel(w).sign(&botschaft).expect("Unterschrift"));
+        teile.push(probeschluessel(w).bls.sign(&botschaft).expect("Unterschrift"));
     }
     buendel.aggregate_sig =
         myl_types::bls::BlsSignature(myl_types::bls::aggregate_signatures(&teile).expect("Aggregat").0);

@@ -29,7 +29,8 @@ use myl_node::rechenweg::Ortsweg;
 use myl_pod::entsiegelung::{Entsiegelndes, Gegenstellen, Klartextwerk};
 use myl_pod::ortsdienst::Ortsdienst;
 use myl_siegel::{Endpunkt, Epochenschluessel, Gegenpunkte, Sitzungen};
-use myl_types::bls::{BlsPublicKey, BlsSecretKey};
+use myl_types::bls::BlsSecretKey;
+use myl_types::pq::Kennschluessel;
 use myl_types::Address;
 use myl_types::hash::Hash;
 use myl_types::ids::{EpochId, PodId, SegmentId, SitzungId};
@@ -42,8 +43,8 @@ const POD: [u8; 32] = [9u8; 32];
 fn geheim(b: u8) -> BlsSecretKey {
     BlsSecretKey::key_gen(&[b.wrapping_add(1); 32]).expect("Schluessel")
 }
-fn oeffentlich(b: u8) -> BlsPublicKey {
-    geheim(b).public_key().expect("Punkt")
+fn oeffentlich(b: u8) -> Kennschluessel {
+    Kennschluessel::probe(geheim(b).public_key().expect("Punkt"))
 }
 
 fn kontrakt(agent: u8) -> Sitzungskontrakt {
@@ -211,6 +212,7 @@ async fn ein_harness_erreicht_durch_alle_schichten_ein_rechenwerk() {
     let s_id = k.adresse();
     let token = Vollmacht::ausstellen(
         &geheim(7),
+        &oeffentlich(7).pq,
         vec![
             Vorbehalt::NurSitzung(s_id),
             Vorbehalt::GueltigBis(EpochId(100)),
@@ -360,6 +362,7 @@ async fn eine_gerechnete_anfrage_bucht_credits_ab() {
     // --- Die Tuer ----------------------------------------------------
     let token = Vollmacht::ausstellen(
         &agent_sk,
+        &oeffentlich(7).pq,
         vec![
             Vorbehalt::NurSitzung(s_id),
             Vorbehalt::HoechstensCredits(64),
@@ -497,6 +500,7 @@ async fn v1_gegen(k: Sitzungskontrakt, zustand: Sitzungszustand, max_tokens: u32
     let s_id = k.adresse();
     let bearer = Vollmacht::ausstellen(
         &geheim(7),
+        &oeffentlich(7).pq,
         vec![Vorbehalt::NurSitzung(s_id), Vorbehalt::GueltigBis(EpochId(100))],
         [12u8; 32],
     )

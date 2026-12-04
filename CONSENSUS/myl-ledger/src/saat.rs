@@ -34,6 +34,31 @@
 //! ⛔️ **Kein Rueckfall auf eine mahlbare Quelle**, sobald es einen
 //! Schluessel gibt: sonst lohnte es, die Saat zu verhindern. Nur solange es
 //! nie einen gab (Startphase), gilt die alte Saat.
+//!
+//! # ⚑ Hybride Saat (E8b, 2026-12-04)
+//!
+//! `β` haengt allein an BLS12-381. Faellt das Pairing (oder der diskrete
+//! Logarithmus darin), berechnet ein Angreifer aus den oeffentlichen
+//! Feldman-Bindungen den Gruppenschluessel und damit jedes kuenftige `β`
+//! im Voraus: Zuteilung und Stichprobe waeren vorhersagbar. Deshalb kommt
+//! eine zweite, von BLS unabhaengige Quelle dazu, **Festlegen und
+//! Aufdecken** je Mitglied der Runde:
+//!
+//! 1. **Festlegen** im ersten Drittel der Epoche vor `e`
+//!    ([`festlegung_aufnehmen`]): `SHA3-256(DST ‖ e ‖ Kennung ‖ r)`, als
+//!    Transaktion, also mit BLS **und** ML-DSA-87 unterschrieben.
+//! 2. **Aufdecken** im letzten Drittel ([`aufdeckung_aufnehmen`]): `r`, nur
+//!    wenn es zur Festlegung passt.
+//! 3. **Mischen** am Wechsel nach `e` ([`mischung_abschliessen`]):
+//!    `SHA3-256(DST ‖ e ‖ alle Aufdeckungen, nach Kennung)`. Wer festgelegt
+//!    und nicht aufgedeckt hat, ruht wie nach Inaktivitaet (sperren statt
+//!    schlachten).
+//! 4. Die Saat ist `SHA3-256(DST ‖ Saat(β) ‖ Mischung)` ([`hybride_saat`]).
+//!
+//! Solange BLS steht, ist sie wie bisher nicht waehlbar. Faellt BLS, bleibt
+//! sie unvorhersagbar, solange **ein** ehrlicher Mitglied aufdeckt; ein
+//! Zurueckhalten verschiebt sie um hoechstens ein Bit je Zurueckhaltendem und
+//! kostet ihn seinen Platz.
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use myl_types::anteilchiffre::{Anteilchiffre, Verschluesselungsschluessel};
@@ -49,6 +74,15 @@ const DST_KONTEXT: &[u8] = b"myl-dkg-kontext-v1";
 
 /// Domaene der Epochensaat aus `β`.
 const DST_EPOCHENSAAT: &[u8] = b"myl-epochensaat-aus-beta-v1";
+
+/// Domaene einer Festlegung (E8b).
+pub const DST_FESTLEGUNG: &[u8] = b"myl-saat-festlegung-v1";
+
+/// Domaene der Mischung der Aufdeckungen (E8b).
+const DST_MISCHUNG: &[u8] = b"myl-saat-mischung-v1";
+
+/// Domaene der hybriden Saat (E8b).
+const DST_HYBRID: &[u8] = b"myl-saat-hybrid-v1";
 
 /// Ein Mitglied der Runde.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -116,6 +150,13 @@ pub struct Saatrunde {
     pub anteile: Vec<(u64, BlsSignature)>,
     /// `β` dieser Epoche, sobald gesetzt.
     pub beta: Option<BlsSignature>,
+    /// ⚑ Festlegungen (E8b): Kennung und `SHA3-256(DST ‖ e ‖ Kennung ‖ r)`,
+    /// nach Kennung geordnet. Angehaengt.
+    pub festlegungen: Vec<(MinerId, [u8; 32])>,
+    /// ⚑ Aufdeckungen (E8b): Kennung und `r`, nach Kennung geordnet.
+    pub aufdeckungen: Vec<(MinerId, [u8; 32])>,
+    /// ⚑ Die Mischung der Aufdeckungen, am Wechsel nach `e` gesetzt (E8b).
+    pub mischung: Option<[u8; 32]>,
 }
 
 impl Saatrunde {
@@ -247,6 +288,9 @@ pub fn runde_anlegen(state: &mut LedgerState, e: u64) {
             schluessel: None,
             anteile: Vec::new(),
             beta: None,
+            festlegungen: Vec::new(),
+            aufdeckungen: Vec::new(),
+            mischung: None,
         },
     );
 }
@@ -410,12 +454,127 @@ pub fn abschliessen(state: &mut LedgerState, e: u64) -> bool {
                         schluessel: Some(s),
                         anteile: Vec::new(),
                         beta: None,
+                        festlegungen: Vec::new(),
+                        aufdeckungen: Vec::new(),
+                        mischung: None,
                     },
                 );
             }
         }
     }
     entstanden
+}
+
+/// ⚑ **Die Festlegung zu einem Wert** (E8b): `SHA3-256(DST ‖ u64_le(e) ‖
+/// Kennung ‖ r)`. Epoche und Kennung stehen darin, damit niemand eine fremde
+/// oder alte Festlegung als eigene ausgibt.
+pub fn festlegung_aus(e: u64, wer: &MinerId, wert: &[u8; 32]) -> [u8; 32] {
+    use sha3::Digest;
+    let mut h = sha3::Sha3_256::new();
+    h.update(DST_FESTLEGUNG);
+    h.update(e.to_le_bytes());
+    h.update(wer.as_bytes());
+    h.update(wert);
+    h.finalize().into()
+}
+
+/// **Eine Festlegung aufnehmen** (E8b): nur in der Phase `Austeilen` der
+/// Epoche vor `e`, nur von einem Mitglied der Runde, je Mitglied einmal.
+pub fn festlegung_aufnehmen(state: &mut LedgerState, e: u64, wer: &MinerId, festlegung: [u8; 32], p: Phase) -> Result<(), &'static str> {
+    if p != Phase::Austeilen {
+        return Err("nicht im Fenster");
+    }
+    let runde = state.saatrunden.get_mut(&e).ok_or("keine Runde")?;
+    if runde.mischung.is_some() {
+        return Err("abgeschlossen");
+    }
+    if runde.mitglied(wer).is_none() {
+        return Err("kein Mitglied");
+    }
+    match runde.festlegungen.binary_search_by_key(wer, |(m, _)| *m) {
+        Ok(_) => Err("schon festgelegt"),
+        Err(i) => {
+            runde.festlegungen.insert(i, (*wer, festlegung));
+            Ok(())
+        }
+    }
+}
+
+/// **Eine Aufdeckung aufnehmen** (E8b): nur in der Phase `Offenlegen` der
+/// Epoche vor `e`, nur zu einer eigenen Festlegung und nur ein Wert, der zu
+/// ihr passt; je Mitglied einmal.
+pub fn aufdeckung_aufnehmen(state: &mut LedgerState, e: u64, wer: &MinerId, wert: [u8; 32], p: Phase) -> Result<(), &'static str> {
+    if p != Phase::Offenlegen {
+        return Err("nicht im Fenster");
+    }
+    let runde = state.saatrunden.get_mut(&e).ok_or("keine Runde")?;
+    if runde.mischung.is_some() {
+        return Err("abgeschlossen");
+    }
+    let Ok(i) = runde.festlegungen.binary_search_by_key(wer, |(m, _)| *m) else {
+        return Err("keine Festlegung");
+    };
+    if runde.festlegungen[i].1 != festlegung_aus(e, wer, &wert) {
+        return Err("passt nicht zur Festlegung");
+    }
+    match runde.aufdeckungen.binary_search_by_key(wer, |(m, _)| *m) {
+        Ok(_) => Err("schon aufgedeckt"),
+        Err(j) => {
+            runde.aufdeckungen.insert(j, (*wer, wert));
+            Ok(())
+        }
+    }
+}
+
+/// ⚑ **Die Mischung abschliessen** am Wechsel nach `e` (E8b), vor
+/// [`abschliessen`]: `SHA3-256(DST ‖ u64_le(e) ‖ borsh(Aufdeckungen))`. Wer
+/// festgelegt und nicht aufgedeckt hat, ruht wie nach Inaktivitaet
+/// (`stimmsatz::Mitwirkung::ruht`, mit wachsender Wartezeit). Ohne Runde
+/// geschieht nichts. Gibt die Saeumigen zurueck.
+pub fn mischung_abschliessen(state: &mut LedgerState, e: u64) -> Vec<MinerId> {
+    use sha3::Digest;
+    let Some(runde) = state.saatrunden.get_mut(&e) else { return Vec::new() };
+    if runde.mischung.is_some() {
+        return Vec::new();
+    }
+    let mut h = sha3::Sha3_256::new();
+    h.update(DST_MISCHUNG);
+    h.update(e.to_le_bytes());
+    h.update(borsh::to_vec(&runde.aufdeckungen).expect("in einen Vec"));
+    runde.mischung = Some(h.finalize().into());
+    let saeumig: Vec<MinerId> = runde
+        .festlegungen
+        .iter()
+        .filter(|(m, _)| runde.aufdeckungen.binary_search_by_key(m, |(a, _)| *a).is_err())
+        .map(|(m, _)| *m)
+        .collect();
+    for m in &saeumig {
+        if state.miner.contains_key(m) {
+            let w = state.mitwirkung.entry(*m).or_default();
+            if !w.ruht {
+                w.ruht = true;
+                w.ruhepausen = w.ruhepausen.saturating_add(1);
+            }
+        }
+    }
+    saeumig
+}
+
+/// Die Mischung der Epoche `e`, wenn sie abgeschlossen ist.
+pub fn mischung_der_epoche(state: &LedgerState, e: u64) -> Option<[u8; 32]> {
+    state.saatrunden.get(&e).and_then(|r| r.mischung)
+}
+
+/// ⚑ **Die hybride Saat** (E8b): `SHA3-256(DST ‖ Saat(β) ‖ Mischung)`. Ohne
+/// Mischung (keine Runde, Startphase) stehen 32 Nullbytes an ihrer Stelle;
+/// die Saat ist dann so stark wie `β` allein, wie bisher.
+pub fn hybride_saat(beta: &BlsSignature, mischung: Option<[u8; 32]>) -> [u8; 32] {
+    use sha3::Digest;
+    let mut h = sha3::Sha3_256::new();
+    h.update(DST_HYBRID);
+    h.update(schwelle::saat_aus_signatur(beta));
+    h.update(mischung.unwrap_or([0; 32]));
+    h.finalize().into()
 }
 
 /// Der Schluessel, unter dem `β_e` entsteht, wenn es einen gibt.
@@ -479,9 +638,10 @@ pub fn beta_der_epoche(state: &LedgerState, e: u64) -> Option<BlsSignature> {
     state.saatrunden.get(&e).and_then(|r| r.beta)
 }
 
-/// Die Epochensaat der uebernaechsten Zuteilung aus `β`.
-pub fn epochensaat_aus(beta: &BlsSignature) -> myl_types::Hash {
-    let s = schwelle::saat_aus_signatur(beta);
+/// Die Epochensaat der uebernaechsten Zuteilung aus `β` und der Mischung
+/// (E8b, [`hybride_saat`]).
+pub fn epochensaat_aus(beta: &BlsSignature, mischung: Option<[u8; 32]>) -> myl_types::Hash {
+    let s = hybride_saat(beta, mischung);
     let mut b = Vec::with_capacity(DST_EPOCHENSAAT.len() + 32);
     b.extend_from_slice(DST_EPOCHENSAAT);
     b.extend_from_slice(&s);
@@ -527,7 +687,7 @@ mod tests {
             .enumerate()
             .map(|(i, w)| {
                 let pk = myl_types::bls::BlsSecretKey::key_gen(&[i as u8 + 1; 32]).unwrap().public_key().unwrap();
-                (m(i as u8 + 1), pk, *w)
+                (m(i as u8 + 1), myl_types::pq::Doppelschluessel { bls: pk, pq: myl_types::pq::MlDsaSchluessel::probe(i as u8 + 1) }, *w)
             })
             .collect();
         for (miner, _, _) in &satz {
@@ -718,7 +878,7 @@ mod tests {
     fn ohne_verschluesselungsschluessel_keine_sitze() {
         let mut s = LedgerState::genesis(1);
         let satz: crate::stimmsatz::Satz = (1..=4u8)
-            .map(|i| (m(i), myl_types::bls::BlsSecretKey::key_gen(&[i; 32]).unwrap().public_key().unwrap(), 10))
+            .map(|i| (m(i), myl_types::pq::Doppelschluessel { bls: myl_types::bls::BlsSecretKey::key_gen(&[i; 32]).unwrap().public_key().unwrap(), pq: myl_types::pq::MlDsaSchluessel::probe(i) }, 10))
             .collect();
         for i in 1..=3u8 {
             s.verschluesselung.insert(m(i), entschluessel(i).oeffentlich());
@@ -752,7 +912,7 @@ mod tests {
             let satz: crate::stimmsatz::Satz = [3u64, 3, 1, 1, 1, 1, 1, 1]
                 .iter()
                 .enumerate()
-                .map(|(i, w)| (m(i as u8 + 1), myl_types::bls::BlsSecretKey::key_gen(&[i as u8 + 1; 32]).unwrap().public_key().unwrap(), *w))
+                .map(|(i, w)| (m(i as u8 + 1), myl_types::pq::Doppelschluessel { bls: myl_types::bls::BlsSecretKey::key_gen(&[i as u8 + 1; 32]).unwrap().public_key().unwrap(), pq: myl_types::pq::MlDsaSchluessel::probe(i as u8 + 1) }, *w))
                 .collect();
             for i in 1..=8u8 {
                 if i != 1 || h_mit_schluessel {
@@ -813,5 +973,88 @@ mod tests {
         assert_eq!(phase(600, 1800), Phase::Beschweren);
         assert_eq!(phase(1199, 1800), Phase::Beschweren);
         assert_eq!(phase(1200, 1800), Phase::Offenlegen);
+    }
+
+    /// Traegt Miner `i` ein, damit ein Saeumiger ruhen kann.
+    fn eingetragen(s: &mut LedgerState, i: u8) {
+        s.miner.insert(
+            m(i),
+            myl_types::miner::MinerRegistration {
+                miner_id: m(i),
+                hardware_class: myl_types::miner::HardwareClass::MediumGpu,
+                registration_epoch: 0,
+                zone: myl_types::node_metadata::GeoRegion::Europe,
+                schluessel: myl_types::bls::BlsPublicKey([0; 48]),
+                netzadresse: myl_types::latency_attest::PeerIdBytes([i; 32]),
+                pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(i),
+            },
+        );
+    }
+
+    /// ⚑ **E8b: Festlegen, Aufdecken, Mischen.** Die Mischung haengt an jeder
+    /// Aufdeckung; die hybride Saat an `β` **und** an der Mischung. Wer
+    /// festlegt und schweigt, ruht; wer nicht festlegt, nicht.
+    #[test]
+    fn festlegen_aufdecken_und_mischen() {
+        let mut s = zustand(&[10, 10, 10, 10]);
+        for i in 1..=4u8 {
+            eingetragen(&mut s, i);
+        }
+        let r = |i: u8| [i.wrapping_mul(37); 32];
+        for i in 1..=3u8 {
+            festlegung_aufnehmen(&mut s, 5, &m(i), festlegung_aus(5, &m(i), &r(i)), Phase::Austeilen).unwrap();
+        }
+        for i in 1..=2u8 {
+            aufdeckung_aufnehmen(&mut s, 5, &m(i), r(i), Phase::Offenlegen).unwrap();
+        }
+        let ohne_dritten = s.clone();
+        aufdeckung_aufnehmen(&mut s, 5, &m(3), r(3), Phase::Offenlegen).unwrap();
+        let mut zurueck = ohne_dritten.clone();
+        assert_eq!(mischung_abschliessen(&mut s, 5), Vec::<MinerId>::new(), "alle haben aufgedeckt");
+        assert_eq!(mischung_abschliessen(&mut zurueck, 5), vec![m(3)], "3 hat festgelegt und geschwiegen");
+        assert!(zurueck.mitwirkung.get(&m(3)).is_some_and(|w| w.ruht && w.ruhepausen == 1), "der Saeumige ruht");
+        assert!(!s.mitwirkung.get(&m(3)).is_some_and(|w| w.ruht));
+        assert!(!zurueck.mitwirkung.get(&m(4)).is_some_and(|w| w.ruht), "wer nicht festlegt, ruht nicht");
+        let (a, b) = (mischung_der_epoche(&s, 5).unwrap(), mischung_der_epoche(&zurueck, 5).unwrap());
+        assert_ne!(a, b, "eine Aufdeckung mehr, dieselbe Mischung");
+        // Die hybride Saat haengt an beiden Quellen.
+        let beta = schwelle::anteil_signieren(&Skalar::aus_bytes_be(&[1; 32]).unwrap(), b"x").unwrap();
+        let beta2 = schwelle::anteil_signieren(&Skalar::aus_bytes_be(&[2; 32]).unwrap(), b"x").unwrap();
+        assert_ne!(hybride_saat(&beta, Some(a)), hybride_saat(&beta, Some(b)));
+        assert_ne!(hybride_saat(&beta, Some(a)), hybride_saat(&beta2, Some(a)));
+        assert_ne!(hybride_saat(&beta, Some(a)), hybride_saat(&beta, None));
+        assert_eq!(epochensaat_aus(&beta, Some(a)), epochensaat_aus(&beta, Some(a)));
+        // Nach dem Abschluss nimmt die Runde nichts mehr.
+        assert_eq!(aufdeckung_aufnehmen(&mut zurueck, 5, &m(3), r(3), Phase::Offenlegen), Err("abgeschlossen"));
+        assert_eq!(mischung_abschliessen(&mut s, 5), Vec::<MinerId>::new(), "ein zweiter Abschluss aendert nichts");
+        assert_eq!(mischung_der_epoche(&s, 5), Some(a));
+    }
+
+    /// ⛔️ **E8b, Gegenproben:** falsches Fenster, kein Mitglied, doppelt,
+    /// falscher Wert, eine fremde Festlegung, eine Festlegung einer anderen
+    /// Epoche, ohne Runde.
+    #[test]
+    fn festlegung_und_aufdeckung_weisen_ab() {
+        let mut s = zustand(&[10, 10, 10, 10]);
+        let r = [7u8; 32];
+        let f = festlegung_aus(5, &m(1), &r);
+        for p in [Phase::Beschweren, Phase::Offenlegen] {
+            assert_eq!(festlegung_aufnehmen(&mut s, 5, &m(1), f, p), Err("nicht im Fenster"));
+        }
+        assert_eq!(festlegung_aufnehmen(&mut s, 5, &m(9), f, Phase::Austeilen), Err("kein Mitglied"));
+        assert_eq!(festlegung_aufnehmen(&mut s, 6, &m(1), f, Phase::Austeilen), Err("keine Runde"));
+        festlegung_aufnehmen(&mut s, 5, &m(1), f, Phase::Austeilen).unwrap();
+        assert_eq!(festlegung_aufnehmen(&mut s, 5, &m(1), f, Phase::Austeilen), Err("schon festgelegt"));
+        for p in [Phase::Austeilen, Phase::Beschweren] {
+            assert_eq!(aufdeckung_aufnehmen(&mut s, 5, &m(1), r, p), Err("nicht im Fenster"));
+        }
+        assert_eq!(aufdeckung_aufnehmen(&mut s, 5, &m(1), [8; 32], Phase::Offenlegen), Err("passt nicht zur Festlegung"));
+        assert_eq!(aufdeckung_aufnehmen(&mut s, 5, &m(2), r, Phase::Offenlegen), Err("keine Festlegung"), "fremde Festlegung");
+        // Die Festlegung bindet Epoche und Kennung.
+        assert_ne!(festlegung_aus(6, &m(1), &r), f);
+        assert_ne!(festlegung_aus(5, &m(2), &r), f);
+        aufdeckung_aufnehmen(&mut s, 5, &m(1), r, Phase::Offenlegen).unwrap();
+        assert_eq!(aufdeckung_aufnehmen(&mut s, 5, &m(1), r, Phase::Offenlegen), Err("schon aufgedeckt"));
+        assert_eq!(mischung_abschliessen(&mut LedgerState::genesis(1), 5), Vec::<MinerId>::new(), "ohne Runde nichts");
     }
 }

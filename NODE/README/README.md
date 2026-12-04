@@ -1,7 +1,7 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.141.0
-> **Datum:** 2026-11-26
+> **Version:** 0.142.0
+> **Datum:** 2026-12-04
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
 > sobald der Startsatz seiner Validatoren im Release steht.
@@ -360,6 +360,21 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.142.0 (2026-12-04): Der Knoten stimmt, erzeugt und meldet sich mit beiden Schlüsseln, hybride Saat (`myl-node` 0.142.0)
+
+- ⚑ `Konsensschluessel` hält einen `Schluesselbund`: BLS wie bisher, ML-DSA-87 aus demselben Ausgangsmaterial der Datei (Format unverändert, jede bestehende Datei trägt ihren ML-DSA-Schlüssel schon). Neu `pruefpunktstimme`, `erzeugerunterschrift`, `signiere_pq`, `kennschluessel`. Die Röhre (`aus_eingabe`) liest 128 Hexzeichen: Skalar und ML-DSA-Saat; nur der Skalar wird abgewiesen.
+- ⚑ **Saatgeheimnis `v2`** aus der ML-DSA-Saat statt aus einer BLS-Signatur über eine feste Botschaft (die nach einem Bruch jeder hätte berechnen können).
+- Stimmsatzdatei: fünftes Feld je `validator`-Zeile, der ML-DSA-87-Schlüssel; die Kennung folgt aus beiden. Wechselbelege tragen die ML-DSA-Unterschriften der Zertifikate. Der Saatdienst legt fest und deckt auf (E8b); die Kette mischt am Wechsel. Der Blockbauer zählt die Einheiten der Transaktion selbst (zwei Prüfeinheiten).
+- ⚠️ **Größen:** Eine Transaktion wiegt rund 7,4 KB; beim heutigen Ziel des Grundpreises passen rund 106 Überweisungen in den Zielblock (vorher rund 500). Ein ganzer Satz passt nur bis rund 1 500 Mitglieder in eine Antwort von 4 MiB; ML-DSA-Schlüssel werden geteilt (`Arc`), Verweise beim Entfalten vervielfachen sie nicht. Beides beim Projektinhaber.
+- Proben angepasst (Kennung, Format, Größen, Röhre) und neu: ohne ML-DSA-Schlüssel kein Validator, die ML-DSA-Saat kommt über die Röhre, vier Saatdienste bilden Festlegung, Aufdeckung, Mischung und `β`.
+
+### v0.141.1 (2026-12-04): `snow` 0.10.2, `curve25519-dalek` 5.1.0, `pin-project-lite` 0.2.19 (`myl-node` 0.141.1)
+
+- RUSTSEC-2026-0626 (`snow` 0.10.0: ein gescheiterter Schritt des Noise-Handschlags setzt den Chiffrierzustand nicht zurück; Folge ist eine Störung ohne Anmeldung und möglicherweise ein Leck des verschlüsselten öffentlichen Schlüssels), behoben mit 0.10.2; `snow` zieht dabei den neuen RustCrypto-Stapel (`aead` 0.6, `aes-gcm` 0.11, `chacha20poly1305` 0.11) unter libp2p nach.
+- RUSTSEC-2026-0620 (`curve25519-dalek`, Rechenfehler im AVX-512-Zweig): unter libp2p 5.0.0 auf 5.1.0; für 4.1.3 gibt es keine behobene Fassung, sie steht mit Begründung als einzige Ausnahme in `deny.toml` (betroffen nur mit nightly, gebaut wird stabil).
+- `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19.
+- Dazu ML-KEM-1024 über `myl-siegel` 0.5.0 (NETWORKING 0.31.0); Proben ohne Netz gegen das Lager grün.
 
 ### v0.141.0 (2026-11-26): Kapazität aus gemessener Leistung und Takt, abgebuchte Credits als Pässe, ein Plan je Abschluss (Funde 732 und 733, `myl-node` 0.141.0)
 

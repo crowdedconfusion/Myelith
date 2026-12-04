@@ -1,0 +1,48 @@
+[package]
+name = "myl-freigabe"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.99"
+description = "Die quantensichere Haelfte der Freigabe eines Stands: ML-DSA-87 und SLH-DSA-SHAKE-256s ueber Commit und Baumsumme, beide Pflicht, neben der Ed25519-Signatur des Commits"
+license = "LicenseRef-PolyForm-Shield-1.0.0"
+publish = false
+
+# ⚑ **Wenige Abhaengigkeiten, alle ohne Vorgaben.** Diese Kiste baut jeder
+# Klient bei jeder Aktualisierung aus seinem bisherigen Stand, bevor er dem
+# neuen traut. Was sie mitzieht, ist Angriffsflaeche und Bauzeit: keine
+# Schluesselformate (pkcs8), kein Zufall in den Signaturkisten, kein
+# Passwort-Hash-Rahmen. Zufall kommt nur beim Erzeugen und Signieren, ueber
+# `getrandom` direkt.
+[dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = "0.10"
+getrandom = "0.3"
+ml-dsa = { version = "0.1.2", default-features = false, features = ["zeroize"] }
+sha2 = "0.11"
+sha3 = "0.11"
+slh-dsa = { version = "0.2", default-features = false, features = ["zeroize"] }
+zeroize = "1"
+
+[dev-dependencies]
+# Fuer die Vektoren von NIST (`tests/acvp.rs`).
+serde_json = "1"
+
+[lib]
+name = "myl_freigabe"
+path = "src/lib.rs"
+
+[[bin]]
+name = "myl-freigabe"
+path = "src/main.rs"
+
+# Testprofil: optimiert, aber ohne eine einzige Pruefung weniger. Siehe
+# die ausfuehrliche Begruendung in `SHARED_TYPES/myl-types/Cargo.toml`.
+# Hier zaehlt es doppelt: SLH-DSA signiert ohne Optimierung minutenlang.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+debug = "line-tables-only"
+
+[profile.dev]
+debug = "line-tables-only"

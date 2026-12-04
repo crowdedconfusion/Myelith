@@ -186,7 +186,7 @@ pub fn assign_shards(
         .enumerate()
         .map(|(i, m)| Shard {
             shard_index: i as u32,
-            miner: *m,
+            miner: m.clone(),
         })
         .collect();
     Some(Pod {
@@ -230,7 +230,7 @@ pub fn assign_pods_geprueft(
     let mut uebrig: Vec<MinerRegistration> = Vec::new();
     if num_shards_per_pod == 0 {
         for c in clusters {
-            zuteilung.ohne_pod.extend(c.miners.iter().copied());
+            zuteilung.ohne_pod.extend(c.miners.iter().cloned());
         }
         return zuteilung;
     }
@@ -297,7 +297,7 @@ fn bilde(
     pruefe: &dyn Fn(&Pod) -> Result<(), MinerId>,
 ) -> Vec<MinerRegistration> {
     let je_pod = pod_groesse(num_shards);
-    let mut quelle = vorrat.iter().copied();
+    let mut quelle = vorrat.iter().cloned();
     let mut kandidaten: Vec<MinerRegistration> = Vec::with_capacity(je_pod);
     let mut uebrig = Vec::new();
     loop {
@@ -381,6 +381,7 @@ mod restetopf {
                     schluessel: myl_types::bls::BlsPublicKey([0u8; 48]),
                     zone: zonen[(i as usize) % zonen.len()],
                     netzadresse: myl_types::latency_attest::PeerIdBytes([0; 32]),
+                    pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
                 }
             })
             .collect()
@@ -525,6 +526,7 @@ mod tests {
             zone: myl_types::node_metadata::GeoRegion::Europe,
             schluessel: myl_types::bls::BlsPublicKey([0; 48]),
             netzadresse: myl_types::latency_attest::PeerIdBytes([0; 32]),
+            pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
         }
     }
 

@@ -1,4 +1,4 @@
-0.12.0
+0.13.0
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,32 +12,28 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.12.0 (2026-11-19)
+## 0.13.0 (2026-12-04)
 
-- **Bereit für Betreiber des Testnetzes.** `myl mining stimmsatzzeile`
-  gibt die eigene Zeile für den Startsatz aus, mit genau dem Schlüssel, mit
-  dem das Mining unterschreibt; im Fenster steht sie im Bereich Wallet,
-  zusammen mit der Wahl des Netzes (`probe` oder `test-int4`). Die Anleitung
-  steht im Repositorium in `NODE/README/README.md` unter „Betreiben“. Der
-  Startsatz selbst kommt mit einem späteren Release.
-- **Mining unterschreibt immer mit demselben Schlüssel**, gespeichert im
-  Datenordner des Minings. Wer bisher ohne Wallet gemint hat, bekommt dabei
-  einmal einen neuen Schlüssel; auf der Probekette ändert das nichts.
-- **Der Knoten ist robuster:** Nach einem Neustart holt er erst auf und
-  erzeugt dann; steht nach dem Start kein Netz um ihn, wartet er, statt sich
-  zu beenden; Einstiegsadressen dürfen einen Namen tragen
-  (`/dns4/<name>/...`); den Startsatz eines Netzes bringt das Release mit.
-- **Das Netz bestraft keine Gegenstelle mehr** für eine Nachricht, die ein
-  Knoten nur nicht beurteilen kann.
-
-Aus 0.11.1 und 0.11.0, falls übersprungen:
-
-- **Updates kommen nur mit der Signatur des Projekts** (Freigabeschlüssel
-  `myelith-freigabe`).
-- ⚠️ **Seit 0.11.0 gelten neue Regeln für die Abrechnung der Pods und für
-  die Saat.** Eine Kette von 0.10.0 lässt sich nicht weiterführen; ein Knoten
-  beginnt sie neu.
-- Befehle des Agenten laufen in einer Sandbox des Betriebssystems; eine
-  Runde kostet Prompt und Ausgabe; schneller auf Apple ab M2; Mining nimmt,
-  was freigegeben ist; Steuerzeichen und Verweise können den Agenten nicht
-  mehr umlenken.
+- **Updates nur mit drei Signaturen.** Ein neuer Stand wird nur noch
+  eingespielt, wenn er neben der bisherigen Signatur (Ed25519) zwei
+  quantensichere trägt, ML-DSA-87 und SLH-DSA, über den Stand und eine
+  Summe über jede seiner Dateien. Alle drei sind Pflicht. Anlass ist die
+  Warnung von NSA, CISA und ONCD vom 2. Dezember 2026 vor Entdeckungen gegen
+  heute eingesetzte Verschlüsselung. Dieses Update selbst wird noch wie
+  bisher geprüft; ab dem nächsten gilt die neue Regel.
+- **Signierte Module quantensicher.** Module tragen jetzt ML-DSA-87 und
+  SLH-DSA statt Ed25519. Ein Modul mit der alten Signatur startet nicht
+  mehr, bis es neu signiert ist; die Konsole sagt es beim Namen.
+- **Sitzungen mit ML-KEM-1024.** Der verschlüsselte Kanal zwischen Knoten
+  nutzt die höchste Stufe von ML-KEM.
+- **Konsens quantensicher.** Stimmen über die Endgültigkeit, jeder Block,
+  jede Transaktion und die Ankündigungen der verschlüsselten Sitzungen
+  tragen zwei Signaturen, BLS und ML-DSA-87, beide Pflicht. Wer das eine
+  Verfahren bricht, fälscht damit nichts.
+- **Neue Adressen.** Eine Adresse folgt jetzt aus beiden Schlüsseln. Alle
+  Adressen ändern sich, das Probenetz beginnt neu. Schlüsseldateien der
+  Knoten gelten weiter; ein verschlüsseltes Wallet von vor diesem Update
+  wird aus seinen Wörtern neu angelegt.
+- **Zufall der Epoche aus zwei Quellen.** Die Saat mischt die
+  Schwellensignatur mit Werten, die die Validatoren vorher festlegen und
+  dann aufdecken; wer festlegt und schweigt, ruht.

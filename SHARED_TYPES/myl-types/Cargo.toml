@@ -1,6 +1,6 @@
 [package]
 name = "myl-types"
-version = "0.76.0"
+version = "0.78.0"
 edition = "2021"
 rust-version = "1.99"
 description = "Protokollweite Kern-Datentypen und Primitiven für Myelith (Referenzimplementierung von Whitepaper Anhang A.1): Hash-/Merkle-Primitiven, VRF- und BLS-Signatur-Schnittstellen, Segment/PoIBundle/InferenceCredit. Deterministische Borsh-Serialisierung, SHA-256 über das gesamte Protokoll."
@@ -14,6 +14,11 @@ curve25519-dalek = "4"
 sha2 = "0.10"
 subtle = "2.6"
 hex = "0.4"
+# ML-DSA-87 (FIPS 204) fuer die quantensicheren Beine des Konsenses
+# (2026-12-04); dieselbe Kiste und Fassung wie `myl-freigabe`.
+ml-dsa = { version = "0.1.2", default-features = false, features = ["zeroize"] }
+sha3 = "0.11"
+zeroize = "1"
 
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }

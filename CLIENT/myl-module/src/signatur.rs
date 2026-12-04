@@ -2,10 +2,25 @@
 //! und Rollback-Sperre.
 //!
 //! Signiert wird die Beschreibung (`modul.json`) **als Bytes**, nicht neu
-//! serialisiert, und sie enthaelt die SHA-256 jeder Datei des Moduls. Die
-//! Signatur ist Ed25519 ueber [`DOMAENE`] und diese Bytes; die Domaene
-//! verhindert, dass eine Signatur fuer etwas anderes als eine
-//! Modulbeschreibung gilt.
+//! serialisiert, und sie enthaelt die SHA-256 jeder Datei des Moduls.
+//! Signiert wird ueber [`DOMAENE`] und diese Bytes; die Domaene verhindert,
+//! dass eine Signatur fuer etwas anderes als eine Modulbeschreibung gilt.
+//!
+//! # ⚑ Zwei Signaturen, beide Pflicht (v2, seit 2026-12-04)
+//!
+//! ML-DSA-87 (FIPS 204, Gitter) **und** SLH-DSA-SHAKE-256s (FIPS 205, allein
+//! Hashfunktionen), im Kontext [`KONTEXT`]; der Baustein ist derselbe wie
+//! bei der Freigabe eines Stands (`myl_freigabe::Doppelschluessel`). Bis
+//! hierher war es Ed25519. Anlass: Die Warnung von NSA, CISA und ONCD vom
+//! 2026-12-02 vor Entdeckungen gegen eingesetzte Kryptografie nennt EdDSA
+//! ausdruecklich. Eine Faelschung muss jetzt Gitter und Hash zugleich
+//! brechen. Ed25519 bleibt nicht als drittes Bein: Es kostete einen dritten
+//! Schluessel je Autor und schuetzte nur, solange es nicht gebrochen ist,
+//! und genau das steht in Frage.
+//!
+//! ⚠️ Ein Modul mit einer Signatur v1 (Ed25519) startet nicht mehr; es muss
+//! neu signiert werden, und seine Vertrauenszeile bekommt den neuen
+//! Schluessel.
 //!
 //! # ⚑ Was die Pruefung abwehrt
 //!
@@ -28,14 +43,20 @@
 //! Nutzers schon.
 
 use crate::beschreibung::{version_vergleichen, Beschreibung, Laufzeit};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use myl_freigabe::{Doppelschluessel, Geheimnis, ML_DSA_SIG_LEN, SLH_DSA_SIG_LEN};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Vorangestellt vor jeder signierten Beschreibung.
-pub const DOMAENE: &[u8] = b"myelith-modul-v1\0";
+pub const DOMAENE: &[u8] = b"myelith-modul-v2\0";
+
+/// Kontext nach FIPS 204 und 205: trennt Modulsignaturen von Freigaben.
+pub const KONTEXT: &[u8] = b"myelith-modul";
+
+/// Das Verfahren in der Signaturdatei.
+pub const VERFAHREN: &str = "ml-dsa-87+slh-dsa-shake-256s";
 
 /// So gross darf eine Beschreibung hoechstens sein.
 pub const BESCHREIBUNG_HOECHSTENS: u64 = 1 << 20;
@@ -49,14 +70,18 @@ pub const BYTES_HOECHSTENS: u64 = 2 << 30;
 /// werden; sie zaehlen nicht als dazugelegt.
 const SYSTEMDATEIEN: [&str; 1] = [".DS_Store"];
 
-/// **Die Signaturdatei** (`modul.sig`).
+/// **Die Signaturdatei** (`modul.sig`), v2.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Signaturdatei {
-    /// Der oeffentliche Schluessel, Hex.
+    /// Immer [`VERFAHREN`].
+    pub verfahren: String,
+    /// Der oeffentliche Doppelschluessel, Hex (ML-DSA-87, dann SLH-DSA).
     pub schluessel: String,
-    /// Die Signatur, Hex.
-    pub signatur: String,
+    /// Die ML-DSA-87-Signatur, Hex.
+    pub ml_dsa: String,
+    /// Die SLH-DSA-SHAKE-256s-Signatur, Hex.
+    pub slh_dsa: String,
 }
 
 /// **Ein vertrauter Schluessel.**
@@ -65,7 +90,7 @@ pub struct Signaturdatei {
 pub struct Vertrauter {
     /// Wer es ist, zur Anzeige.
     pub name: String,
-    /// Der oeffentliche Schluessel, Hex.
+    /// Der oeffentliche Doppelschluessel, Hex.
     pub oeffentlich: String,
     /// ⛔️ Ob Module dieses Schluessels **nativ** laufen duerfen, also ohne
     /// Abschottung.
@@ -140,23 +165,26 @@ pub struct Geprueft {
     pub programm_hash: String,
 }
 
-fn hex32(s: &str) -> Result<[u8; 32], String> {
-    let v = hex::decode(s.trim()).map_err(|_| "kein Hex".to_string())?;
-    v.try_into().map_err(|_| "nicht 32 Bytes".to_string())
+fn geheimnis(geheim_hex: &str) -> Result<Geheimnis, String> {
+    Geheimnis::aus_saat_hex("modul", geheim_hex).map_err(|f| format!("geheimer Schluessel: {f}"))
+}
+
+fn doppelschluessel(hex_text: &str) -> Result<Doppelschluessel, String> {
+    let b = hex::decode(hex_text.trim()).map_err(|_| "kein Hex".to_string())?;
+    Doppelschluessel::aus_bytes(&b)
 }
 
 /// **Erzeugt ein Schluesselpaar**: (geheim, oeffentlich), beide als Hex.
+/// Geheim ist die Saat beider Verfahren (128 Byte), oeffentlich der
+/// Doppelschluessel (2 656 Byte).
 pub fn schluessel_erzeugen() -> Result<(String, String), String> {
-    let mut saat = [0u8; 32];
-    getrandom::getrandom(&mut saat).map_err(|f| format!("Zufall: {f}"))?;
-    let k = SigningKey::from_bytes(&saat);
-    saat.fill(0);
-    Ok((hex::encode(k.to_bytes()), hex::encode(k.verifying_key().to_bytes())))
+    let g = Geheimnis::erzeugen("modul")?;
+    Ok((g.saat_hex().to_string(), hex::encode(g.oeffentlich().bytes())))
 }
 
 /// Der oeffentliche Schluessel zu einem geheimen (beide Hex).
 pub fn oeffentlich_zu(geheim: &str) -> Result<String, String> {
-    Ok(hex::encode(SigningKey::from_bytes(&hex32(geheim)?).verifying_key().to_bytes()))
+    Ok(hex::encode(geheimnis(geheim)?.oeffentlich().bytes()))
 }
 
 /// **Schreibt eine Datei in einem Zug**: erst daneben, dann umbenannt;
@@ -253,10 +281,16 @@ pub fn signieren(ordner: &Path, geheim_hex: &str) -> Result<Beschreibung, String
     let text = serde_json::to_vec_pretty(&b).map_err(|f| f.to_string())?;
     // Gelesen wird wie beim Pruefen, damit nichts signiert wird, was nicht laedt.
     let b = Beschreibung::lesen(&text)?;
-    let k = SigningKey::from_bytes(&hex32(geheim_hex).map_err(|f| format!("geheimer Schluessel: {f}"))?);
+    let g = geheimnis(geheim_hex)?;
     let mut nachricht = DOMAENE.to_vec();
     nachricht.extend_from_slice(&text);
-    let sig = Signaturdatei { schluessel: hex::encode(k.verifying_key().to_bytes()), signatur: hex::encode(k.sign(&nachricht).to_bytes()) };
+    let s = g.signieren_im(KONTEXT, &nachricht)?;
+    let sig = Signaturdatei {
+        verfahren: VERFAHREN.to_string(),
+        schluessel: hex::encode(g.oeffentlich().bytes()),
+        ml_dsa: hex::encode(&s.ml),
+        slh_dsa: hex::encode(&s.slh),
+    };
     schreiben_atomar(&ordner.join(crate::BESCHREIBUNG), &text, false)?;
     schreiben_atomar(&ordner.join(crate::SIGNATUR), serde_json::to_string_pretty(&sig).map_err(|f| f.to_string())?.as_bytes(), false)?;
     Ok(b)
@@ -274,8 +308,20 @@ pub fn pruefen(ordner: &Path, vertrauen: &Vertrauensliste, versionen: &Versionss
         std::fs::read(&p).map_err(|f| format!("{name}: {f}"))
     };
     let roh = lies(crate::BESCHREIBUNG)?;
-    let sig: Signaturdatei = serde_json::from_slice(&lies(crate::SIGNATUR).map_err(|f| format!("ohne Signatur startet kein Modul ({f})"))?)
-        .map_err(|f| format!("{}: {f}", crate::SIGNATUR))?;
+    let sig_roh = lies(crate::SIGNATUR).map_err(|f| format!("ohne Signatur startet kein Modul ({f})"))?;
+    let sig: Signaturdatei = serde_json::from_slice(&sig_roh).map_err(|f| {
+        // Das alte Format (v1, Ed25519) beim Namen nennen: Es ist kein
+        // kaputtes Modul, sondern eines, das neu signiert werden muss.
+        let alt = serde_json::from_slice::<serde_json::Value>(&sig_roh).ok().is_some_and(|v| v.get("signatur").is_some() && v.get("ml_dsa").is_none());
+        if alt {
+            format!("{}: Signatur im alten Format (Ed25519); das Modul muss mit einem quantensicheren Schluessel neu signiert werden", crate::SIGNATUR)
+        } else {
+            format!("{}: {f}", crate::SIGNATUR)
+        }
+    })?;
+    if sig.verfahren != VERFAHREN {
+        return Err(format!("{}: unbekanntes Verfahren {:?}", crate::SIGNATUR, crate::filter::eine_zeile(&sig.verfahren)));
+    }
     // Zuerst der Schluessel: ein unbekannter oder widerrufener wird gar nicht erst geprueft.
     let wer = vertrauen
         .schluessel
@@ -285,11 +331,14 @@ pub fn pruefen(ordner: &Path, vertrauen: &Vertrauensliste, versionen: &Versionss
     if wer.widerrufen {
         return Err(format!("der Schluessel von {} ist widerrufen", crate::filter::eine_zeile(&wer.name)));
     }
-    let schluessel = VerifyingKey::from_bytes(&hex32(&wer.oeffentlich).map_err(|f| format!("Vertrauensliste: {f}"))?).map_err(|f| format!("Vertrauensliste: {f}"))?;
-    let signatur = Signature::from_bytes(&hex::decode(sig.signatur.trim()).ok().and_then(|v| <[u8; 64]>::try_from(v).ok()).ok_or("Signatur: nicht 64 Bytes Hex")?);
+    let schluessel = doppelschluessel(&wer.oeffentlich).map_err(|f| format!("Vertrauensliste ({}): {f}", crate::filter::eine_zeile(&wer.name)))?;
+    let ml = hex::decode(sig.ml_dsa.trim()).ok().filter(|v| v.len() == ML_DSA_SIG_LEN).ok_or("Signatur: ML-DSA-87 nicht 4 627 Bytes Hex")?;
+    let slh = hex::decode(sig.slh_dsa.trim()).ok().filter(|v| v.len() == SLH_DSA_SIG_LEN).ok_or("Signatur: SLH-DSA nicht 29 792 Bytes Hex")?;
     let mut nachricht = DOMAENE.to_vec();
     nachricht.extend_from_slice(&roh);
-    schluessel.verify_strict(&nachricht, &signatur).map_err(|_| "die Signatur passt nicht zur Beschreibung".to_string())?;
+    if !schluessel.gilt(KONTEXT, &nachricht, &ml, &slh) {
+        return Err("die Signatur passt nicht zur Beschreibung".to_string());
+    }
     // Ab hier ist die Beschreibung echt; jetzt wird sie gelesen.
     let b = Beschreibung::lesen(&roh)?;
     if b.protokoll != crate::PROTOKOLL {
@@ -332,13 +381,12 @@ pub fn schluessel_der_signatur(ordner: &Path) -> Option<String> {
     Some(s.schluessel)
 }
 
-/// Prueft eine Signatur ohne Ordner (fuer Proben).
-pub fn signatur_gilt(oeffentlich_hex: &str, bytes: &[u8], signatur_hex: &str) -> bool {
-    let (Ok(k), Some(s)) = (hex32(oeffentlich_hex), hex::decode(signatur_hex).ok().and_then(|v| <[u8; 64]>::try_from(v).ok())) else { return false };
-    let Ok(k) = VerifyingKey::from_bytes(&k) else { return false };
+/// Prueft eine Signatur ohne Ordner (fuer Proben): beide Beine, Hex.
+pub fn signatur_gilt(oeffentlich_hex: &str, bytes: &[u8], ml_hex: &str, slh_hex: &str) -> bool {
+    let (Ok(k), Ok(ml), Ok(slh)) = (doppelschluessel(oeffentlich_hex), hex::decode(ml_hex), hex::decode(slh_hex)) else { return false };
     let mut n = DOMAENE.to_vec();
     n.extend_from_slice(bytes);
-    k.verify(&n, &Signature::from_bytes(&s)).is_ok()
+    k.gilt(KONTEXT, &n, &ml, &slh)
 }
 
 #[cfg(test)]
@@ -467,11 +515,50 @@ mod tests {
     }
 
     #[test]
-    fn signatur_gilt_nur_mit_domaene() {
+    fn signatur_gilt_nur_mit_domaene_und_kontext() {
         let p = probe("domaene");
-        let k = SigningKey::from_bytes(&hex32(&p.geheim).unwrap());
+        let g = geheimnis(&p.geheim).unwrap();
+        let pk = hex::encode(g.oeffentlich().bytes());
         let roh = std::fs::read(p.ordner.join(crate::BESCHREIBUNG)).unwrap();
-        let ohne_domaene = hex::encode(k.sign(&roh).to_bytes());
-        assert!(!signatur_gilt(&hex::encode(k.verifying_key().to_bytes()), &roh, &ohne_domaene), "eine Signatur ohne Domaene gilt nicht");
+        let mut mit = DOMAENE.to_vec();
+        mit.extend_from_slice(&roh);
+        let echt = g.signieren_im(KONTEXT, &mit).unwrap();
+        assert!(signatur_gilt(&pk, &roh, &hex::encode(&echt.ml), &hex::encode(&echt.slh)), "Gegenprobe: so gilt sie");
+        let ohne = g.signieren_im(KONTEXT, &roh).unwrap();
+        assert!(!signatur_gilt(&pk, &roh, &hex::encode(&ohne.ml), &hex::encode(&ohne.slh)), "ohne Domaene gilt nicht");
+        // Derselbe Schluessel als Freigabe (anderer Kontext): gilt nicht als Modul.
+        let freigabe = g.signieren(&mit).unwrap();
+        assert!(!signatur_gilt(&pk, &roh, &hex::encode(&freigabe.ml), &hex::encode(&freigabe.slh)), "Kontext der Freigabe");
+    }
+
+    /// ⚑ **Jedes Bein ist Pflicht**: Eine Signaturdatei, in der eines durch
+    /// das eines anderen Schluessels ersetzt ist, startet nicht.
+    #[test]
+    fn beide_beine_sind_pflicht() {
+        let p = probe("beine");
+        let fremd = probe("beine-fremd");
+        let lies = |o: &Path| serde_json::from_slice::<Signaturdatei>(&std::fs::read(o.join(crate::SIGNATUR)).unwrap()).unwrap();
+        let echt = lies(&p.ordner);
+        let anders = lies(&fremd.ordner);
+        for (ml, slh, was) in [(&anders.ml_dsa, &echt.slh_dsa, "ML-DSA fremd"), (&echt.ml_dsa, &anders.slh_dsa, "SLH-DSA fremd")] {
+            let s = Signaturdatei { ml_dsa: ml.clone(), slh_dsa: slh.clone(), ..echt.clone() };
+            std::fs::write(p.ordner.join(crate::SIGNATUR), serde_json::to_vec(&s).unwrap()).unwrap();
+            assert!(pruefe(&p).unwrap_err().contains("passt nicht"), "{was}");
+        }
+        std::fs::write(p.ordner.join(crate::SIGNATUR), serde_json::to_vec(&echt).unwrap()).unwrap();
+        assert!(pruefe(&p).is_ok(), "Gegenprobe: echt");
+    }
+
+    /// Das alte Format (Ed25519) wird beim Namen genannt und startet nicht.
+    #[test]
+    fn das_alte_format_startet_nicht() {
+        let p = probe("alt");
+        let alt = serde_json::json!({"schluessel": "00".repeat(32), "signatur": "00".repeat(64)});
+        std::fs::write(p.ordner.join(crate::SIGNATUR), serde_json::to_vec(&alt).unwrap()).unwrap();
+        assert!(pruefe(&p).unwrap_err().contains("alten Format"));
+        let mut s: Signaturdatei = serde_json::from_slice(&std::fs::read(probe("alt2").ordner.join(crate::SIGNATUR)).unwrap()).unwrap();
+        s.verfahren = "ed25519".into();
+        std::fs::write(p.ordner.join(crate::SIGNATUR), serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(pruefe(&p).unwrap_err().contains("unbekanntes Verfahren"));
     }
 }

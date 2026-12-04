@@ -1,7 +1,7 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.250.0 (`myl-client` 0.145.0, `myl-oberflaeche` 0.95.1, `myl-console` 0.72.1, `myl-senses` 0.47.0, `myl-module` 0.6.2, `myl-scan` 0.5.0)
-> **Datum:** 2026-11-26
+> **Version:** 0.253.0 (`myl-client` 0.146.0, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
+> **Datum:** 2026-12-04
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
 > Updates nur mit der Signatur des Projekts. Mining und Testwallets laufen
@@ -92,6 +92,7 @@ Logik, die hier nicht hingehört.
 | `myl-client/` | Die Kiste. Einstellungen, örtlicher Betrieb (das Modell laden und fragen), Hardware, Modellkatalog, Schutzfilter und Kennzeichnung. Kommandozeile `myl`. |
 | `myl-console/` | Der Agent in der Konsole: `myelith`. Startbild, Modellwahl, Eingaberahmen. **Ohne eigene Logik**, alles kommt aus `myl-client`. |
 | `myl-oberflaeche/` | Die grafische Oberfläche auf Tauri v2. Rücken in Rust, Frontend als reines HTML, CSS und ES-Module: **kein Bündler, keine Node-Werkzeugkette**. |
+| `myl-freigabe/` | Die quantensichere Hälfte der Freigabe eines Stands: ML-DSA-87 und SLH-DSA-SHAKE-256s über Commit und Baumsumme, Programm `myl-freigabe` (Schlüssel anlegen, signieren, prüfen). Wird beim Aktualisieren aus dem bisherigen Stand gebaut. |
 | `myl-scan/` | Gescannte Seiten lesen: Seitenaufbau, Text, Abbildungen. Ohne Netz, die Modelle sind eingebaut. Nur für das Programm `myl`. |
 | `myl-oberflaeche/ui/` | `index.html`, `stil.css`, `app.js`, `netz.js`. Neunundvierzig Prüfungen halten HTML, CSS, Skript und Rücken gegeneinander. |
 | `myl-oberflaeche/icons/` | Symbole. `icon.ico` und `icon.icns` sind aus `icon.png` abgeleitet und liegen fertig da; von Hand nachbessern hilft nicht, die nächste Ableitung überschreibt es. |
@@ -209,6 +210,34 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.253.0 (2026-12-04): Wallets mit ML-DSA-87, Transaktionen mit beiden Unterschriften (`myl-client` 0.146.0)
+
+- ⚑ `geheimschluessel` gibt einen `Schluesselbund`; jede Transaktion trägt BLS und ML-DSA-87. Ein Klartextwallet leitet beide aus seinem Seed ab; die Adresse folgt aus beiden Schlüsseln.
+- ⚑ **Ein zweiter Keystore** `<name>.ml-dsa.keystore.json` (EIP-2335, dasselbe Passwort) trägt die ML-DSA-Saat, im Feld `pubkey` ihren Fingerabdruck; beim Entsperren muss sie dazu passen. Ein Keystore aus der Zeit vor heute meldet den Weg heraus (aus dem Seed neu anlegen). Die Röhre zum Knoten trägt 128 Hexzeichen.
+- Kaltes Wallet: der Kennschlüssel (160 Hexzeichen, BLS und Fingerabdruck); Auftrag und Unterschrift in Fassung 2 (`myelith-auftrag-2`, `myelith-unterschrift-2`). Agentenschlüssel aus demselben Material für beide.
+- Proben: Verschlüsseln und Entsperren mit beiden Keystores, `der_zweite_keystore_ist_pflicht_und_wird_geprueft` (veränderter IV, fehlende Datei, Gegenprobe).
+
+### v0.252.0 (2026-12-04): Module mit ML-DSA-87 und SLH-DSA, Bausteine gegen NIST gebunden, Simulation (`myl-module` 0.7.0, `myl-freigabe` 0.2.0, `myl-client` 0.145.1, `myl-console` 0.72.2, `myl-oberflaeche` 0.95.2)
+
+- **Anlass:** Ed25519 gilt nach der Warnung von NSA, CISA und ONCD vom 2026-12-02 als betroffen (EdDSA steht im Inventar). Signierte Module hingen allein daran; ein gefälschtes Modul liefe im Klienten.
+- **Signatur v2 der Module** (`myl-module` 0.7.0): ML-DSA-87 **und** SLH-DSA-SHAKE-256s, beide Pflicht, Domäne `myelith-modul-v2`, Kontext `myelith-modul` (eine Modulsignatur gilt nie als Freigabe und umgekehrt). Der öffentliche Schlüssel ist ein Doppelschlüssel von 2 656 Byte, der geheime die Saat beider Verfahren (128 Byte). Ed25519 fällt weg; ein drittes Bein kostete einen dritten Schlüssel je Autor und schützte nur, solange es nicht gebrochen ist. Eine Signatur im alten Format startet nicht und wird beim Namen genannt („alten Format (Ed25519)“). Neue Proben: `beide_beine_sind_pflicht` (ein Bein eines fremden Schlüssels startet nicht, Gegenprobe echt), `das_alte_format_startet_nicht`, `signatur_gilt_nur_mit_domaene_und_kontext` (auch der Kontext der Freigabe gilt nicht). Das byteweise Kippen jeder signierten Datei läuft unverändert mit. `ed25519-dalek` und `getrandom` 0.2 sind aus `myl-module` heraus.
+- **Gemeinsamer Baustein** (`myl-freigabe` 0.2.0): `Doppelschluessel` (aus Bytes, Bytes, `gilt` prüft beide Beine immer, auch wenn das erste schon scheitert), `Geheimnis::signieren_im` mit eigenem Kontext, Saat als Hex. Die Freigabe nutzt dieselbe Stelle.
+- **Gegen die Norm gebunden** (`tests/acvp.rs`): ML-DSA-87 und SLH-DSA-SHAKE-256s gegen einen Auszug der offiziellen NIST-Vektoren (ACVP, FIPS 204 und 205): Schlüssel aus der Saat, Signieren deterministisch und mit Zufall mit Kontext, Prüfen mit Kontext über jeden Ablehnungsgrund der Vektoren (verändertes z, Hinweis, Bindung, Botschaft; zu lang, zu kurz, R, SIGFORS, SIGHT), dazu ein Doppelschlüssel aus NIST-Schlüsseln. Jede Gegenprobe (ein Byte der Erwartung verändert) wird rot.
+- **Simulation** (`tests/simulation.rs`, voll mit `MYL_SIMULATION=voll`): (1) keine Formbarkeit: jedes Byte jeder Signatur und des Schlüssels gekippt, 46 329 Stellen im vollen Lauf, jede abgewiesen; (2) 96 Signaturen über Zufallsbotschaften bis 70 KB, 1 427 Gegenprüfungen (fremder Satz, andere Botschaft, anderer Kontext, gemischte Beine, Kontext über 255 Byte); (3) 80 Freigaben gegen echte Repositorien mit 16 Schlüsselwechseln und je einem Angriff aus elf Arten (kein Tag, nur ein Bein, gekipptes Bit im Block, fremder Satz, Block eines anderen Stands, Selbstbeglaubigung, Übergröße, Zeile zu viel, umgeschriebene Summe, alter Satz nach dem Wechsel): 80 von 80 echten angenommen, 96 von 96 Angriffen abgewiesen. Der kurze Lauf (CI) geht jeden Angriff mindestens einmal durch.
+- **Gemessen** (M5 Pro, Freigabebau): ML-DSA-87 signiert in 0,35 ms und prüft in 0,06 ms (BLS: 0,17 und 0,45 ms); beide Beine signieren in 474 ms und prüfen in 0,66 ms.
+
+- **Sperrdateien von Klient, Konsole und Fenster** (`myl-client` 0.145.1, `myl-console` 0.72.2, `myl-oberflaeche` 0.95.2, auch in `tauri.conf.json`): `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19; dazu `ml-dsa` und `slh-dsa` über `myl-module`. Clippy und Proben ohne Netz gegen das Lager grün.
+
+### v0.251.0 (2026-12-04): Updates verlangen drei Signaturen aus drei Grundlagen (`myl-freigabe` 0.1.0, neu)
+
+- **Anlass:** Am 2026-12-02 warnten NSA, CISA und ONCD gemeinsam, KI-Labore hätten Entdeckungen gemeldet, die heute eingesetzte Kryptografie betreffen; das Inventar der NSA-Warnung nennt ausdrücklich EdDSA und Kurven unter P-384. Der Freigabeweg hing bis hierher an genau einer Ed25519-Signatur über einen SHA-1-Commit. Wer sie fälscht, bringt Code auf jeden Klienten, der aktualisiert.
+- **Jetzt drei Beine, alle Pflicht:** Ed25519 über den Commit wie bisher, dazu im Tag `freigabe/<commit>` **ML-DSA-87** (FIPS 204, Gitter) und **SLH-DSA-SHAKE-256s** (FIPS 205, allein Hashfunktionen) über Domäne, Commit und eine **Baumsumme** (SHA-512 und SHA3-512 über Pfad, Modus und Inhalt jeder Datei, unabhängig von SHA-1). Eine Fälschung muss Kurve, Gitter und Hash zugleich brechen. ⚑ Kein Schalter schaltet ein Bein ab: Unter UND schwächt ein gebrochenes Verfahren nichts, ein Schalter wäre nur ein Weg zurück auf weniger. Kontext nach FIPS 204/205 `myelith-freigabe`.
+- **Neue Kiste `myl-freigabe`** mit dem Programm `myl-freigabe` (`schluessel`, `oeffentlich`, `signieren`, `pruefen`, `summe`). Wenige Abhängigkeiten, alle ohne Vorgaben (kein pkcs8, kein Zufall in den Signaturkisten). Die Geheimdatei hält nur die Saaten, verschlüsselt mit Argon2id (256 MiB, t = 3) und ChaCha20-Poly1305, Kopf mitbeglaubigt, Deckel auf den Parametern; Passphrase nur vom Terminal ohne Echo. `signieren` prüft vor und nach dem Anlegen des Tags genau so, wie ein Klient prüft, und weigert sich, wenn der Satz nicht in der Liste des Stands steht.
+- **Eingebunden:** `SYSTEM/install/freigabe.sh` (macOS, Linux, NixOS) und neu `SYSTEM/install/freigabe.ps1` (Windows; der Block in `installieren-windows.ps1` ist dorthin umgezogen und testbar geworden). Liste `SYSTEM/install/freigabeschluessel-pq` **und Prüfer** stammen aus dem bisherigen Stand; der Prüfer wird vor dem Einspielen aus dem Arbeitsbaum gebaut, und lässt er sich nicht bauen, wird abgewiesen. Der Tag wird ausdrücklich geholt, ohne `FETCH_HEAD` zu berühren. Solange die Liste leer ist, wird nur Ed25519 geprüft und laut gesagt.
+- **Deckel vor der Arbeit:** Liste, Block und Tag höchstens 1 MiB (die Größe des Tags wird vor dem Lesen erfragt), höchstens acht Sätze, streng gelesen (nur Kleinbuchstaben-Hex, jede unbekannte Zeile weist ab), Untermodule weist die Baumsumme ab.
+- Proben: 13 in der Kiste (jedes Bein allein gilt nicht, ein gekipptes Bit je Verfahren, anderer Commit, andere Summe, fremder Satz, Ersatzsatz, Domäne, strenge Liste und strenger Block, Geheimdatei mit falscher Passphrase, verändertem Kopf und überzogenen Parametern, Längen wie FIPS); `tests/baumsumme.rs` (Inhalt, Name, Modus, Untermodul, Klon gleich); `tests/freigabe_sh.rs` gegen echte Repositorien in sieben Schritten (Übergang mit leerer Liste, alle drei mit nachgeschobenem Tag, ohne Tag, fremder Satz, ohne Ed25519, Selbstbeglaubigung, Prüfer nicht baubar mit Gegenprobe); `tests/freigabe_ps1.rs` dasselbe unter PowerShell (unter Windows in der CI, sonst mit `pwsh`, wenn da). Gegenproben je Zeile in `freigabe.sh` und in der Prüfung.
+- CI: `myl-freigabe` in den Gruppen `klient` und `plattform-klient`. Vorrat: 13 Archive neu (darunter `ml-dsa` 0.1.2, `slh-dsa` 0.2.0, `argon2` 0.6.0; die Hilfskisten auf Fassungen festgenagelt, die schon im Lager lagen), NOTICES nachgezogen. Kosten gemessen: Baumsumme über den ganzen Stand (3 351 Dateien, 426 MB) 1,6 s; die 13 Proben der Kiste 1,5 s.
 
 ### v0.250.0 (2026-11-26): Der Vorrat eines Nachkaufs endet vor dem Verfall (`myl-client` 0.145.0)
 

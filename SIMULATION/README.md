@@ -1,7 +1,7 @@
 # Protokollsimulation und Sicherheitsaudit
 
-> **Version:** `myl-simulation` 0.2.1
-> **Datum:** 2026-11-14
+> **Version:** `myl-simulation` 0.2.3
+> **Datum:** 2026-12-04
 > **Status:** Ein Szenario läuft (Segmentweg über alle Schichten) mit
 > Abdeckungsbericht. `latency_sim.py` und `security_sim.py` laufen seit
 > dem 2026-09-01 und **behaupten**, statt nur zu drucken.
@@ -45,6 +45,15 @@ Aufschaukeln über Layer in B.5.6, und B.8 seit dem Entfernen von
 `genesis_supply_sim.py`.
 
 ## Changelog
+
+### v0.2.3 (2026-12-04): Anmeldungen mit ML-DSA-Schlüssel (`myl-simulation` 0.2.3)
+
+- Die Szenarien tragen je Anmeldung einen ML-DSA-87-Schlüssel (`MinerRegistration::pq_schluessel`, SHARED_TYPES 0.78.0); an der Simulation selbst ändert sich nichts.
+
+### v0.2.2 (2026-12-04): `pin-project-lite` 0.2.19
+
+- `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19.
+- Proben ohne Netz gegen das Lager grün.
 
 ### 0.2.1 (2026-11-14): Sicherheitsaudit ohne fremde Projekte als Vorbild
 

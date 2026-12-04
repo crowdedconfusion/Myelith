@@ -169,7 +169,7 @@ fn segment_mit_wirkung(
     let botschaft = seg.botschaft();
     seg.signaturen = pod
         .mitglieder()
-        .map(|m| probeschluessel(schluessel_von(m.miner_id)).sign(&botschaft).expect("sig"))
+        .map(|m| probeschluessel(schluessel_von(m.miner_id)).bls.sign(&botschaft).expect("sig"))
         .collect();
     seg
 }

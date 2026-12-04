@@ -366,7 +366,7 @@ mod tests {
     fn mitglied(b: u8) -> Mitglied {
         let sk = BlsSecretKey::key_gen(&[b.wrapping_add(1); 32]).expect("Schluessel");
         let pk = sk.public_key().expect("pk");
-        let id = MinerId::aus_schluessel(&pk);
+        let id = MinerId::aus_schluessel(&myl_types::pq::Kennschluessel::probe(pk));
         Mitglied { sk, pk, id }
     }
 

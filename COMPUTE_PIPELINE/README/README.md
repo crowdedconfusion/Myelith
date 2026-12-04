@@ -1,7 +1,7 @@
 # COMPUTE_PIPELINE: das Rechnen im Netz (`myl-pod`, `myl-dispatcher`)
 
-> **Version:** 0.77.0 (`myl-pod` 0.68.0, `myl-dispatcher` 0.11.2)
-> **Datum:** 2026-11-26
+> **Version:** 0.78.0 (`myl-pod` 0.69.0, `myl-dispatcher` 0.11.2)
+> **Datum:** 2026-12-04
 > **Status:** In Gebrauch: der Shard (`myl-shard`) rechnet seinen
 > Ebenenbereich, ein Koordinator schickt mehrere Sitzungen zugleich durch
 > die Pipeline, der KV-Cache bleibt bei seiner Sitzung, Ausfälle werden aus
@@ -104,6 +104,15 @@ COMPUTE_PIPELINE/
 ```
 
 ## Changelog
+
+### v0.78.0 (2026-12-04): Der Endpunkt des Knotens aus beiden Schlüsseln (`myl-pod` 0.69.0)
+
+- `--knotenschluessel`: Der Endpunkt folgt aus BLS und ML-DSA-87, beide aus dem Material der Datei wie im Knoten (`Schluesselbund::aus_ausgangsmaterial`). Die Ankündigungen der Gegenstelle prüfen beide Unterschriften. Proben angepasst.
+
+### v0.77.1 (2026-12-04): `pin-project-lite` 0.2.19 (`myl-pod` 0.68.1)
+
+- `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19.
+- Dazu ML-KEM-1024 über `myl-siegel` 0.5.0 (NETWORKING 0.31.0); Proben ohne Netz gegen das Lager grün.
 
 ### v0.77.0 (2026-11-26): Die Einmessung lässt sich über die Umgebung abschalten (`myl-pod` 0.68.0)
 

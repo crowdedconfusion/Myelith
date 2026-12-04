@@ -1,6 +1,6 @@
 [package]
 name = "myl-ledger"
-version = "0.62.0"
+version = "0.63.0"
 edition = "2021"
 rust-version = "1.99"
 description = "L1-Ledger für Myelith (Whitepaper Anhang A.5): Kontenmodell und deterministische Zustandsübergänge (burn→mint_credits, apply_verdict, credit_spend). Reine Funktionen (State, Tx) → State, BTreeMap-Ordnung, Borsh-kanonisch — Voraussetzung für bitgleichen Replay über Nodes."
@@ -11,6 +11,7 @@ publish = false
 borsh = "1.6"
 myl-types = { path = "../../SHARED_TYPES/myl-types" }
 sha2 = "0.10"
+sha3 = "0.11"
 
 [lib]
 name = "myl_ledger"

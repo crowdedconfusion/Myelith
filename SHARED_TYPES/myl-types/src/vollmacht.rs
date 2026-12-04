@@ -196,8 +196,9 @@ pub struct Vollmacht {
     ///
     /// ⚑ **Er muss mitkommen**, weil `Sitzungskontrakt::agent` eine
     /// Adresse ist und aus einem Hash kein Schlüssel folgt. Dieselbe
-    /// Stelle wie Fund 109.
-    pub agent: BlsPublicKey,
+    /// Stelle wie Fund 109. Seit 2026-12-04 der Kennschlüssel (BLS und
+    /// Fingerabdruck des ML-DSA-Schlüssels), aus dem die Adresse folgt.
+    pub agent: crate::pq::Kennschluessel,
     /// Die Kette, beginnend beim Vollmachtsblock.
     pub bloecke: Vec<Block>,
     /// Die Saat des zuletzt genannten Schlüssels.
@@ -250,6 +251,7 @@ impl Vollmacht {
     /// niemand rät, woher die Entropie stammt.
     pub fn ausstellen(
         agent: &BlsSecretKey,
+        agent_pq: &[u8; 32],
         vorbehalte: Vec<Vorbehalt>,
         saat: [u8; 32],
     ) -> Result<Self, crate::bls::BlsError> {
@@ -257,7 +259,7 @@ impl Vollmacht {
         let botschaft = Block::botschaft(&vorbehalte, &naechster);
         let unterschrift = agent.sign(&botschaft)?;
         Ok(Self {
-            agent: agent.public_key()?,
+            agent: crate::pq::Kennschluessel { bls: agent.public_key()?, pq: *agent_pq },
             bloecke: vec![Block {
                 vorbehalte,
                 naechster,
@@ -320,7 +322,7 @@ impl Vollmacht {
 
         // Die Kette: jeder Block ist mit dem Schlüssel unterschrieben,
         // den sein Vorgänger genannt hat.
-        let mut voriger = self.agent;
+        let mut voriger = self.agent.bls;
         for (i, b) in self.bloecke.iter().enumerate() {
             let botschaft = Block::botschaft(&b.vorbehalte, &b.naechster);
             if !voriger.verify(&botschaft, &b.unterschrift) {
@@ -464,12 +466,16 @@ fn haelt(v: &Vorbehalt, r: &Anfragerahmen) -> bool {
 mod tests {
     use super::*;
 
+    /// Der Fingerabdruck, den `adresse()` fuer den Agenten annimmt.
+    static PQ: std::sync::LazyLock<[u8; 32]> =
+        std::sync::LazyLock::new(|| crate::pq::Kennschluessel::probe(agent().public_key().expect("pk")).pq);
+
     fn agent() -> BlsSecretKey {
         BlsSecretKey::key_gen(&[7u8; 32]).expect("Schluessel")
     }
 
     fn adresse() -> Address {
-        Address::aus_schluessel(&agent().public_key().expect("pk"))
+        Address::aus_schluessel(&crate::pq::Kennschluessel::probe(agent().public_key().expect("pk")))
     }
 
     fn sitzung(b: u8) -> SitzungId {
@@ -492,7 +498,7 @@ mod tests {
     #[test]
     fn empfaengerbeweise_reisen_mit_und_sind_gedeckelt() {
         let liste: Vec<Address> = (1..=20u8).map(|b| Address::new([b; 32])).collect();
-        let mut v = Vollmacht::ausstellen(&agent(), Vec::new(), [9u8; 32]).expect("ausstellen");
+        let mut v = Vollmacht::ausstellen(&agent(), &PQ, Vec::new(), [9u8; 32]).expect("ausstellen");
         let b = crate::sitzung::empfaengerbeweis(&liste, &liste[3]).expect("gelistet");
         v = v.mit_empfaengerbeweis(liste[3], b.clone());
         let zurueck = Vollmacht::aus_bearer(&v.als_bearer()).expect("lesbar");
@@ -508,8 +514,7 @@ mod tests {
 
     #[test]
     fn eine_ausgestellte_vollmacht_gilt() {
-        let v = Vollmacht::ausstellen(
-            &agent(),
+        let v = Vollmacht::ausstellen(&agent(), &PQ,
             vec![Vorbehalt::NurSitzung(sitzung(1)), Vorbehalt::GueltigBis(EpochId(100))],
             [1u8; 32],
         )
@@ -521,9 +526,9 @@ mod tests {
     /// Kontraktadresse passen.
     #[test]
     fn eine_fremde_wurzel_wird_abgewiesen() {
-        let v = Vollmacht::ausstellen(&agent(), vec![], [1u8; 32]).expect("ausstellen");
+        let v = Vollmacht::ausstellen(&agent(), &PQ, vec![], [1u8; 32]).expect("ausstellen");
         let fremd = Address::aus_schluessel(
-            &BlsSecretKey::key_gen(&[9u8; 32]).unwrap().public_key().unwrap(),
+            &crate::pq::Kennschluessel::probe(BlsSecretKey::key_gen(&[9u8; 32]).unwrap().public_key().unwrap()),
         );
         assert_eq!(
             v.pruefen(&fremd, &rahmen(50, 1, 10)),
@@ -534,8 +539,7 @@ mod tests {
     /// Jeder Vorbehalt greift, und zwar jeder für sich.
     #[test]
     fn jeder_vorbehalt_greift() {
-        let v = Vollmacht::ausstellen(
-            &agent(),
+        let v = Vollmacht::ausstellen(&agent(), &PQ,
             vec![
                 Vorbehalt::GueltigBis(EpochId(100)),
                 Vorbehalt::NurSitzung(sitzung(1)),
@@ -562,8 +566,7 @@ mod tests {
     /// Vollmacht gilt weiterhin.
     #[test]
     fn abschwaechen_braucht_den_aussteller_nicht() {
-        let weit = Vollmacht::ausstellen(
-            &agent(),
+        let weit = Vollmacht::ausstellen(&agent(), &PQ,
             vec![Vorbehalt::GueltigBis(EpochId(100))],
             [1u8; 32],
         )
@@ -593,7 +596,7 @@ mod tests {
     /// Abschwächende weggeworfen.
     #[test]
     fn ein_abgeschnittener_block_faellt_durch() {
-        let eng = Vollmacht::ausstellen(&agent(), vec![], [1u8; 32])
+        let eng = Vollmacht::ausstellen(&agent(), &PQ, vec![], [1u8; 32])
             .expect("ausstellen")
             .abschwaechen(vec![Vorbehalt::HoechstensCredits(10)], [2u8; 32])
             .expect("abschwaechen");
@@ -613,8 +616,7 @@ mod tests {
     /// Unterschrift; wer ihn im ersten anhebt, bricht die ganze Kette.
     #[test]
     fn ein_geaenderter_vorbehalt_bricht_die_kette() {
-        let v = Vollmacht::ausstellen(
-            &agent(),
+        let v = Vollmacht::ausstellen(&agent(), &PQ,
             vec![Vorbehalt::HoechstensCredits(10)],
             [1u8; 32],
         )
@@ -644,7 +646,7 @@ mod tests {
     /// hinge die Kette an nichts.
     #[test]
     fn ein_untergeschobener_nachfolger_bricht_die_kette() {
-        let v = Vollmacht::ausstellen(&agent(), vec![], [1u8; 32]).expect("ausstellen");
+        let v = Vollmacht::ausstellen(&agent(), &PQ, vec![], [1u8; 32]).expect("ausstellen");
         let mut gefaelscht = v.clone();
         gefaelscht.bloecke[0].naechster = BlsSecretKey::key_gen(&[42u8; 32])
             .unwrap()
@@ -662,7 +664,7 @@ mod tests {
     /// Fund 141).
     #[test]
     fn eine_zu_lange_kette_wird_abgewiesen() {
-        let mut v = Vollmacht::ausstellen(&agent(), vec![], [0u8; 32]).expect("ausstellen");
+        let mut v = Vollmacht::ausstellen(&agent(), &PQ, vec![], [0u8; 32]).expect("ausstellen");
         for i in 1..=MAX_BLOECKE as u8 {
             v = v.abschwaechen(vec![], [i; 32]).expect("abschwaechen");
         }
@@ -675,7 +677,7 @@ mod tests {
         );
         // Gegenprobe: genau die Grenze geht noch.
         let mut gerade_noch =
-            Vollmacht::ausstellen(&agent(), vec![], [0u8; 32]).expect("ausstellen");
+            Vollmacht::ausstellen(&agent(), &PQ, vec![], [0u8; 32]).expect("ausstellen");
         for i in 1..MAX_BLOECKE as u8 {
             gerade_noch = gerade_noch.abschwaechen(vec![], [i; 32]).expect("abschwaechen");
         }
@@ -687,8 +689,7 @@ mod tests {
     /// unverändert zurück.
     #[test]
     fn die_textform_ueberlebt_die_kopfzeile() {
-        let v = Vollmacht::ausstellen(
-            &agent(),
+        let v = Vollmacht::ausstellen(&agent(), &PQ,
             vec![Vorbehalt::NurSitzung(sitzung(3)), Vorbehalt::GueltigBis(EpochId(9))],
             [1u8; 32],
         )
@@ -709,7 +710,7 @@ mod tests {
     /// Kanonizität prüft.
     #[test]
     fn zwei_texte_fuer_dieselbe_vollmacht_gibt_es_nicht() {
-        let v = Vollmacht::ausstellen(&agent(), vec![], [1u8; 32]).expect("ausstellen");
+        let v = Vollmacht::ausstellen(&agent(), &PQ, vec![], [1u8; 32]).expect("ausstellen");
         let text = v.als_bearer();
         assert!(Vollmacht::aus_bearer(&text).is_some());
 
@@ -727,10 +728,9 @@ mod tests {
     /// Die Sitzung kommt aus dem Vorbehalt.
     #[test]
     fn die_sitzung_kommt_aus_dem_vorbehalt() {
-        let ohne = Vollmacht::ausstellen(&agent(), vec![], [1u8; 32]).expect("ausstellen");
+        let ohne = Vollmacht::ausstellen(&agent(), &PQ, vec![], [1u8; 32]).expect("ausstellen");
         assert_eq!(ohne.sitzung(), None);
-        let mit = Vollmacht::ausstellen(
-            &agent(),
+        let mit = Vollmacht::ausstellen(&agent(), &PQ,
             vec![Vorbehalt::NurSitzung(sitzung(5))],
             [1u8; 32],
         )
@@ -741,8 +741,7 @@ mod tests {
     /// Die Drahtform kommt unverändert zurück.
     #[test]
     fn eine_vollmacht_uebersteht_die_leitung() {
-        let v = Vollmacht::ausstellen(
-            &agent(),
+        let v = Vollmacht::ausstellen(&agent(), &PQ,
             vec![Vorbehalt::NurSitzung(sitzung(3))],
             [1u8; 32],
         )

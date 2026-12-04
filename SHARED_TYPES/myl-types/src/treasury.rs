@@ -78,7 +78,7 @@ mod tests {
     fn sie_stammt_nicht_aus_einem_schluessel() {
         for b in 0..8u8 {
             let sk = BlsSecretKey::key_gen(&[b.wrapping_add(1); 32]).expect("Schlüssel");
-            let pk = sk.public_key().expect("pk");
+            let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("pk"));
             assert_ne!(
                 Address::aus_schluessel(&pk),
                 treasury_adresse(),

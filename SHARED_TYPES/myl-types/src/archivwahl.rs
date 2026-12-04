@@ -191,6 +191,7 @@ mod tests {
                         zone: zonen[(i as usize) % zonen.len()],
                         schluessel: crate::bls::BlsPublicKey([0; 48]),
                         netzadresse: crate::latency_attest::PeerIdBytes(b),
+                        pq_schluessel: crate::pq::MlDsaSchluessel::probe(0),
                     },
                 )
             })
@@ -239,7 +240,7 @@ mod tests {
             })
             .collect();
         for id in &junge {
-            let mut m = jung[id];
+            let mut m = jung[id].clone();
             m.miner_id = *id;
             reg.insert(*id, m);
         }

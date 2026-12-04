@@ -18,7 +18,7 @@
 //! **Konsens-Feld:** Die Kodierung ist Teil des Konsensvertrags.
 //! Änderungen nur über Governance (Kap. 10.3).
 
-use crate::bls::{BlsPublicKey, BlsSecretKey, BlsSignature};
+use crate::bls::{BlsSecretKey, BlsSignature};
 use crate::hash::Hash;
 use crate::ids::{MinerId, SegmentId};
 use crate::uebergang::Rolle;
@@ -121,9 +121,9 @@ impl Challenge {
     /// Kein `Result`: Der Aufrufer verwirft in jedem Fehlerfall, und
     /// eine Unterscheidung verführte nur zu einer Verzweigung, die
     /// niemand braucht.
-    pub fn ist_vom_herausforderer(&self, pk: &BlsPublicKey) -> bool {
+    pub fn ist_vom_herausforderer(&self, pk: &crate::pq::Kennschluessel) -> bool {
         MinerId::aus_schluessel(pk) == self.redundant_miner
-            && pk.verify(&self.signierbotschaft(), &self.signature)
+            && pk.bls.verify(&self.signierbotschaft(), &self.signature)
     }
 
     /// Strukturelle Plausibilitätsprüfung ohne Kenntnis der Spur.
@@ -227,9 +227,9 @@ mod tests {
 
     /// Eine Anfechtung, die der genannte Herausforderer wirklich
     /// unterschrieben hat.
-    fn signierte(b: u8) -> (Challenge, BlsPublicKey) {
+    fn signierte(b: u8) -> (Challenge, crate::pq::Kennschluessel) {
         let sk = schluessel(b);
-        let pk = sk.public_key().expect("Punkt");
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("Punkt"));
         let mut c = challenge();
         c.redundant_miner = MinerId::aus_schluessel(&pk);
         c.signiere(&sk).expect("signieren");
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn eine_unsignierte_anfechtung_bindet_niemanden() {
         let sk = schluessel(1);
-        let pk = sk.public_key().expect("Punkt");
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("Punkt"));
         let mut c = challenge();
         c.redundant_miner = MinerId::aus_schluessel(&pk);
         assert!(!c.ist_vom_herausforderer(&pk));
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn eine_unterschrift_aus_anderer_rolle_gilt_nicht() {
         let sk = schluessel(1);
-        let pk = sk.public_key().expect("Punkt");
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("Punkt"));
         let mut c = challenge();
         c.redundant_miner = MinerId::aus_schluessel(&pk);
         // Dieselbe Botschaft, nur mit dem Rollenbyte des Shards.

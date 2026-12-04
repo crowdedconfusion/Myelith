@@ -334,6 +334,7 @@ mod tests {
                         zone: myl_types::node_metadata::GeoRegion::Europe,
                         schluessel: myl_types::bls::BlsPublicKey([0; 48]),
                         netzadresse: PeerIdBytes(if mit_adresse { [b; 32] } else { [0; 32] }),
+                        pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
                     },
                 })
                 .collect(),
@@ -503,6 +504,7 @@ mod tests {
             zone: myl_types::node_metadata::GeoRegion::Europe,
             schluessel: myl_types::bls::BlsPublicKey([0; 48]),
             netzadresse: PeerIdBytes([b; 32]),
+            pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
         };
         let pod = Pod {
             pod_index: 0,
@@ -539,6 +541,7 @@ mod tests {
             zone: myl_types::node_metadata::GeoRegion::Europe,
             schluessel: myl_types::bls::BlsPublicKey([0; 48]),
             netzadresse: PeerIdBytes([0; 32]),
+            pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
         };
         let pod = Pod {
             pod_index: 0,

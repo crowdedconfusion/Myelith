@@ -209,9 +209,12 @@ async fn ein_gefaelschter_block_loest_beim_zustandslosen_nichts_aus() {
     // Ein fester Stimmsatz, in dem der Fälscher nicht steht. (Eine Kette, die
     // ihren Erzeuger erst lernt, hält wie ein voller Knoten jeden
     // unterschriebenen Block für belegt.)
-    let echt = myl_types::bls::BlsSecretKey::key_gen(&[8u8; 32]).unwrap().public_key().unwrap();
+    let echt = myl_types::pq::Schluesselbund::probe(8);
     let mut mitglieder = std::collections::BTreeMap::new();
-    mitglieder.insert(myl_types::MinerId::aus_schluessel(&echt), myl_consensus::validator::VotingMember { pubkey: echt, weight: 1 });
+    mitglieder.insert(
+        myl_types::MinerId::aus_schluessel(&echt.kennschluessel().unwrap()),
+        myl_consensus::validator::VotingMember { pubkey: echt.bls.public_key().unwrap(), weight: 1, pq_schluessel: echt.pq.oeffentlich().clone() },
+    );
     beta.kette_mut().stimmsatz_setzen(myl_consensus::validator::VotingSet::from_members(mitglieder));
     let mut block = Block::new(BlockHeader {
         height: 500,
@@ -222,7 +225,7 @@ async fn ein_gefaelschter_block_loest_beim_zustandslosen_nichts_aus() {
         pruefpunkt: None,
         slot: 0,
     });
-    let fremd = myl_types::bls::BlsSecretKey::key_gen(&[9u8; 32]).unwrap();
+    let fremd = myl_types::pq::Schluesselbund::probe(9);
     block.unterschreiben(&fremd).unwrap();
     let von = libp2p::PeerId::random();
     beta.ereignis_einspeisen(myl_net::NodeEvent::Message(myl_net::InboundMessage {
@@ -459,7 +462,7 @@ async fn ein_voller_knoten_haelt_zeugen_bereit() {
     let hex: String = ikm.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
     myl_types::geheimdatei::schreiben(&schluesselpfad, format!("{}\n{hex}\n", myl_node::schluessel::DATEIKOPF).as_bytes()).expect("Schlüsseldatei");
     let schluessel = myl_node::schluessel::Konsensschluessel::aus_datei(&schluesselpfad).expect("Schlüssel");
-    assert_eq!(schluessel.oeffentlich(), myl_node::kette::probeschluessel(1).public_key().unwrap());
+    assert_eq!(schluessel.kennschluessel(), myl_node::kette::probeschluessel(1).kennschluessel().unwrap());
     gamma.kette_mut().zeugen_bereithalten_setzen(schluessel);
     let gamma_adresse = gamma.warte_auf_adresse(Duration::from_secs(10)).await.expect("Adresse");
     let mut b = mit_takt(konfig(&verz, "beta", vec![adresse.to_string(), gamma_adresse.to_string()]), 40);
@@ -467,7 +470,7 @@ async fn ein_voller_knoten_haelt_zeugen_bereit() {
     let mut beta = Knoten::starten(b, false).await.expect("Beta startet");
     gamma.warte_auf_peers(1, Duration::from_secs(20)).await;
     beta.warte_auf_peers(2, Duration::from_secs(20)).await;
-    let gamma_kennung = myl_types::MinerId::aus_schluessel(&myl_node::kette::probeschluessel(1).public_key().unwrap());
+    let gamma_kennung = myl_types::MinerId::aus_schluessel(&myl_node::kette::probeschluessel(1).kennschluessel().unwrap());
     let bis = tokio::time::Instant::now() + Duration::from_secs(60);
     while beta.kette().hoehe() < 20 || !beta.kette().zustand().miner.contains_key(&gamma_kennung) {
         alpha.laufe_fuer(Duration::from_millis(40)).await;

@@ -38,7 +38,7 @@ Ein Ordner mit drei Dingen:
 | Datei | was sie trägt |
 |---|---|
 | `modul.json` | die Beschreibung: Name, Version, Protokoll, Programm, Befehle, Befugnisse und die SHA-256 jeder Datei des Moduls |
-| `modul.sig` | die Signatur (Ed25519) über die Beschreibung |
+| `modul.sig` | zwei Signaturen über die Beschreibung, ML-DSA-87 und SLH-DSA-SHAKE-256s, beide Pflicht |
 | das Programm | was die Konsole startet; es spricht mit ihr in JSON-Zeilen über die Standardein- und ausgabe |
 
 Dazu, was das Modul sonst braucht: Quellen, Anleitungen, eine Werkzeugkiste,
@@ -153,10 +153,21 @@ Die Konsole startet nur Module, deren Signatur zu einem Schlüssel ihrer
 ```json
 {
   "schluessel": [
-    {"name": "Wer", "oeffentlich": "<64 Hex-Zeichen>", "nativ": false, "widerrufen": false}
+    {"name": "Wer", "oeffentlich": "<5312 Hex-Zeichen>", "nativ": false, "widerrufen": false}
   ]
 }
 ```
+
+⚑ **Seit dem 2026-12-04 quantensicher (Signatur v2).** Der öffentliche
+Schlüssel ist ein Doppelschlüssel aus ML-DSA-87 (FIPS 204, Gitter) und
+SLH-DSA-SHAKE-256s (FIPS 205, allein Hashfunktionen), 2 656 Byte; die
+Signaturdatei trägt beide Signaturen, und ein Modul startet nur, wenn
+**beide** gelten. Eine Fälschung muss also Gitter und Hash zugleich brechen.
+Anlass war die Warnung von NSA, CISA und ONCD vom 2026-12-02, die EdDSA
+ausdrücklich nennt. Ein Modul mit der alten Signatur (Ed25519) startet nicht
+mehr und wird mit einem neuen Schlüssel neu signiert; die Konsole nennt den
+Grund beim Namen. Der geheime Schlüssel ist die Saat beider Verfahren
+(256 Hex-Zeichen).
 
 Abgelehnt wird ein Modul ohne Signatur, mit fremdem oder widerrufenem
 Schlüssel, mit einer veränderten, fehlenden oder dazugelegten Datei, mit

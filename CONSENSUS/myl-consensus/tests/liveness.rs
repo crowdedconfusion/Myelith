@@ -67,7 +67,7 @@ fn voting_set() -> VotingSet {
             miner(i),
             VotingMember {
                 pubkey: pk,
-                weight: GEWICHT,
+                weight: GEWICHT, pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
             },
         );
     }

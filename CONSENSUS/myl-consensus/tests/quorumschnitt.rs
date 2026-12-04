@@ -46,7 +46,7 @@ fn kennung(i: usize) -> MinerId {
 fn menge(gewichte: &[u64]) -> VotingSet {
     let mut m = BTreeMap::new();
     for (i, g) in gewichte.iter().enumerate() {
-        m.insert(kennung(i), VotingMember { pubkey: BlsPublicKey([i as u8; 48]), weight: *g });
+        m.insert(kennung(i), VotingMember { pubkey: BlsPublicKey([i as u8; 48]), weight: *g , pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0)});
     }
     VotingSet::from_members(m)
 }

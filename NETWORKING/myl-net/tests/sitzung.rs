@@ -38,7 +38,6 @@ use myl_net::{
     Epochenankuendigung, Epochenschluessel, NetConfig, NodeCommand, NodeEvent, NodeIdentity,
     Kanal, SitzungsFehler, Sitzungen, Versiegelt,
 };
-use myl_types::bls::BlsSecretKey;
 use myl_types::ids::{EpochId, PodId};
 use tokio::sync::mpsc;
 
@@ -152,12 +151,12 @@ impl Knoten {
 /// Er bestimmt zugleich den Endpunkt: `MinerId` und `Address` sind der
 /// Hash eben dieses Schlüssels, und darauf beruht die ganze Prüfung der
 /// Ankündigung.
-fn konsens(n: u8) -> BlsSecretKey {
-    BlsSecretKey::key_gen(&[n; 32]).expect("Schlüsselerzeugung")
+fn konsens(n: u8) -> myl_types::pq::Schluesselbund {
+    myl_types::pq::Schluesselbund::probe(n)
 }
 
 fn miner(n: u8) -> Endpunkt {
-    endpunkt_aus_schluessel(&konsens(n).public_key().expect("Schlüssel"))
+    endpunkt_aus_schluessel(&konsens(n).kennschluessel().expect("Schlüssel"))
 }
 
 fn pod() -> PodId {

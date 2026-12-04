@@ -38,7 +38,7 @@
 
 use std::collections::BTreeMap;
 
-use myl_types::bls::{BlsPublicKey, BlsSecretKey};
+use myl_types::pq::{Kennschluessel, Schluesselbund};
 use myl_types::hash::Hash;
 use myl_types::ids::MinerId;
 
@@ -53,11 +53,12 @@ pub const PROBE_SCHLUESSEL_PRAEFIX: &str = "MYELITH-PROBELAUF-SCHLUESSEL-";
 /// **Aus dem Namen abgeleitet**, siehe Modulkopf: Wer den Namen kennt,
 /// kennt den Schlüssel. Für einen Probelauf gewollt, für ein echtes
 /// Netz unbrauchbar.
-pub fn probe_schluessel(name: &str) -> Option<BlsSecretKey> {
+///
+/// ⚑ Seit 2026-12-04 beide Schlüssel aus demselben Material, genau wie
+/// `Konsensschluessel::probe` (`Schluesselbund::aus_ausgangsmaterial`).
+pub fn probe_schluessel(name: &str) -> Option<Schluesselbund> {
     let saat = Hash::sha256(format!("{PROBE_SCHLUESSEL_PRAEFIX}{name}").as_bytes());
-    let mut ikm = [0u8; 32];
-    ikm.copy_from_slice(saat.as_bytes());
-    BlsSecretKey::key_gen(&ikm).ok()
+    Schluesselbund::aus_ausgangsmaterial(saat.as_bytes()).ok()
 }
 
 /// Die Kennung eines Probeteilnehmers.
@@ -69,14 +70,14 @@ pub fn probe_schluessel(name: &str) -> Option<BlsSecretKey> {
 /// dasselbe Verhältnis, nur mit einem Schlüssel, den niemand ableiten
 /// kann.
 pub fn probe_kennung(name: &str) -> Option<MinerId> {
-    let pk = probe_schluessel(name)?.public_key().ok()?;
+    let pk = probe_schluessel(name)?.kennschluessel().ok()?;
     Some(MinerId::aus_schluessel(&pk))
 }
 
 /// Wer im Probelauf attestieren darf.
 #[derive(Debug, Clone, Default)]
 pub struct Validatorsatz {
-    schluessel: BTreeMap<MinerId, BlsPublicKey>,
+    schluessel: BTreeMap<MinerId, Kennschluessel>,
 }
 
 impl Validatorsatz {
@@ -97,7 +98,7 @@ impl Validatorsatz {
         for n in namen {
             let name = n.as_ref();
             if let (Some(id), Some(sk)) = (probe_kennung(name), probe_schluessel(name)) {
-                if let Ok(pk) = sk.public_key() {
+                if let Ok(pk) = sk.kennschluessel() {
                     schluessel.insert(id, pk);
                 }
             }
@@ -127,7 +128,7 @@ impl Validatorsatz {
         let Some(pk) = self.schluessel.get(&attest.issuer) else {
             return Attesturteil::UnbekannterAussteller;
         };
-        if !attest.verify(pk) {
+        if !attest.verify(&pk.bls) {
             return Attesturteil::SignaturFalsch;
         }
         if attest.validate_structure().is_err() {
@@ -203,7 +204,7 @@ mod tests {
             latencies: vec![(PeerIdBytes([4u8; 32]), 25)],
             signature: BlsSignatureBytes([0u8; 96]),
         };
-        a.sign(&probe_schluessel(name).expect("Schlüssel")).expect("Signieren");
+        a.sign(&probe_schluessel(name).expect("Schlüssel").bls).expect("Signieren");
         a
     }
 
@@ -270,9 +271,8 @@ mod tests {
         // Eine Kennung, die am Namen hinge, ließe sich von jedem
         // beanspruchen. So muss man den Schlüssel haben.
         let id = probe_kennung("alpha").expect("Kennung");
-        let pk = probe_schluessel("alpha").unwrap().public_key().unwrap();
-        let erwartet = Hash::sha256(&pk.0);
-        assert_eq!(id.as_bytes(), erwartet.as_bytes());
+        let pk = probe_schluessel("alpha").unwrap().kennschluessel().unwrap();
+        assert_eq!(id.as_bytes(), &pk.kennung());
     }
 
     #[test]

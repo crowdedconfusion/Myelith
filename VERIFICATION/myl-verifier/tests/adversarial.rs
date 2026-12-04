@@ -42,12 +42,12 @@ fn geheim(b: u8) -> myl_types::bls::BlsSecretKey {
 /// kann deshalb keinen liefern; das ist keine Testhürde, sondern die
 /// Eigenschaft selbst.
 fn kennung(b: u8) -> MinerId {
-    MinerId::aus_schluessel(&geheim(b).public_key().expect("Punkt"))
+    MinerId::aus_schluessel(&myl_types::pq::Kennschluessel::probe(geheim(b).public_key().expect("Punkt")))
 }
 
 fn anfechtungsbeleg_fuer(b: u8, seg: SegmentId) -> myl_verifier::Anfechtungsbeleg {
     let sk = geheim(b);
-    let pk = sk.public_key().expect("Punkt");
+    let pk = myl_types::pq::Kennschluessel::probe(sk.public_key().expect("Punkt"));
     let mut c = myl_types::Challenge {
         segment_id: seg,
         first_divergence: 3,
@@ -77,7 +77,7 @@ fn beleg_fuer(b: u8, seg: SegmentId) -> myl_verifier::Schuldbeleg {
     let signatur = uebergang.sign(&sk).expect("signieren");
     myl_verifier::Schuldbeleg {
         uebergang,
-        schluessel: sk.public_key().expect("Punkt"),
+        schluessel: myl_types::pq::Kennschluessel::probe(sk.public_key().expect("Punkt")),
         signatur,
     }
 }

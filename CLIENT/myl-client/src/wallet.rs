@@ -45,6 +45,7 @@ use std::path::PathBuf;
 
 use myl_types::adresstext;
 use myl_types::bls::{BlsPublicKey, BlsSecretKey};
+use myl_types::pq::{Kennschluessel, MlDsaGeheimnis, Schluesselbund};
 /// Die Adresse eines Wallets; herausgereicht, damit Oberflaechen ohne eigene
 /// Abhaengigkeit auf `myl-types` mit ihr umgehen koennen.
 pub use myl_types::ids::Address;
@@ -455,7 +456,7 @@ pub fn speichern_mit(name: &str, entwurf: &Entwurf, passwort: Option<&str>) -> R
     match passwort {
         // ⚑ Nie ueber eine Klartextdatei: Was einmal auf der Platte lag, ist
         //   mit dem Loeschen nicht sicher weg.
-        Some(p) => keystore_schreiben(name, &BlsSecretKey::aus_ausgangsmaterial(&entwurf.seed).map_err(|_| "Schlüssel nicht ableitbar".to_string())?, p)?,
+        Some(p) => keystore_schreiben(name, &Schluesselbund::aus_ausgangsmaterial(&entwurf.seed).map_err(|_| "Schlüssel nicht ableitbar".to_string())?, p)?,
         None => {
             let text = zeroize::Zeroizing::new(format!("{DATEIKOPF}\n{}\n", hex(&entwurf.seed)));
             // ⚑ `0600` ab dem Anlegen, wie im Knoten (Fund 607).
@@ -498,10 +499,8 @@ pub fn laden(name: &str) -> Result<Wallet, String> {
         let pk = kalter_schluessel(name)?;
         return Ok(Wallet { name: name.to_string(), adresse: Address::aus_schluessel(&pk) });
     }
-    if let Some(k) = keystore_lesen(name)? {
-        let b: [u8; myl_types::bls::BLS_PK_LEN] =
-            ikm_aus_beliebigem_hex(&k.pubkey).and_then(|v| v.try_into().ok()).ok_or("Keystore: kein öffentlicher Schlüssel")?;
-        return Ok(Wallet { name: name.to_string(), adresse: Address::aus_schluessel(&myl_types::bls::BlsPublicKey(b)) });
+    if keystore_lesen(name)?.is_some() {
+        return Ok(Wallet { name: name.to_string(), adresse: Address::aus_schluessel(&keystore_kennschluessel(name)?) });
     }
     let pfad = ordner().join(format!("{name}.key"));
     let text = std::fs::read_to_string(&pfad).map_err(|e| format!("{}: {e}", pfad.display()))?;
@@ -542,7 +541,10 @@ pub fn eingetragen_setzen(name: &str) -> Result<(), String> {
 
 /// **Der geheime Schluessel eines Wallets**, zum Unterschreiben. Er
 /// verlaesst diese Kiste nur als Unterschrift (`crate::bezahlen`).
-pub(crate) fn geheimschluessel(name: &str) -> Result<BlsSecretKey, String> {
+///
+/// ⚑ Seit 2026-12-04 beide Schlüssel (BLS und ML-DSA-87): Jede Transaktion
+/// trägt beide Unterschriften.
+pub(crate) fn geheimschluessel(name: &str) -> Result<Schluesselbund, String> {
     name_pruefen(name)?;
     if ist_kalt(name) {
         return Err(format!(
@@ -552,7 +554,7 @@ pub(crate) fn geheimschluessel(name: &str) -> Result<BlsSecretKey, String> {
     if keystorepfad(name).exists() {
         let offen = OFFEN.lock().map_err(|_| "Sperre vergiftet".to_string())?;
         let s = offen.get(name).ok_or_else(|| format!("{GESPERRT}: {name}"))?;
-        return BlsSecretKey::aus_geheimen_bytes(**s).map_err(|_| "Schlüssel ungültig".to_string());
+        return bund_aus_offen(s);
     }
     let pfad = ordner().join(format!("{name}.key"));
     let text = std::fs::read_to_string(&pfad).map_err(|e| format!("{}: {e}", pfad.display()))?;
@@ -562,7 +564,18 @@ pub(crate) fn geheimschluessel(name: &str) -> Result<BlsSecretKey, String> {
         .find(|l| !l.is_empty())
         .unwrap_or("");
     let ikm = ikm_aus_hex(wort).ok_or_else(|| format!("{}: kein Schlüssel", pfad.display()))?;
-    BlsSecretKey::aus_ausgangsmaterial(&ikm).map_err(|_| "Schlüssel nicht ableitbar".to_string())
+    Schluesselbund::aus_ausgangsmaterial(&ikm).map_err(|_| "Schlüssel nicht ableitbar".to_string())
+}
+
+/// Aus den 64 Bytes eines entsperrten Wallets: BLS-Skalar, dann ML-DSA-Saat.
+fn bund_aus_offen(s: &[u8; 64]) -> Result<Schluesselbund, String> {
+    let mut skalar = [0u8; 32];
+    skalar.copy_from_slice(&s[..32]);
+    let mut saat = zeroize::Zeroizing::new([0u8; 32]);
+    saat.copy_from_slice(&s[32..]);
+    let bls = BlsSecretKey::aus_geheimen_bytes(skalar).map_err(|_| "Schlüssel ungültig".to_string())?;
+    zeroize::Zeroize::zeroize(&mut skalar);
+    Ok(Schluesselbund::neu(bls, MlDsaGeheimnis::aus_saat(&saat)))
 }
 
 /// Die Endung eines Keystores neben den `.key`-Dateien.
@@ -581,34 +594,46 @@ pub fn ist_kalt(name: &str) -> bool {
     kaltpfad(name).exists()
 }
 
-fn kalter_schluessel(name: &str) -> Result<BlsPublicKey, String> {
+fn kalter_schluessel(name: &str) -> Result<Kennschluessel, String> {
     let p = kaltpfad(name);
     let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     let wort = text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).find(|l| !l.is_empty()).unwrap_or("");
     oeffentlich_aus_hex(wort).map_err(|f| format!("{}: {f}", p.display()))
 }
 
-fn oeffentlich_aus_hex(wort: &str) -> Result<BlsPublicKey, String> {
-    let b: [u8; myl_types::bls::BLS_PK_LEN] = ikm_aus_beliebigem_hex(wort)
-        .and_then(|v| v.try_into().ok())
-        .ok_or("erwartet einen öffentlichen Schlüssel aus 96 Hexzeichen")?;
+/// ⚑ **Der Kennschlüssel aus Hex** (seit 2026-12-04): der BLS-Schlüssel
+/// (96 Hexzeichen), dahinter der Fingerabdruck des ML-DSA-Schlüssels (64), aus
+/// beiden folgt die Adresse.
+fn oeffentlich_aus_hex(wort: &str) -> Result<Kennschluessel, String> {
+    let v = ikm_aus_beliebigem_hex(wort)
+        .filter(|v| v.len() == myl_types::bls::BLS_PK_LEN + 32)
+        .ok_or("erwartet einen Kennschlüssel aus 160 Hexzeichen (BLS-Schlüssel und Fingerabdruck des ML-DSA-Schlüssels)")?;
+    let mut b = [0u8; myl_types::bls::BLS_PK_LEN];
+    b.copy_from_slice(&v[..myl_types::bls::BLS_PK_LEN]);
+    let mut pq = [0u8; 32];
+    pq.copy_from_slice(&v[myl_types::bls::BLS_PK_LEN..]);
     let pk = BlsPublicKey(b);
     pk.validate().map_err(|_| "kein gültiger öffentlicher Schlüssel".to_string())?;
-    Ok(pk)
+    Ok(Kennschluessel { bls: pk, pq })
+}
+
+/// Der Kennschlüssel als Hex, wie [`oeffentlich_aus_hex`] ihn liest.
+pub fn kennschluessel_hex(k: &Kennschluessel) -> String {
+    format!("{}{}", hex(&k.bls.0), hex(&k.pq))
 }
 
 /// **Der öffentliche Schlüssel eines Wallets**, für ein kaltes Wallet auf
 /// einem anderen Rechner (`myl wallet oeffentlich`). Bei einem Keystore steht
 /// er darin, ohne zu entsperren.
-pub fn oeffentlicher_schluessel(name: &str) -> Result<BlsPublicKey, String> {
+pub fn oeffentlicher_schluessel(name: &str) -> Result<Kennschluessel, String> {
     name_pruefen(name)?;
     if ist_kalt(name) {
         return kalter_schluessel(name);
     }
-    if let Some(k) = keystore_lesen(name)? {
-        return oeffentlich_aus_hex(&k.pubkey);
+    if keystore_lesen(name)?.is_some() {
+        return keystore_kennschluessel(name);
     }
-    geheimschluessel(name)?.public_key().map_err(|_| "Schlüssel ungültig".to_string())
+    geheimschluessel(name)?.kennschluessel().map_err(|_| "Schlüssel ungültig".to_string())
 }
 
 /// **Legt ein kaltes Wallet an**: nur der öffentliche Schlüssel, etwa vom
@@ -625,7 +650,7 @@ pub fn beobachten(name: &str, oeffentlich_hex: &str) -> Result<Wallet, String> {
         kaltpfad(name),
         format!("# Myelith, kaltes Wallet: nur der öffentliche Schlüssel. Unterschrieben wird auf dem Gerät mit dem Schlüssel.
 {}
-", hex(&pk.0)),
+", kennschluessel_hex(&pk)),
     )
     .map_err(|e| e.to_string())?;
     Ok(Wallet { name: name.to_string(), adresse: Address::aus_schluessel(&pk) })
@@ -635,11 +660,41 @@ pub fn beobachten(name: &str, oeffentlich_hex: &str) -> Result<Wallet, String> {
 pub const GESPERRT: &str = "Das Wallet ist verschlüsselt und gesperrt";
 
 /// ⚑ **Nur fuer die Lebensdauer dieses Prozesses**, und beim Beenden genullt.
-static OFFEN: std::sync::Mutex<std::collections::BTreeMap<String, zeroize::Zeroizing<[u8; 32]>>> =
+static OFFEN: std::sync::Mutex<std::collections::BTreeMap<String, zeroize::Zeroizing<[u8; 64]>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 fn keystorepfad(name: &str) -> PathBuf {
     ordner().join(format!("{name}{KEYSTORE_ENDUNG}"))
+}
+
+/// ⚑ **Der zweite Keystore: die ML-DSA-Saat** (2026-12-04), mit demselben
+/// Passwort und nach demselben Format (EIP-2335, 32 Bytes Geheimnis). Im Feld
+/// `pubkey` steht der Fingerabdruck des ML-DSA-Schlüssels. Ein eigener statt
+/// eines längeren: So bleibt jeder für sich ein gültiger Keystore nach der
+/// Norm.
+const PQ_KEYSTORE_ENDUNG: &str = ".ml-dsa.keystore.json";
+
+fn pq_keystorepfad(name: &str) -> PathBuf {
+    ordner().join(format!("{name}{PQ_KEYSTORE_ENDUNG}"))
+}
+
+/// Was ein Keystore aus der Zeit vor ML-DSA meldet.
+const OHNE_PQ: &str = "Dieser Keystore stammt aus der Zeit vor den quantensicheren Schlüsseln (2026-12-04); bitte das Wallet aus seinem Seed neu anlegen.";
+
+fn pq_keystore_lesen(name: &str) -> Result<crate::keystore::Keystore, String> {
+    let p = pq_keystorepfad(name);
+    match std::fs::read(&p) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(OHNE_PQ.into()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+/// Der Kennschlüssel aus beiden Keystores, ohne zu entsperren.
+fn keystore_kennschluessel(name: &str) -> Result<Kennschluessel, String> {
+    let k = keystore_lesen(name)?.ok_or_else(|| format!("„{name}“ ist nicht verschlüsselt."))?;
+    let q = pq_keystore_lesen(name)?;
+    oeffentlich_aus_hex(&format!("{}{}", k.pubkey, q.pubkey))
 }
 
 fn keystore_lesen(name: &str) -> Result<Option<crate::keystore::Keystore>, String> {
@@ -651,18 +706,23 @@ fn keystore_lesen(name: &str) -> Result<Option<crate::keystore::Keystore>, Strin
     }
 }
 
-fn keystore_schreiben(name: &str, geheim: &BlsSecretKey, passwort: &str) -> Result<(), String> {
-    let oeffentlich = geheim.public_key().map_err(|_| "öffentlicher Teil nicht ableitbar".to_string())?;
+fn keystore_schreiben(name: &str, geheim: &Schluesselbund, passwort: &str) -> Result<(), String> {
+    let oeffentlich = geheim.bls.public_key().map_err(|_| "öffentlicher Teil nicht ableitbar".to_string())?;
     let pfad_text = format!("m/12381/{}/0/0", adresstext::COIN_NUMMER);
-    let k = crate::keystore::verschluesseln(&geheim.geheime_bytes(), &oeffentlich.0, &pfad_text, "Myelith-Wallet", passwort)?;
+    let k = crate::keystore::verschluesseln(&geheim.bls.geheime_bytes(), &oeffentlich.0, &pfad_text, "Myelith-Wallet", passwort)?;
+    let fp = geheim.pq.oeffentlich().fingerabdruck();
+    let q = crate::keystore::verschluesseln(geheim.pq.saat(), &fp, "ml-dsa-87", "Myelith-Wallet, ML-DSA-87-Saat", passwort)?;
     // ⛔️ Erst lesen, dann gilt es: Ein Keystore, der sich nicht oeffnen laesst,
     //    waere ein verlorener Schluessel.
-    if *crate::keystore::entschluesseln(&k, passwort)? != geheim.geheime_bytes() {
+    if *crate::keystore::entschluesseln(&k, passwort)? != geheim.bls.geheime_bytes() || *crate::keystore::entschluesseln(&q, passwort)? != *geheim.pq.saat() {
         return Err("Der Keystore lässt sich nicht wieder öffnen.".into());
     }
-    let p = keystorepfad(name);
-    let text = serde_json::to_vec_pretty(&k).map_err(|e| e.to_string())?;
-    myl_types::geheimdatei::schreiben(&p, &text).map_err(|e| format!("{}: {e}", p.display()))?;
+    // Erst der zweite, dann der erste: Ein Wallet gilt als verschlüsselt,
+    // sobald der erste liegt, und dann muss der zweite schon da sein.
+    for (p, inhalt) in [(pq_keystorepfad(name), &q), (keystorepfad(name), &k)] {
+        let text = serde_json::to_vec_pretty(inhalt).map_err(|e| e.to_string())?;
+        myl_types::geheimdatei::schreiben(&p, &text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
     Ok(())
 }
 
@@ -679,7 +739,9 @@ pub fn ist_entsperrt(name: &str) -> bool {
 /// **Oeffnet einen Keystore fuer diesen Prozess.**
 pub fn entsperren(name: &str, passwort: &str) -> Result<(), String> {
     let k = keystore_lesen(name)?.ok_or_else(|| format!("„{name}“ ist nicht verschlüsselt."))?;
+    let q = pq_keystore_lesen(name)?;
     let klar = crate::keystore::entschluesseln(&k, passwort)?;
+    let saat = crate::keystore::entschluesseln(&q, passwort)?;
     // ⛔️ **Der Schluessel muss zum oeffentlichen Teil passen** (CLIENT 7.15,
     //    gefunden mit der Verstuemmelungsprobe des Keystores): Die Pruefsumme
     //    nach EIP-2335 deckt den IV nicht. Ein veraenderter IV oeffnet den
@@ -692,7 +754,14 @@ pub fn entsperren(name: &str, passwort: &str) -> Result<(), String> {
     if hex(&oeffentlich.0) != k.pubkey.to_ascii_lowercase() {
         return Err("Der Keystore ist beschädigt: Der Schlüssel passt nicht zum öffentlichen Teil.".into());
     }
-    OFFEN.lock().map_err(|_| "Sperre vergiftet".to_string())?.insert(name.to_string(), klar);
+    // ⛔️ Dasselbe für die ML-DSA-Saat: Sie muss zum Fingerabdruck passen.
+    if hex(&MlDsaGeheimnis::aus_saat(&saat).oeffentlich().fingerabdruck()) != q.pubkey.to_ascii_lowercase() {
+        return Err("Der Keystore ist beschädigt: Die ML-DSA-Saat passt nicht zum Fingerabdruck.".into());
+    }
+    let mut beide = zeroize::Zeroizing::new([0u8; 64]);
+    beide[..32].copy_from_slice(&*klar);
+    beide[32..].copy_from_slice(&*saat);
+    OFFEN.lock().map_err(|_| "Sperre vergiftet".to_string())?.insert(name.to_string(), beide);
     Ok(())
 }
 
@@ -726,9 +795,9 @@ pub fn verschluesseln(name: &str, passwort: &str) -> Result<(), String> {
 /// ⚑ Mit dem Seed ist das das erste Konto nach EIP-2334
 /// (`m/12381/<coin>/0/0`), nicht mehr der Hauptschluessel.
 fn adresse_aus_ikm(ikm: &[u8]) -> Result<Address, String> {
-    let geheim = BlsSecretKey::aus_ausgangsmaterial(ikm).map_err(|_| "Schlüssel nicht ableitbar".to_string())?;
-    let oeffentlich = geheim.public_key().map_err(|_| "öffentlicher Teil nicht ableitbar".to_string())?;
-    Ok(Address::aus_schluessel(&oeffentlich))
+    let geheim = Schluesselbund::aus_ausgangsmaterial(ikm).map_err(|_| "Schlüssel nicht ableitbar".to_string())?;
+    let k = geheim.kennschluessel().map_err(|_| "öffentlicher Teil nicht ableitbar".to_string())?;
+    Ok(Address::aus_schluessel(&k))
 }
 
 /// 32 Bytes (aeltere Wallets) oder 64 Bytes (Seed).
@@ -829,20 +898,25 @@ mod proben {
         mit_ordner(|| {
             let e = aus_woertern(WOERTER).unwrap();
             let w = speichern("klar", &e).unwrap();
-            let vorher = geheimschluessel("klar").unwrap().geheime_bytes();
+            let vorher = geheimschluessel("klar").unwrap().bls.geheime_bytes();
+            let saat = *geheimschluessel("klar").unwrap().pq.saat();
             verschluesseln("klar", "ein gutes Passwort").unwrap();
             assert!(!ordner().join("klar.key").exists(), "die Klartextdatei ist weg");
             let text = std::fs::read_to_string(ordner().join("klar.keystore.json")).unwrap();
             assert!(!text.contains(&hex(&vorher)), "der Schluessel steht nicht im Klartext");
             assert!(!text.contains(&hex(&e.seed)));
+            // ⚑ Der zweite Keystore traegt die ML-DSA-Saat, ebenso verschluesselt.
+            let text_pq = std::fs::read_to_string(ordner().join("klar.ml-dsa.keystore.json")).unwrap();
+            assert!(!text_pq.contains(&hex(&saat)), "die ML-DSA-Saat steht nicht im Klartext");
             assert_eq!(laden("klar").unwrap().adresse, w.adresse, "die Adresse kommt ohne Passwort");
             assert_eq!(liste().len(), 1);
             assert!(geheimschluessel("klar").err().unwrap().contains(GESPERRT));
             assert_eq!(entsperren("klar", "falsch").unwrap_err(), crate::keystore::FALSCHES_PASSWORT);
             assert!(!ist_entsperrt("klar"));
             entsperren("klar", "ein gutes Passwort").unwrap();
-            assert_eq!(geheimschluessel("klar").unwrap().geheime_bytes(), vorher);
-            assert_eq!(geheimhex_entsperrt("klar").unwrap().as_str(), hex(&vorher));
+            assert_eq!(geheimschluessel("klar").unwrap().bls.geheime_bytes(), vorher);
+            assert_eq!(*geheimschluessel("klar").unwrap().pq.saat(), saat);
+            assert_eq!(geheimhex_entsperrt("klar").unwrap().as_str(), format!("{}{}", hex(&vorher), hex(&saat)), "128 Hexzeichen fuer die Roehre");
             assert!(verschluesseln("klar", "noch ein Passwort").unwrap_err().contains("schon"));
         });
     }
@@ -871,6 +945,32 @@ mod proben {
         });
     }
 
+    /// ⛔️ **Ohne den zweiten Keystore oder mit einem fremden kein Wallet**
+    /// (2026-12-04): Ein Keystore aus der Zeit vor ML-DSA meldet sich mit
+    /// dem Weg heraus; eine ML-DSA-Saat, die nicht zum Fingerabdruck passt,
+    /// wird beim Entsperren erkannt. Gegenprobe: unverändert entsperrt.
+    #[test]
+    fn der_zweite_keystore_ist_pflicht_und_wird_geprueft() {
+        mit_ordner(|| {
+            let e = aus_woertern(WOERTER).unwrap();
+            speichern_mit("pq", &e, Some("ein gutes Passwort")).unwrap();
+            let pfad = ordner().join("pq.ml-dsa.keystore.json");
+            let echt = std::fs::read_to_string(&pfad).unwrap();
+            let mut k: crate::keystore::Keystore = serde_json::from_str(&echt).unwrap();
+            let erstes = if k.crypto.cipher.params.iv.starts_with('0') { "1" } else { "0" };
+            k.crypto.cipher.params.iv.replace_range(0..1, erstes);
+            std::fs::write(&pfad, serde_json::to_vec_pretty(&k).unwrap()).unwrap();
+            assert!(entsperren("pq", "ein gutes Passwort").unwrap_err().contains("ML-DSA"));
+            assert!(!ist_entsperrt("pq"));
+            std::fs::remove_file(&pfad).unwrap();
+            assert_eq!(laden("pq").unwrap_err(), OHNE_PQ);
+            assert_eq!(entsperren("pq", "ein gutes Passwort").unwrap_err(), OHNE_PQ);
+            std::fs::write(&pfad, &echt).unwrap();
+            entsperren("pq", "ein gutes Passwort").unwrap();
+            assert!(ist_entsperrt("pq"));
+        });
+    }
+
     /// ⚑ **Das kalte Wallet (CLIENT 7.12)**: aus dem öffentlichen Schlüssel
     /// eines Keystores angelegt (ohne Entsperren), dieselbe Adresse, in der
     /// Liste, als Auszahlungskonto wählbar; einen Schlüssel gibt es dort
@@ -881,14 +981,14 @@ mod proben {
             let e = aus_woertern(WOERTER).unwrap();
             let warm = speichern_mit("warm", &e, Some("ein gutes Passwort")).unwrap();
             let pk = oeffentlicher_schluessel("warm").expect("ohne Entsperren");
-            let kalt = beobachten("kalt", &hex(&pk.0)).expect("anlegen");
+            let kalt = beobachten("kalt", &kennschluessel_hex(&pk)).expect("anlegen");
             assert_eq!(kalt.adresse, warm.adresse);
             assert!(ist_kalt("kalt") && !ist_kalt("warm"));
             assert_eq!(laden("kalt").unwrap(), kalt);
             assert!(liste().iter().any(|w| w.name == "kalt"));
             waehlen("kalt").expect("als Auszahlungskonto");
             assert!(geheimschluessel("kalt").err().is_some_and(|f| f.contains("kaltes Wallet")));
-            assert!(beobachten("kalt", &hex(&pk.0)).is_err(), "ein Name zweimal");
+            assert!(beobachten("kalt", &kennschluessel_hex(&pk)).is_err(), "ein Name zweimal");
             assert!(beobachten("kaputt", "abcd").is_err());
             let auftrag = crate::kalt::Auftrag {
                 netzwert: myl_types::hash::Hash::from_bytes([1; 32]),

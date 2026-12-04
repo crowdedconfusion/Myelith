@@ -1264,7 +1264,7 @@ fn der_mempool_nimmt_hoechstens_seine_grenze_auf() {
     // Grenze stösst (Fund 633).
     for i in 0..MEMPOOL_HOECHSTENS as u64 {
         let wer = i / MEMPOOL_JE_ABSENDER as u64;
-        let sk = myl_types::bls::BlsSecretKey::key_gen(Hash::sha256(format!("fremd-{wer}").as_bytes()).as_bytes())
+        let sk = myl_types::pq::Schluesselbund::aus_ausgangsmaterial(Hash::sha256(format!("fremd-{wer}").as_bytes()).as_bytes())
             .expect("Schlüssel");
         let tx = Transaktion::signiere(&Kette::startwert(), &sk, i % MEMPOOL_JE_ABSENDER as u64, Anweisung::Burn { betrag: 1 })
             .expect("signieren");
@@ -1334,7 +1334,7 @@ fn neulinge_kommen_nur_gedrosselt_hinein() {
     let mut k = Kette::probestand();
     let angenommen = (0..100u32)
         .filter(|i| {
-            let sk = myl_types::bls::BlsSecretKey::key_gen(Hash::sha256(format!("neuling-{i}").as_bytes()).as_bytes())
+            let sk = myl_types::pq::Schluesselbund::aus_ausgangsmaterial(Hash::sha256(format!("neuling-{i}").as_bytes()).as_bytes())
                 .expect("Schlüssel");
             let tx = Transaktion::signiere(&Kette::startwert(), &sk, 0, Anweisung::Burn { betrag: 1 }).expect("signieren");
             k.aufnehmen(tx)
@@ -1658,7 +1658,7 @@ fn ein_bestellter_pod_reicht_sein_trainingssegment_ein() {
                         myl_types::ids::MinerId::new(*probekonto(*w).as_bytes()) == m.miner_id
                     })
                     .expect("Mitglied ist ein Probekonto");
-                probeschluessel(nr).sign(&botschaft).expect("signieren")
+                probeschluessel(nr).bls.sign(&botschaft).expect("signieren")
             })
             .collect();
         seg
@@ -1809,7 +1809,7 @@ fn ein_einiges_paar_bewegt_das_modell_und_wird_bezahlt() {
         let botschaft = seg.botschaft();
         seg.signaturen = pod
             .mitglieder()
-            .map(|m| probeschluessel(schluessel_von(m.miner_id)).sign(&botschaft).expect("sig"))
+            .map(|m| probeschluessel(schluessel_von(m.miner_id)).bls.sign(&botschaft).expect("sig"))
             .collect();
         let w = schluessel_von(pod.shards[0].miner.miner_id);
         k.aufnehmen(
@@ -2502,8 +2502,8 @@ fn die_reserve_vertritt_eine_position() {
     let pod = &zuteilung.pods[0];
     assert_eq!((pod.shards.len(), pod.reserve.len()), (4, 2));
     let inhaber = Kette::unterzeichner_des_buendels(pod, &[]).expect("ohne Vertreter");
-    let r0 = pod.reserve[0];
-    let r1 = pod.reserve[1];
+    let r0 = pod.reserve[0].clone();
+    let r1 = pod.reserve[1].clone();
     let mit = Kette::unterzeichner_des_buendels(pod, &[(1, r0.miner_id)]).expect("ein Vertreter");
     assert_eq!(mit[1], (r0.miner_id, r0.schluessel), "die Reserve unterschreibt für Position 1");
     assert_eq!((mit[0], mit[2], mit[3]), (inhaber[0], inhaber[2], inhaber[3]), "die übrigen bleiben");
@@ -2868,9 +2868,9 @@ fn ein_block_traegt_hoechstens_das_doppelte_ziel() {
     let mut k = Kette::probestand();
     let mut im_mempool = 0;
     for q in 0..64u32 {
-        let sk = myl_types::bls::BlsSecretKey::key_gen(Hash::sha256(format!("einheiten-{q}").as_bytes()).as_bytes())
+        let sk = myl_types::pq::Schluesselbund::aus_ausgangsmaterial(Hash::sha256(format!("einheiten-{q}").as_bytes()).as_bytes())
             .expect("Schlüssel");
-        let a = Address::aus_schluessel(&sk.public_key().expect("pk"));
+        let a = Address::aus_schluessel(&sk.kennschluessel().expect("pk"));
         k.zustand_mut().account_mut(&a).balance = 1_000_000_000;
         for n in 0..64u64 {
             let tx = Transaktion::signiere(&Kette::startwert(), &sk, n, Anweisung::Burn { betrag: 1 }).expect("signieren");
@@ -2912,17 +2912,16 @@ fn der_grundpreis_wandert_um_hoechstens_ein_achtel() {
 fn der_topf_der_validatoren_geht_nach_stake_mal_stimmen() {
     use myl_consensus::validator::{VotingMember, VotingSet};
     let schluessel = |s: &str| {
-        myl_types::bls::BlsSecretKey::key_gen(Hash::sha256(s.as_bytes()).as_bytes())
+        myl_types::pq::Schluesselbund::aus_ausgangsmaterial(Hash::sha256(s.as_bytes()).as_bytes())
             .expect("Schlüssel")
-            .public_key()
-            .expect("pk")
+            .doppelschluessel().expect("Schlüssel")
     };
     let (a, b, c, d) = (schluessel("a"), schluessel("b"), schluessel("c"), schluessel("d"));
-    let id = |pk: &myl_types::bls::BlsPublicKey| myl_types::ids::MinerId::aus_schluessel(pk);
+    let id = |pk: &myl_types::pq::Doppelschluessel| myl_types::ids::MinerId::aus_schluessel(&pk.kennschluessel());
     let satz = VotingSet::from_members(
-        [(a, 1u64), (b, 3), (c, 5)]
+        [(a.clone(), 1u64), (b.clone(), 3), (c.clone(), 5)]
             .into_iter()
-            .map(|(pk, weight)| (id(&pk), VotingMember { pubkey: pk, weight }))
+            .map(|(pk, weight)| (id(&pk), VotingMember { pubkey: pk.bls, weight, pq_schluessel: pk.pq.clone() }))
             .collect(),
     );
     let mut z = Kette::probestand().zustand().clone();
@@ -2931,10 +2930,10 @@ fn der_topf_der_validatoren_geht_nach_stake_mal_stimmen() {
     z.pruefpunkt_stimmen.insert(id(&b), 1);
     z.pruefpunkt_stimmen.insert(id(&d), 7);
     Kette::topf_auszahlen(&mut z, Some(&satz));
-    assert_eq!(z.account(&Address::aus_schluessel(&a)).balance, 400, "2 von 5");
-    assert_eq!(z.account(&Address::aus_schluessel(&b)).balance, 600, "3 von 5");
-    assert_eq!(z.account(&Address::aus_schluessel(&c)).balance, 0, "ohne Stimme");
-    assert_eq!(z.account(&Address::aus_schluessel(&d)).balance, 0, "nicht im Satz");
+    assert_eq!(z.account(&Address::aus_schluessel(&a.kennschluessel())).balance, 400, "2 von 5");
+    assert_eq!(z.account(&Address::aus_schluessel(&b.kennschluessel())).balance, 600, "3 von 5");
+    assert_eq!(z.account(&Address::aus_schluessel(&c.kennschluessel())).balance, 0, "ohne Stimme");
+    assert_eq!(z.account(&Address::aus_schluessel(&d.kennschluessel())).balance, 0, "nicht im Satz");
     assert_eq!(z.gebuehren_validatoren, 1, "der Rest bleibt im Topf");
     assert!(z.pruefpunkt_stimmen.is_empty());
     // Gegenproben: ohne Stimmen, ohne Satz.
@@ -3211,7 +3210,7 @@ fn ein_kontrakt_aus_der_kette_erreicht_die_tuer() {
     use myl_types::sitzung::{Grenzen, Sitzungskontrakt};
 
     let mut k = Kette::probestand();
-    let agent = probeschluessel(1).public_key().expect("pk");
+    let agent = probeschluessel(1).kennschluessel().expect("pk");
     let kontrakt = Sitzungskontrakt {
         inhaber: probekonto(0),
         agent: Address::aus_schluessel(&agent),
@@ -3257,7 +3256,8 @@ fn ein_kontrakt_aus_der_kette_erreicht_die_tuer() {
     // ⚑ **Und eine Vollmacht darauf geht durch.** Das ist der
     // ganze Weg: Kette, Abschrift, Zugangsstelle, Befund.
     let vollmacht = myl_gateway::vollmacht::Vollmacht::ausstellen(
-        &probeschluessel(1),
+        &probeschluessel(1).bls,
+        &agent.pq,
         vec![myl_gateway::vollmacht::Vorbehalt::NurSitzung(id)],
         [5u8; 32],
     )
@@ -3406,7 +3406,7 @@ fn buendel_unterschreiben(
                 myl_types::ids::MinerId::new(*probekonto(*w).as_bytes()) == m.miner_id
             })
             .expect("Mitglied ist ein Probekonto");
-        teile.push(probeschluessel(w).sign(&msg).expect("Unterschrift"));
+        teile.push(probeschluessel(w).bls.sign(&msg).expect("Unterschrift"));
     }
     let aggregat =
         myl_types::bls::aggregate_signatures(&teile).expect("Aggregat");
@@ -3430,11 +3430,7 @@ fn pruefpunkt_mit(
     let schluessel = crate::schluessel::Konsensschluessel::probe(wer).expect("Schlüssel");
     let block_hash = k.hash_an(hoehe).expect("der Block liegt im Fenster");
     let bindung = myl_ledger::stimmsatz::bindung(k.zustand(), epoche_fuer_hoehe(hoehe));
-    let signatur = schluessel
-        .signiere(&myl_consensus::pruefpunkt::pruefpunktnachricht(hoehe, &block_hash, &bindung, &quelle))
-        .expect("unterschreiben");
-    let stimme =
-        myl_consensus::pruefpunkt::Pruefpunktstimme { hoehe, block_hash, bindung, quelle, waehler: schluessel.kennung(), signatur };
+    let stimme = schluessel.pruefpunktstimme(hoehe, block_hash, bindung, quelle).expect("unterschreiben");
     myl_consensus::pruefpunkt::Pruefpunktzertifikat::aus_stimmen(&[stimme]).expect("Zertifikat")
 }
 
@@ -3785,10 +3781,10 @@ fn die_saat_kommt_aus_dem_zertifikat() {
 /// nicht tragfaehiger Satz laesst die Finalitaet ruhen.
 #[test]
 fn die_finalitaet_traegt_der_satz_aus_dem_zustand() {
-    let pk = |b: u8| myl_types::bls::BlsSecretKey::key_gen(&[b; 32]).unwrap().public_key().unwrap();
+    let pk = |b: u8| myl_types::pq::Schluesselbund::probe(b).doppelschluessel().expect("Schlüssel");
     let id = |b: u8| myl_types::ids::MinerId::new([b; 32]);
     let mut aussen = std::collections::BTreeMap::new();
-    aussen.insert(id(99), myl_consensus::validator::VotingMember { pubkey: pk(99), weight: 1 });
+    aussen.insert(id(99), myl_consensus::validator::VotingMember { pubkey: pk(99).bls, weight: 1, pq_schluessel: pk(99).pq });
     let aussen = myl_consensus::validator::VotingSet::from_members(aussen);
     let mut z = LedgerState::genesis(1);
     z.epoch.0 = 5;
@@ -3845,6 +3841,9 @@ fn ohne_beta_wartet_die_stichprobe_auf_das_naechste() {
                 schluessel: Some(schluessel.clone()),
                 anteile: Vec::new(),
                 beta: None,
+                festlegungen: Vec::new(),
+                aufdeckungen: Vec::new(),
+                mischung: None,
             },
         );
     }
@@ -3898,8 +3897,7 @@ fn zeugenstuecke_kommen_auch_von_der_platte() {
 /// Unterschrift.
 fn neu_unterschreiben(block: &mut Block) {
     let k = crate::schluessel::Konsensschluessel::probe(PROBEERZEUGER).expect("Schlüssel");
-    let signatur = k.signiere(&block.erzeugernachricht()).expect("unterschreiben");
-    block.unterschrift = Some(myl_consensus::block::Erzeugerunterschrift { schluessel: k.oeffentlich(), signatur });
+    block.unterschrift = Some(k.erzeugerunterschrift(&block.erzeugernachricht()).expect("unterschreiben"));
 }
 
 /// ⚑ **Jeder Block braucht die Unterschrift eines Mitglieds** (Stimmsatz
@@ -3938,7 +3936,7 @@ fn nur_ein_belegter_erzeuger_kommt_durch() {
     let fremder = crate::schluessel::Konsensschluessel::probe("fremder").expect("Schlüssel");
     let satz = || {
         let mut m = std::collections::BTreeMap::new();
-        m.insert(mitglied.kennung(), VotingMember { pubkey: mitglied.oeffentlich(), weight: 1 });
+        m.insert(mitglied.kennung(), VotingMember { pubkey: mitglied.oeffentlich(), weight: 1, pq_schluessel: mitglied.pq_oeffentlich().clone() });
         VotingSet::from_members(m)
     };
     let erzeugt_von = |k: Option<&crate::schluessel::Konsensschluessel>| {
@@ -4004,7 +4002,7 @@ fn nur_der_gezogene_erzeuger_kommt_durch() {
         ["erste", "zweite", "dritte"].iter().map(|n| crate::schluessel::Konsensschluessel::probe(n).expect("Schlüssel")).collect();
     let mut m = std::collections::BTreeMap::new();
     for k in &schluessel {
-        m.insert(k.kennung(), VotingMember { pubkey: k.oeffentlich(), weight: 1 });
+        m.insert(k.kennung(), VotingMember { pubkey: k.oeffentlich(), weight: 1, pq_schluessel: k.pq_oeffentlich().clone() });
     }
     let satz = VotingSet::from_members(m);
     let kette = || {
@@ -4086,7 +4084,7 @@ fn eine_doppelunterschrift_kostet_den_einsatz() {
         Belegblock::aus_block(&b).expect("unterschrieben")
     };
     let beleg = |wer: u8| Doppelbeleg::Erzeuger(Box::new(block(1, wer)), Box::new(block(2, wer)));
-    let taeter = Address::aus_schluessel(&probeschluessel(1).public_key().expect("pk"));
+    let taeter = Address::aus_schluessel(&probeschluessel(1).kennschluessel().expect("pk"));
     let melder = probekonto(2);
     let mut z = Kette::probestand().zustand().clone();
     z.account_mut(&taeter).balance = 10_000;
@@ -4146,8 +4144,12 @@ fn eine_stimme_als_transaktion_zaehlt_einmal() {
         }
     }
     for i in 1..=2u8 {
-        let pk = probeschluessel(i).public_key().expect("Schlüssel");
-        mitglieder.insert(myl_types::ids::MinerId::aus_schluessel(&pk), myl_consensus::validator::VotingMember { pubkey: pk, weight: 1 });
+        let bund = probeschluessel(i);
+        let pk = bund.kennschluessel().expect("Schlüssel");
+        mitglieder.insert(
+            myl_types::ids::MinerId::aus_schluessel(&pk),
+            myl_consensus::validator::VotingMember { pubkey: pk.bls, weight: 1, pq_schluessel: bund.pq.oeffentlich().clone() },
+        );
     }
     assert!(!mitglieder.is_empty(), "der Erzeuger steht im Satz");
     let satz = myl_consensus::validator::VotingSet::from_members(mitglieder);
@@ -4232,10 +4234,9 @@ fn die_zuteilung_aendert_sich_waehrend_ihrer_epoche_nicht() {
     // zwölf Kennungen, also zwölf Miner. Der Test bräuchte dann drei
     // Pods und bekäme zwei.
     for w in 0..18u8 {
-        let geheim = myl_types::bls::BlsSecretKey::key_gen(&[w.wrapping_add(1); 32])
-            .expect("32 Byte sind für key_gen gültig");
-        let oeffentlich = geheim.public_key().expect("gültiger Punkt");
-        let kennung = myl_types::ids::MinerId::aus_schluessel(&oeffentlich);
+        let geheim = myl_types::pq::Schluesselbund::probe(w.wrapping_add(1));
+        let oeffentlich = geheim.doppelschluessel().expect("Schlüssel");
+        let kennung = myl_types::ids::MinerId::aus_schluessel(&oeffentlich.kennschluessel());
         myl_ledger::transitions::miner_anmelden(
             k.zustand_mut(),
             &myl_types::ids::Address::new(*kennung.as_bytes()),
@@ -4790,15 +4791,15 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
     // verfällt. Erst die beiden weiteren machen die Nachrechnung möglich.
     const N: u8 = PROBEKONTEN + 2;
 
-    fn geheim(w: u8) -> myl_types::bls::BlsSecretKey {
+    fn geheim(w: u8) -> myl_types::pq::Schluesselbund {
         if w < PROBEKONTEN {
             return probeschluessel(w);
         }
-        myl_types::bls::BlsSecretKey::key_gen(Hash::sha256(format!("pruefer-{w}").as_bytes()).as_bytes())
+        myl_types::pq::Schluesselbund::aus_ausgangsmaterial(Hash::sha256(format!("pruefer-{w}").as_bytes()).as_bytes())
             .expect("32 Byte sind für key_gen gültig")
     }
     fn konto(w: u8) -> Address {
-        Address::aus_schluessel(&geheim(w).public_key().expect("gültiger Punkt"))
+        Address::aus_schluessel(&geheim(w).kennschluessel().expect("gültiger Punkt"))
     }
     fn senden(k: &mut Kette, nonce: &mut [u64; N as usize], w: u8, a: Anweisung) {
         assert!(
@@ -4826,7 +4827,7 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
                     &kennung(w),
                     HardwareClass::MediumGpu,
                     GeoRegion::Europe,
-                    geheim(w).public_key().expect("gültiger Punkt"),
+                    geheim(w).doppelschluessel().expect("Schlüssel"),
                     myl_types::latency_attest::PeerIdBytes([0; 32]),
                 )
                 .expect("Anmeldung");
@@ -4886,7 +4887,7 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
             let teile: Vec<_> = pod
                 .shards
                 .iter()
-                .map(|s| geheim(nummer(&s.miner.miner_id)).sign(&msg).expect("Unterschrift"))
+                .map(|s| geheim(nummer(&s.miner.miner_id)).bls.sign(&msg).expect("Unterschrift"))
                 .collect();
             b.aggregate_sig = myl_types::bls::BlsSignature(myl_types::bls::aggregate_signatures(&teile).expect("Aggregat").0);
             senden(&mut k, &mut nonce, nummer(&pod.shards[0].miner.miner_id), Anweisung::BuendelEinreichen { buendel: b });
@@ -5180,13 +5181,17 @@ fn ein_streitfall_schlachtet_den_beschuldigten_und_zahlt_dem_anfechter_kopfgeld(
     let mut mitglieder = std::collections::BTreeMap::new();
     if let Some(alt) = k.stimmsatz() {
         for (m, mitglied) in alt.members() {
-            mitglieder.insert(*m, myl_consensus::validator::VotingMember { pubkey: mitglied.pubkey, weight: 1 });
+            mitglieder.insert(*m, myl_consensus::validator::VotingMember { pubkey: mitglied.pubkey, weight: 1, pq_schluessel: mitglied.pq_schluessel.clone() });
         }
     }
     let vk = myl_types::ids::MinerId::new(*probekonto(v).as_bytes());
     mitglieder.insert(
         vk,
-        myl_consensus::validator::VotingMember { pubkey: probeschluessel(v).public_key().expect("Schlüssel"), weight: 100 },
+        myl_consensus::validator::VotingMember {
+            pubkey: probeschluessel(v).bls.public_key().expect("Schlüssel"),
+            weight: 100,
+            pq_schluessel: probeschluessel(v).pq.oeffentlich().clone(),
+        },
     );
     let satz = myl_consensus::validator::VotingSet::from_members(mitglieder);
     k.stimmsatz_setzen(satz.clone());
@@ -5641,18 +5646,18 @@ fn eine_zusage_ueber_die_kette_wirkt() {
     k.aufnehmen(anmeldung(0, myl_types::miner::HardwareClass::SmallGpu));
     k.baue_block();
     let sk = probeschluessel(0);
-    let halter = myl_types::ids::MinerId::aus_schluessel(&sk.public_key().expect("pk"));
+    let halter = myl_types::ids::MinerId::aus_schluessel(&sk.kennschluessel().expect("pk"));
     let ab = EpochId(k.zustand().epoch.0 + 1);
     let abdruck = crate::netz::PROBEKETTE.podmodell.abdruck;
     let modell = Modellzusage { abdruck, ebenen_hoechstens: 30, ebenenzeit_us: 900, gehalten: None };
     let mut gut = Kapazitaetszusage::neu(halter, ab, 0).mit_modell(modell);
-    gut.signiere(&sk).expect("signieren");
+    gut.signiere(&sk.bls).expect("signieren");
     let mut fremd = Kapazitaetszusage::neu(halter, EpochId(ab.0 + 1), 0).mit_modell(modell);
-    fremd.signiere(&probeschluessel(1)).expect("signieren");
+    fremd.signiere(&probeschluessel(1).bls).expect("signieren");
     // ⚑ Ein Modell, das dieses Netz nicht rechnet (6.6).
     let mut anderes = Kapazitaetszusage::neu(halter, EpochId(ab.0 + 2), 0)
         .mit_modell(Modellzusage { abdruck: [7; 32], ..modell });
-    anderes.signiere(&sk).expect("signieren");
+    anderes.signiere(&sk.bls).expect("signieren");
     for (nonce, z) in [(1, gut), (2, fremd), (3, anderes)] {
         let tx = Transaktion::signiere(&Kette::startwert(), &sk, nonce, Anweisung::ZusageEinreichen { zusage: z })
             .expect("signieren");

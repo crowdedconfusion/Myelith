@@ -373,6 +373,14 @@
       "lizenz": "MIT",
       "weg": "mitgeliefert",
       "geprueft": "2026-10-26, Kopf von bip-0039.mediawiki (License: MIT), Abdruck gegen die Probe in myl-client"
+    },
+    {
+      "name": "NIST-ACVP-Testvektoren (ML-DSA-87, SLH-DSA-SHAKE-256s, ML-KEM-1024), Auszug",
+      "zweck": "Proben, die die gesperrten Fassungen von ml-dsa, slh-dsa und ml-kem an FIPS 203, 204 und 205 binden (CLIENT/myl-freigabe/tests/acvp, NETWORKING/myl-siegel/tests/acvp); kein Teil eines Programms",
+      "quelle": "https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files",
+      "lizenz": "NIST-Software-Hinweis (Werk der US-Bundesverwaltung, in den USA nicht urheberrechtlich geschuetzt; Weitergabe mit Hinweis, Aenderungen benannt, NIST als Quelle genannt)",
+      "weg": "mitgeliefert",
+      "geprueft": "2026-12-04, Abschnitt License der README des Repositoriums; Hinweis und Aenderungen in den README.md der beiden Ordner"
     }
   ]
 }

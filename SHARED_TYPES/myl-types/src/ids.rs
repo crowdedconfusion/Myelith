@@ -70,7 +70,13 @@ macro_rules! define_id_type {
                 Self(bytes)
             }
 
-            /// Aus einem öffentlichen BLS-Schlüssel: `SHA-256(pubkey)`.
+            /// Aus dem Kennschlüssel: beide öffentlichen Schlüssel, siehe
+            /// [`crate::pq::Kennschluessel::kennung`].
+            ///
+            /// ⚑ **Seit 2026-12-04 aus beiden Schlüsseln, BLS und
+            /// ML-DSA-87** (E8c). Bis dahin `SHA-256(BLS-Schlüssel)`: Wer
+            /// BLS bricht, hätte dann unter jede Kennung einen eigenen
+            /// quantensicheren Schlüssel schieben können.
             ///
             /// ⚑ **Die eine Stelle, an der diese Ableitung steht.** Sie
             /// war am 2026-08-29 in sechs Dateien ausgeschrieben, und
@@ -84,8 +90,8 @@ macro_rules! define_id_type {
             /// Die Kennung wird **abgeleitet und nicht aufgeschrieben**:
             /// Zwei Quellen für dieselbe Wahrheit widersprechen sich
             /// irgendwann.
-            pub fn aus_schluessel(pk: &crate::bls::BlsPublicKey) -> Self {
-                Self(crate::hash::Hash::sha256(&pk.0).0)
+            pub fn aus_schluessel(k: &crate::pq::Kennschluessel) -> Self {
+                Self(k.kennung())
             }
 
             /// Die rohen 32 Bytes.

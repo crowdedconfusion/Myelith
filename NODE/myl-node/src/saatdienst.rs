@@ -42,13 +42,22 @@ enum Vorgang {
     Beschweren(u64, MinerId, u64),
     Offenlegen(u64, u64),
     Anteile(u64),
+    /// Festlegen fuer die hybride Saat (E8b).
+    Festlegen(u64),
+    /// Aufdecken fuer die hybride Saat (E8b).
+    Aufdecken(u64),
 }
 
 impl Vorgang {
     fn epoche(&self) -> u64 {
         match self {
             Vorgang::Eintragen => u64::MAX,
-            Vorgang::Austeilen(e) | Vorgang::Beschweren(e, _, _) | Vorgang::Offenlegen(e, _) | Vorgang::Anteile(e) => *e,
+            Vorgang::Austeilen(e)
+            | Vorgang::Beschweren(e, _, _)
+            | Vorgang::Offenlegen(e, _)
+            | Vorgang::Anteile(e)
+            | Vorgang::Festlegen(e)
+            | Vorgang::Aufdecken(e) => *e,
         }
     }
 }
@@ -113,6 +122,21 @@ impl Saatdienst {
         self.falsch = true;
     }
 
+    /// ⚑ **Der eigene Wert `r` fuer die hybride Saat der Epoche `e`** (E8b):
+    /// `SHA3-256(DST ‖ Geheimnis ‖ e)`. Aus dem Geheimnis des Knotens, also
+    /// nach einem Neustart derselbe (Festlegung und Aufdeckung passen
+    /// zusammen), und fuer niemanden sonst berechenbar: Das Geheimnis kommt
+    /// seit 2026-12-04 aus der ML-DSA-Saat, nicht mehr aus einer
+    /// BLS-Signatur.
+    fn aufdeckwert(&self, e: u64) -> [u8; 32] {
+        use sha3::Digest;
+        let mut h = sha3::Sha3_256::new();
+        h.update(b"myl-saat-aufdeckwert-v1");
+        h.update(self.geheimnis);
+        h.update(e.to_le_bytes());
+        h.finalize().into()
+    }
+
     /// Der eigene oeffentliche Verschluesselungsschluessel.
     pub fn oeffentlich(&self) -> Verschluesselungsschluessel {
         self.entschluessel.oeffentlich()
@@ -163,6 +187,19 @@ impl Saatdienst {
         }
         // Oeffentlich (Kenntnisnachweis, Chiffren) der Kontext, abgeleitet
         // wird aus dem Kontext mit dem Abdruck der Runde (Fund A51).
+        // ⚑ Hybride Saat (E8b): im ersten Drittel festlegen, im letzten
+        //   aufdecken; unabhaengig von der Austeilung.
+        let festgelegt = runde.festlegungen.binary_search_by_key(ich, |(m, _)| *m).is_ok();
+        if p == Phase::Austeilen && !festgelegt && self.faellig(Vorgang::Festlegen(e), hoehe) {
+            aus.push(Anweisung::SaatFestlegen { epoche: e, festlegung: saat::festlegung_aus(e, ich, &self.aufdeckwert(e)) });
+        }
+        if p == Phase::Offenlegen
+            && festgelegt
+            && runde.aufdeckungen.binary_search_by_key(ich, |(m, _)| *m).is_err()
+            && self.faellig(Vorgang::Aufdecken(e), hoehe)
+        {
+            aus.push(Anweisung::SaatAufdecken { epoche: e, wert: self.aufdeckwert(e) });
+        }
         let kontext = saat::kontext(netz, e, ich);
         let Some(polynom) = Polynom::ableiten(&self.geheimnis, &saat::ableitungskontext(netz, e, ich, runde), runde.schwelle) else { return };
         match p {
@@ -347,9 +384,10 @@ mod tests {
                     zone: myl_types::node_metadata::GeoRegion::Europe,
                     schluessel: pk,
                     netzadresse: myl_types::latency_attest::PeerIdBytes([i; 32]),
+                    pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(i),
                 },
             );
-            satz.push((m(i), pk, 10));
+            satz.push((m(i), myl_types::pq::Doppelschluessel { bls: pk, pq: myl_types::pq::MlDsaSchluessel::probe(i) }, 10));
         }
         z.stimmsaetze.insert(5, satz);
         (z, dienste)
@@ -366,6 +404,8 @@ mod tests {
             Anweisung::SaatAusteilen { epoche, austeilung } => saat::austeilung_aufnehmen(z, &NETZ, epoche, wer, *austeilung, p).unwrap(),
             Anweisung::SaatBeschweren { epoche, austeiler, nummer } => saat::beschwerde_aufnehmen(z, epoche, wer, &austeiler, nummer, p).unwrap(),
             Anweisung::SaatOffenlegen { epoche, nummer, wert } => saat::offenlegung_aufnehmen(z, epoche, wer, nummer, wert, p).unwrap(),
+            Anweisung::SaatFestlegen { epoche, festlegung } => saat::festlegung_aufnehmen(z, epoche, wer, festlegung, p).unwrap(),
+            Anweisung::SaatAufdecken { epoche, wert } => saat::aufdeckung_aufnehmen(z, epoche, wer, wert, p).unwrap(),
             // Nach der Schwelle weist die Kette weitere Anteile ab; das ist
             // kein Fehler des Dienstes, der sie vor dem Block nicht kannte.
             Anweisung::SaatAnteile { epoche, teile } => {
@@ -402,7 +442,8 @@ mod tests {
         saat::runde_anlegen(&mut z, 5);
         let h = 4 * B + 10;
         let ausgeteilt = runde(&mut z, &mut dienste, h);
-        assert_eq!(ausgeteilt.len(), 4);
+        // ⚑ Je Dienst eine Austeilung und eine Festlegung (E8b).
+        assert_eq!(ausgeteilt.len(), 8);
         for (w, a) in ausgeteilt {
             anwenden(&mut z, &w, a, h);
         }
@@ -410,7 +451,18 @@ mod tests {
         assert!(runde(&mut z, &mut dienste, h + 1).is_empty());
         // Zweites Drittel: alles passt, keine Beschwerde.
         assert!(runde(&mut z, &mut dienste, 4 * B + B / 2).is_empty());
-        // Wechsel nach 5.
+        // ⚑ Letztes Drittel: jeder deckt auf, einmal (E8b).
+        let h3 = 4 * B + B - 5;
+        let aufgedeckt = runde(&mut z, &mut dienste, h3);
+        assert_eq!(aufgedeckt.len(), 4);
+        assert!(aufgedeckt.iter().all(|(_, a)| matches!(a, Anweisung::SaatAufdecken { .. })));
+        for (w, a) in aufgedeckt {
+            anwenden(&mut z, &w, a, h3);
+        }
+        assert!(runde(&mut z, &mut dienste, h3 + 1).is_empty());
+        // Wechsel nach 5: erst die Mischung, niemand ist saeumig.
+        assert!(saat::mischung_abschliessen(&mut z, 5).is_empty());
+        assert!(saat::mischung_der_epoche(&z, 5).is_some());
         assert!(saat::abschliessen(&mut z, 5));
         // ⛔️ Vor Epoche 5 signiert niemand: In Epoche 4 gibt es keinen
         //   Schluessel fuer 4, und fuer 5 fragt der Dienst nicht.

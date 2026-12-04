@@ -63,7 +63,8 @@
 //! - [`Epochenschluessel`]: ein X25519-Paar, das **genau eine Epoche**
 //!   lebt und danach vernichtet wird.
 //! - [`Epochenankuendigung`]: der öffentliche Punkt, unterschrieben mit
-//!   des Konsensschlüssels. Ohne sie trägt nichts von dem hier.
+//!   beiden Konsensschlüsseln (BLS und ML-DSA-87). Ohne sie trägt nichts
+//!   von dem hier.
 //! - [`Kanal`]: zwei abgeleitete Schlüssel (einer je Richtung), ein
 //!   Sendezähler, ein Empfangsstand.
 //! - [`Sitzungen`]: alle Kanäle einer Epoche zusammen, damit
@@ -82,9 +83,11 @@
 //! einer Ankündigung einen Punkt zu bekommen: Das Feld ist privat, und
 //! es gibt keinen Nebenausgang.
 //!
-//! **Unterschrieben wird mit dem Konsensschlüssel (BLS), nicht mit der
-//! Netzidentität.** Weil `MinerId` und `Address` beide `sha256(pubkey)`
-//! sind, ist der Endpunkt der Hash des unterschreibenden Schlüssels,
+//! **Unterschrieben wird mit den Konsensschlüsseln (BLS und, seit
+//! 2026-12-04, ML-DSA-87), nicht mit der Netzidentität.** Weil `MinerId`
+//! und `Address` beide aus diesen Schlüsseln folgen
+//! (`myl_types::pq::Kennschluessel`), ist der Endpunkt der Hash der
+//! unterschreibenden Schlüssel,
 //! und die Prüfung braucht **nichts als den Endpunkt aus dem
 //! Pod-Pfad**. Kein Register, keine Zuordnung von `PeerId` zu
 //! `MinerId`, kein Aufrufer, der noch etwas beisteuern muss.
@@ -130,12 +133,13 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
-use myl_types::bls::{BlsPublicKey, BlsSecretKey, BlsSignature, BLS_PK_LEN};
+use myl_types::bls::{BlsPublicKey, BlsSignature, BLS_PK_LEN};
+use myl_types::pq::{kontext, Kennschluessel, MlDsaSchluessel, MlDsaSignatur, Schluesselbund};
 use myl_types::ids::{EpochId, PodId};
 use sha2::{Digest, Sha256};
 use ml_kem::array::Array;
 use ml_kem::kem::{Decapsulate, Encapsulate, FromSeed, KeyExport};
-use ml_kem::{DecapsulationKey768, EncapsulationKey768, MlKem768};
+use ml_kem::{DecapsulationKey1024, EncapsulationKey1024, MlKem1024};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
@@ -146,26 +150,36 @@ pub const SITZUNG_KENNUNG: &str = "myelith-sitzung-1";
 
 /// ⚑ **Das Verfahrenskennzeichen** (NETWORKING 3b.4, 2026-11-19): ein Byte
 /// vorn in jeder Botschaft, die über die Leitung geht ([`Kopf`], [`Kapsel`],
-/// [`Epochenankuendigung`]). `1` heißt X25519 und ML-KEM-768 hybrid,
+/// [`Epochenankuendigung`]). `2` heißt X25519 und ML-KEM-1024 hybrid,
 /// HKDF-SHA256 mit [`SITZUNG_KENNUNG`], ChaCha20-Poly1305.
 ///
+/// ⚑ **Seit 2026-12-04 `2`, vorher `1` mit ML-KEM-768.** Nach der Warnung
+/// von NSA, CISA und ONCD vom 2026-12-02 vor Entdeckungen gegen eingesetzte
+/// Kryptografie (darunter Kurven unter P-384, also auch X25519) trägt die
+/// Vertraulichkeit allein ML-KEM, und dann die höchste Stufe: ML-KEM-1024
+/// (Kategorie 5, wie CNSA 2.0 es verlangt und das CIRG am 2026-11-30
+/// empfahl). X25519 bleibt als zweites Bein im Schlüsselmaterial; es kostet
+/// 32 Byte und schützt, falls ML-KEM fällt und die Kurve nicht. Eine
+/// Botschaft mit `1` wird als unbekanntes Verfahren abgewiesen, nicht
+/// herabgestuft: Der Probelauf hat keine Gegenstelle, die `1` noch braucht.
+///
 /// Warum: Ohne Kennzeichen ist ein späterer Wechsel des Verfahrens (etwa ein
-/// anderes KEM, wenn ML-KEM-768 fällt) ein harter Bruch, denn eine alte
+/// anderes KEM, wenn ML-KEM fällt) ein harter Bruch, denn eine alte
 /// Gegenstelle liest neue Bytes als kaputte alte. Mit ihm sagt sie
 /// „unbekanntes Verfahren“, und ein Release kann zwei Verfahren nebeneinander
 /// sprechen, bis alle umgestellt sind. Kopf und Ankündigung tragen es
 /// authentisiert (Daten des AEAD, Signatur), sodass niemand eine Nachricht
 /// auf ein schwächeres Verfahren herunterschreiben kann.
-pub const VERFAHREN: u8 = 1;
+pub const VERFAHREN: u8 = 2;
 
 /// Länge eines abgeleiteten Sitzungsschlüssels.
 pub const SCHLUESSEL_LEN: usize = 32;
 
-/// Länge eines Kapselpunkts: der öffentliche ML-KEM-768-Schlüssel.
-pub const KAPSELPUNKT_LEN: usize = 1184;
+/// Länge eines Kapselpunkts: der öffentliche ML-KEM-1024-Schlüssel.
+pub const KAPSELPUNKT_LEN: usize = 1568;
 
-/// Länge einer Kapsel: das ML-KEM-768-Chiffrat.
-pub const KAPSEL_LEN: usize = 1088;
+/// Länge einer Kapsel: das ML-KEM-1024-Chiffrat.
+pub const KAPSEL_LEN: usize = 1568;
 
 /// Trenner für die Ableitung der KEM-Saat aus der Sitzungssaat.
 const KEM_SAAT_INFO: &[u8] = b"myelith-sitzung-kem-saat-v1";
@@ -315,7 +329,7 @@ impl fmt::Display for Herkunft {
 /// die Bytes dieses Werts ab. Kopien, die der Allokator, ein
 /// Speicherauszug oder die Auslagerungsdatei angelegt hat, deckt es
 /// nicht.
-/// Der öffentliche ML-KEM-768-Schlüssel einer Epoche.
+/// Der öffentliche ML-KEM-1024-Schlüssel einer Epoche.
 ///
 /// Das Gegenstück zum [`Epochenpunkt`], für den zweiten Zweig des
 /// hybriden Austauschs. Er wird zusammen mit dem Epochenpunkt
@@ -342,9 +356,9 @@ impl Kapselpunkt {
         &self.0
     }
 
-    fn schluessel(&self) -> Result<EncapsulationKey768, SitzungsFehler> {
+    fn schluessel(&self) -> Result<EncapsulationKey1024, SitzungsFehler> {
         let feld = Array::try_from(&self.0[..]).map_err(|_| SitzungsFehler::SchluesselUngueltig)?;
-        EncapsulationKey768::new(&feld).map_err(|_| SitzungsFehler::SchluesselUngueltig)
+        EncapsulationKey1024::new(&feld).map_err(|_| SitzungsFehler::SchluesselUngueltig)
     }
 }
 
@@ -365,7 +379,7 @@ impl borsh::BorshDeserialize for Kapselpunkt {
 }
 
 impl fmt::Debug for Kapselpunkt {
-    /// Gekürzt: 1184 Bytes im Protokoll helfen niemandem.
+    /// Gekürzt: 1568 Bytes im Protokoll helfen niemandem.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -503,17 +517,17 @@ pub struct Epochenschluessel {
     epoche: EpochId,
     geheim: StaticSecret,
     oeffentlich: Epochenpunkt,
-    kem_geheim: DecapsulationKey768,
+    kem_geheim: DecapsulationKey1024,
     kem_oeffentlich: Kapselpunkt,
     herkunft: Herkunft,
 }
 
-/// Ein ML-KEM-768-Paar aus einer 64-Byte-Saat.
+/// Ein ML-KEM-1024-Paar aus einer 64-Byte-Saat.
 ///
 /// Deterministisch: dieselbe Saat ergibt dasselbe Paar. Das ist die
 /// Voraussetzung dafür, dass ein Probelauf reproduzierbar bleibt.
-fn kem_paar(saat: &[u8; 64]) -> (DecapsulationKey768, Kapselpunkt) {
-    let (dk, ek) = MlKem768::from_seed(&Array(*saat));
+fn kem_paar(saat: &[u8; 64]) -> (DecapsulationKey1024, Kapselpunkt) {
+    let (dk, ek) = MlKem1024::from_seed(&Array(*saat));
     let bytes = ek.to_bytes();
     let mut roh = [0u8; KAPSELPUNKT_LEN];
     roh.copy_from_slice(&bytes[..]);
@@ -807,18 +821,21 @@ impl std::error::Error for SitzungsFehler {}
 /// CONSENSUS: Derselbe BLS-Schlüssel unterschreibt Stimmen und Bündel,
 /// und eine Unterschrift unter einer Epochenankündigung darf niemals
 /// als Unterschrift unter etwas anderes durchgehen.
-pub const DST_EPOCHENPUNKT: &[u8] = b"MYELITH_EPOCHENPUNKT_v1";
-
-/// Der Endpunkt, der zu einem BLS-Schlüssel gehört: `sha256(pubkey)`.
 ///
-/// **Dieselbe Ableitung wie `MinerId` und `Address`.** Genau darauf
-/// beruht die Ankündigung: Wer den Schlüssel hat, hat den Endpunkt, und
-/// niemand sonst. Ein Gleichstandstest in NODE hält die beiden Seiten
-/// zusammen.
-pub fn endpunkt_aus_schluessel(pubkey: &BlsPublicKey) -> Endpunkt {
-    let mut hasher = Sha256::new();
-    hasher.update(pubkey.0);
-    Endpunkt(hasher.finalize().into())
+/// ⚑ **`v2` seit 2026-12-04:** Die Botschaft trägt den Fingerabdruck des
+/// ML-DSA-Schlüssels mit, und beide Verfahren unterschreiben sie.
+pub const DST_EPOCHENPUNKT: &[u8] = b"MYELITH_EPOCHENPUNKT_v2";
+
+/// Der Endpunkt, der zu einem Kennschlüssel gehört.
+///
+/// **Dieselbe Ableitung wie `MinerId` und `Address`**
+/// ([`myl_types::pq::Kennschluessel::kennung`]): seit 2026-12-04 aus dem
+/// BLS-Schlüssel **und** dem Fingerabdruck des ML-DSA-Schlüssels. Genau
+/// darauf beruht die Ankündigung: Wer beide Schlüssel hat, hat den
+/// Endpunkt, und niemand sonst. Ein Gleichstandstest in NODE hält die
+/// beiden Seiten zusammen.
+pub fn endpunkt_aus_schluessel(kenn: &Kennschluessel) -> Endpunkt {
+    Endpunkt(kenn.kennung())
 }
 
 /// Die unterschriebene Ankündigung eines Epochenpunkts.
@@ -856,6 +873,15 @@ pub fn endpunkt_aus_schluessel(pubkey: &BlsPublicKey) -> Endpunkt {
 /// irgendwann jemand nimmt, und sie sähe an der Aufrufstelle harmlos
 /// aus. Dieselbe Überlegung wie beim Sendezähler: Die Regel steht nicht
 /// im Kommentar, sie steht im Typ.
+///
+/// # ⚑ Zwei Unterschriften, beide Pflicht (2026-12-04)
+///
+/// BLS **und** ML-DSA-87 über dieselbe Botschaft, die zweite im Kontext
+/// [`kontext::ANKUENDIGUNG`]. Mit BLS allein wäre nach einem Bruch des
+/// Pairings genau der Mittelsmann möglich, gegen den diese Ankündigung
+/// steht, und die quantensichere Verschlüsselung (ML-KEM-1024) wäre damit
+/// umgangen, ohne angegriffen zu sein. Der Endpunkt folgt aus beiden
+/// Schlüsseln; ein untergeschobener ML-DSA-Schlüssel ergibt einen anderen.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Epochenankuendigung {
     verfahren: u8,
@@ -864,56 +890,65 @@ pub struct Epochenankuendigung {
     kapselpunkt: Kapselpunkt,
     pubkey: BlsPublicKey,
     signatur: BlsSignature,
+    pq_schluessel: MlDsaSchluessel,
+    signatur_pq: MlDsaSignatur,
 }
 
 /// Die Bytes, über die unterschrieben wird.
 ///
-/// Aufbau: `DST ‖ verfahren ‖ u64_le(epoche) ‖ pubkey ‖ punkt ‖ kapselpunkt`.
+/// Aufbau: `DST ‖ verfahren ‖ u64_le(epoche) ‖ pubkey ‖ pq_fingerabdruck ‖ punkt ‖ kapselpunkt`.
 /// Der eigene öffentliche Schlüssel steht mit darin, damit die Nachricht
 /// ohne Nebenwissen eindeutig ist; das Verfahren, damit niemand eine
 /// Ankündigung einem anderen Verfahren unterschiebt.
 fn ankuendigungsbytes(
     verfahren: u8,
     epoche: EpochId,
-    pubkey: &BlsPublicKey,
+    kenn: &Kennschluessel,
     punkt: &Epochenpunkt,
     kapselpunkt: &Kapselpunkt,
 ) -> Vec<u8> {
     let mut msg =
-        Vec::with_capacity(DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN + 32 + KAPSELPUNKT_LEN);
+        Vec::with_capacity(DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN + 32 + 32 + KAPSELPUNKT_LEN);
     msg.extend_from_slice(DST_EPOCHENPUNKT);
     msg.push(verfahren);
     msg.extend_from_slice(&epoche.0.to_le_bytes());
-    msg.extend_from_slice(&pubkey.0);
+    msg.extend_from_slice(&kenn.bls.0);
+    msg.extend_from_slice(&kenn.pq);
     msg.extend_from_slice(punkt.bytes());
     msg.extend_from_slice(kapselpunkt.bytes());
     msg
 }
 
 impl Epochenankuendigung {
-    /// Kündigt den eigenen Epochenpunkt an, unterschrieben mit dem
-    /// Konsensschlüssel.
+    /// Kündigt den eigenen Epochenpunkt an, unterschrieben mit beiden
+    /// Konsensschlüsseln.
     pub fn neu(
-        konsens: &BlsSecretKey,
+        konsens: &Schluesselbund,
         schluessel: &Epochenschluessel,
     ) -> Result<Self, SitzungsFehler> {
-        let pubkey = konsens
-            .public_key()
-            .map_err(|_| SitzungsFehler::SignierenGescheitert)?;
+        let kenn = konsens.kennschluessel().map_err(|_| SitzungsFehler::SignierenGescheitert)?;
         let punkt = schluessel.punkt();
         let kapselpunkt = schluessel.kapselpunkt();
-        let bytes = ankuendigungsbytes(VERFAHREN, schluessel.epoche(), &pubkey, &punkt, &kapselpunkt);
+        let bytes = ankuendigungsbytes(VERFAHREN, schluessel.epoche(), &kenn, &punkt, &kapselpunkt);
         let signatur = konsens
+            .bls
             .sign(&bytes)
             .map_err(|_| SitzungsFehler::SignierenGescheitert)?;
+        let signatur_pq = konsens.pq.signiere(kontext::ANKUENDIGUNG, &bytes);
         Ok(Self {
             verfahren: VERFAHREN,
             epoche: schluessel.epoche(),
             punkt,
             kapselpunkt,
-            pubkey,
+            pubkey: kenn.bls,
             signatur,
+            pq_schluessel: konsens.pq.oeffentlich().clone(),
+            signatur_pq,
         })
+    }
+
+    fn kennschluessel(&self) -> Kennschluessel {
+        Kennschluessel::neu(self.pubkey, &self.pq_schluessel)
     }
 
     /// Die Epoche, für die die Ankündigung gilt. Ungeprüft, und nur zum
@@ -929,7 +964,7 @@ impl Epochenankuendigung {
     /// irgendwann Verschiedenes. Ungeprüft bleibt es trotzdem, denn wer
     /// die Unterschrift nicht angesehen hat, weiß nur, was dasteht.
     pub fn behaupteter_endpunkt(&self) -> Endpunkt {
-        endpunkt_aus_schluessel(&self.pubkey)
+        endpunkt_aus_schluessel(&self.kennschluessel())
     }
 
     /// Prüft die Ankündigung und gibt den Punkt heraus.
@@ -963,15 +998,20 @@ impl Epochenankuendigung {
         if self.pubkey.validate().is_err() {
             return Err(SitzungsFehler::SchluesselUngueltig);
         }
-        let bekommen = endpunkt_aus_schluessel(&self.pubkey);
+        let kenn = self.kennschluessel();
+        let bekommen = endpunkt_aus_schluessel(&kenn);
         if bekommen != erwarteter {
             return Err(SitzungsFehler::EndpunktPasstNicht {
                 erwartet: erwarteter,
                 bekommen,
             });
         }
-        let bytes = ankuendigungsbytes(self.verfahren, self.epoche, &self.pubkey, &self.punkt, &self.kapselpunkt);
+        let bytes = ankuendigungsbytes(self.verfahren, self.epoche, &kenn, &self.punkt, &self.kapselpunkt);
         if !self.pubkey.verify(&bytes, &self.signatur) {
+            return Err(SitzungsFehler::SignaturStimmtNicht);
+        }
+        // ⚑ UND (2026-12-04): Ohne das quantensichere Bein trägt sie nicht.
+        if !self.pq_schluessel.gilt(kontext::ANKUENDIGUNG, &bytes, &self.signatur_pq) {
             return Err(SitzungsFehler::SignaturStimmtNicht);
         }
         Ok(Gegenpunkte {
@@ -1611,7 +1651,7 @@ pub const KAPSELRAHMEN_LEN: usize = 1 + 8 + 32 + 32 + 32 + KAPSEL_LEN;
 /// Längenangabe.
 ///
 /// ⚑ **Sie geht jeder Nachricht voran und nicht nur der ersten.** Das
-/// kostet 1088 Byte je Nachricht und ist die einfachere Wahrheit: Wer
+/// kostet 1568 Byte je Nachricht und ist die einfachere Wahrheit: Wer
 /// sie nur einmal sendet, muss wissen, ob die Gegenstelle sie schon
 /// hat, und das weiss ein zustandsloser Auftrag nicht.
 pub struct Umschlag;
@@ -2060,7 +2100,7 @@ mod tests {
         #[test]
         fn ein_getauschter_kapselpunkt_bricht_die_signatur() {
             let sk = konsens(1);
-            let mein_endpunkt = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+            let mein_endpunkt = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
             let echt = Epochenschluessel::probe(EpochId(9), [1u8; 32]);
             let fremd = Epochenschluessel::probe(EpochId(9), [7u8; 32]);
             let ankuendigung = Epochenankuendigung::neu(&sk, &echt).expect("ankündigen");
@@ -2125,10 +2165,10 @@ mod tests {
             // ⚑ 3b.4: Ein anderes Verfahren wird benannt, nicht als kaputter
             //   Rahmen gelesen.
             let mut fremd = roh.clone();
-            fremd[0] = 2;
+            fremd[0] = 1; // das alte Verfahren (ML-KEM-768): abgewiesen, nicht herabgestuft
             assert!(matches!(
                 Kapsel::aus_bytes(&fremd),
-                Err(SitzungsFehler::UnbekanntesVerfahren { verfahren: 2 })
+                Err(SitzungsFehler::UnbekanntesVerfahren { verfahren: 1 })
             ));
             let zurueck = Kapsel::aus_bytes(&roh).expect("lesen");
             assert_eq!(&zurueck, a.eigene_kapsel());
@@ -2149,8 +2189,8 @@ mod tests {
         let echt = a.versiegle(b"hallo").expect("versiegeln");
         assert_eq!(echt.kopf.verfahren, VERFAHREN);
         let mut fremd = echt.clone();
-        fremd.kopf.verfahren = 2;
-        assert_eq!(b.oeffne(&fremd), Err(SitzungsFehler::UnbekanntesVerfahren { verfahren: 2 }));
+        fremd.kopf.verfahren = 1;
+        assert_eq!(b.oeffne(&fremd), Err(SitzungsFehler::UnbekanntesVerfahren { verfahren: 1 }));
         // Gegenprobe: Das Kennzeichen ist Teil der authentisierten Daten.
         let aad_echt = borsh::to_vec(&echt.kopf).unwrap();
         let aad_fremd = borsh::to_vec(&fremd.kopf).unwrap();
@@ -2390,8 +2430,8 @@ mod tests {
 
     /// Ein Konsensschlüssel aus fester Saat, damit ein Fehlschlag
     /// reproduzierbar ist.
-    fn konsens(n: u8) -> BlsSecretKey {
-        BlsSecretKey::key_gen(&[n; 32]).expect("Schlüsselerzeugung")
+    fn konsens(n: u8) -> Schluesselbund {
+        Schluesselbund::probe(n)
     }
 
     #[test]
@@ -2400,18 +2440,14 @@ mod tests {
         // Schlüssel hat, hat den Endpunkt, und niemand sonst. Ein
         // Gleichstandstest in NODE hält diese Ableitung mit der von
         // `MinerId` zusammen.
-        let pk = konsens(1).public_key().expect("Schlüssel");
-        let erwartet = {
-            let mut h = Sha256::new();
-            h.update(pk.0);
-            let roh: [u8; 32] = h.finalize().into();
-            Endpunkt::aus_bytes(roh)
-        };
+        // ⚑ Seit 2026-12-04 aus beiden Schlüsseln: derselbe BLS-Schlüssel
+        //   mit einem anderen ML-DSA-Schlüssel ist ein anderer Endpunkt.
+        let pk = konsens(1).kennschluessel().expect("Schlüssel");
+        let erwartet = Endpunkt::aus_bytes(myl_types::ids::MinerId::aus_schluessel(&pk).as_bytes().to_owned());
         assert_eq!(endpunkt_aus_schluessel(&pk), erwartet);
-        assert_ne!(
-            endpunkt_aus_schluessel(&konsens(2).public_key().unwrap()),
-            erwartet
-        );
+        assert_ne!(endpunkt_aus_schluessel(&konsens(2).kennschluessel().unwrap()), erwartet);
+        let anderes_pq = Kennschluessel::neu(pk.bls, konsens(2).pq.oeffentlich());
+        assert_ne!(endpunkt_aus_schluessel(&anderes_pq), erwartet);
     }
 
     /// ⚑ **3b.4: Das Verfahren ist unterschrieben und wird zuerst geprüft.**
@@ -2420,23 +2456,23 @@ mod tests {
     #[test]
     fn eine_ankuendigung_nennt_ihr_verfahren_unterschrieben() {
         let sk = konsens(1);
-        let ich = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+        let ich = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
         let schluessel = Epochenschluessel::probe(EpochId(9), [1u8; 32]);
         let echt = Epochenankuendigung::neu(&sk, &schluessel).expect("ankündigen");
         assert_eq!(echt.verfahren, VERFAHREN);
         let mut fremd = echt.clone();
-        fremd.verfahren = 2;
-        assert_eq!(fremd.pruefe(ich, EpochId(9)), Err(SitzungsFehler::UnbekanntesVerfahren { verfahren: 2 }));
+        fremd.verfahren = 1;
+        assert_eq!(fremd.pruefe(ich, EpochId(9)), Err(SitzungsFehler::UnbekanntesVerfahren { verfahren: 1 }));
         // Gegenprobe der Unterschrift: Die Bytes, über die unterschrieben
         // wurde, enthalten das Verfahren; mit einem anderen passt sie nicht.
-        let bytes = ankuendigungsbytes(2, echt.epoche, &echt.pubkey, &echt.punkt, &echt.kapselpunkt);
+        let bytes = ankuendigungsbytes(1, echt.epoche, &echt.kennschluessel(), &echt.punkt, &echt.kapselpunkt);
         assert!(!echt.pubkey.verify(&bytes, &echt.signatur));
     }
 
     #[test]
     fn eine_ankuendigung_gibt_den_punkt_erst_nach_der_pruefung_heraus() {
         let sk = konsens(1);
-        let mein_endpunkt = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+        let mein_endpunkt = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
         let schluessel = Epochenschluessel::probe(EpochId(9), [1u8; 32]);
         let ankuendigung = Epochenankuendigung::neu(&sk, &schluessel).expect("ankündigen");
         assert_eq!(ankuendigung.epoche(), EpochId(9));
@@ -2458,7 +2494,7 @@ mod tests {
         // von PeerId zu MinerId gibt es im Protokoll nirgends. Jetzt
         // genügt, was ohnehin im Pod-Pfad steht.
         let sk = konsens(1);
-        let aus_dem_pod_pfad = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+        let aus_dem_pod_pfad = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
         let ankuendigung =
             Epochenankuendigung::neu(&sk, &Epochenschluessel::probe(EpochId(9), [1u8; 32]))
                 .expect("ankündigen");
@@ -2476,7 +2512,7 @@ mod tests {
             &Epochenschluessel::probe(EpochId(9), [66u8; 32]),
         )
         .expect("ankündigen");
-        let opfer = endpunkt_aus_schluessel(&konsens(1).public_key().unwrap());
+        let opfer = endpunkt_aus_schluessel(&konsens(1).kennschluessel().unwrap());
         assert!(matches!(
             ankuendigung.pruefe(opfer, EpochId(9)),
             Err(SitzungsFehler::EndpunktPasstNicht { .. })
@@ -2489,7 +2525,7 @@ mod tests {
         // durch seinen eigenen und führte beide Seiten sonst in eine
         // Sitzung mit ihm.
         let sk = konsens(1);
-        let mein_endpunkt = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+        let mein_endpunkt = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
         let mut ankuendigung =
             Epochenankuendigung::neu(&sk, &Epochenschluessel::probe(EpochId(9), [1u8; 32]))
                 .expect("ankündigen");
@@ -2506,11 +2542,11 @@ mod tests {
         // eine ist der Hash des anderen. Genau das macht die Zuordnung
         // fälschungssicher, ohne dass jemand ein Register führen muss.
         let sk = konsens(1);
-        let mein_endpunkt = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+        let mein_endpunkt = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
         let mut ankuendigung =
             Epochenankuendigung::neu(&sk, &Epochenschluessel::probe(EpochId(9), [1u8; 32]))
                 .expect("ankündigen");
-        ankuendigung.pubkey = konsens(66).public_key().unwrap();
+        ankuendigung.pubkey = konsens(66).bls.public_key().unwrap();
         assert!(matches!(
             ankuendigung.pruefe(mein_endpunkt, EpochId(9)),
             Err(SitzungsFehler::EndpunktPasstNicht { .. })
@@ -2524,6 +2560,7 @@ mod tests {
         // passen.
         let kaputt = BlsPublicKey([0u8; BLS_PK_LEN]);
         let s = Epochenschluessel::probe(EpochId(9), [1u8; 32]);
+        let pq = konsens(1).pq;
         let ankuendigung = Epochenankuendigung {
             verfahren: VERFAHREN,
             epoche: EpochId(9),
@@ -2531,9 +2568,11 @@ mod tests {
             kapselpunkt: s.kapselpunkt(),
             pubkey: kaputt,
             signatur: BlsSignature([0u8; 96]),
+            pq_schluessel: pq.oeffentlich().clone(),
+            signatur_pq: pq.signiere(kontext::ANKUENDIGUNG, b"egal"),
         };
         assert!(matches!(
-            ankuendigung.pruefe(endpunkt_aus_schluessel(&kaputt), EpochId(9)),
+            ankuendigung.pruefe(endpunkt_aus_schluessel(&Kennschluessel::neu(kaputt, pq.oeffentlich())), EpochId(9)),
             Err(SitzungsFehler::SchluesselUngueltig)
         ));
     }
@@ -2543,7 +2582,7 @@ mod tests {
         // Sie ist echt unterschrieben und trotzdem falsch: Ohne diese
         // Prüfung wäre sie der Weg, die Rotation zurückzudrehen.
         let sk = konsens(1);
-        let mein_endpunkt = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+        let mein_endpunkt = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
         let ankuendigung =
             Epochenankuendigung::neu(&sk, &Epochenschluessel::probe(EpochId(9), [1u8; 32]))
                 .expect("ankündigen");
@@ -2561,7 +2600,7 @@ mod tests {
         // wäre zufrieden. Der Punkt aus der alten Epoche gälte dann in
         // der neuen, und das Vorwärtsgeheimnis wäre dahin.
         let sk = konsens(1);
-        let mein_endpunkt = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+        let mein_endpunkt = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
         let mut ankuendigung =
             Epochenankuendigung::neu(&sk, &Epochenschluessel::probe(EpochId(9), [1u8; 32]))
                 .expect("ankündigen");
@@ -2578,8 +2617,9 @@ mod tests {
         // Ankündigungen. Ohne Trennzeichenkette könnte eine
         // Unterschrift aus einem anderen Zusammenhang hier durchgehen.
         let sk = konsens(1);
-        let pubkey = sk.public_key().unwrap();
-        let mein_endpunkt = endpunkt_aus_schluessel(&pubkey);
+        let kenn = sk.kennschluessel().unwrap();
+        let pubkey = kenn.bls;
+        let mein_endpunkt = endpunkt_aus_schluessel(&kenn);
         let schluessel = Epochenschluessel::probe(EpochId(9), [1u8; 32]);
         let punkt = schluessel.punkt();
 
@@ -2594,7 +2634,9 @@ mod tests {
             punkt,
             kapselpunkt: schluessel.kapselpunkt(),
             pubkey,
-            signatur: sk.sign(&ohne_kennung).expect("signieren"),
+            signatur: sk.bls.sign(&ohne_kennung).expect("signieren"),
+            pq_schluessel: sk.pq.oeffentlich().clone(),
+            signatur_pq: sk.pq.signiere(kontext::ANKUENDIGUNG, &ohne_kennung),
         };
         assert!(matches!(
             gefaelscht.pruefe(mein_endpunkt, EpochId(9)),
@@ -2604,14 +2646,17 @@ mod tests {
         // vormacht: Wer ein Feld einschiebt, bekommt hier einen roten
         // Test statt einer stillen Formatänderung.
         let kapselpunkt = schluessel.kapselpunkt();
-        let msg = ankuendigungsbytes(VERFAHREN, EpochId(9), &pubkey, &punkt, &kapselpunkt);
+        let msg = ankuendigungsbytes(VERFAHREN, EpochId(9), &kenn, &punkt, &kapselpunkt);
         assert!(msg.starts_with(DST_EPOCHENPUNKT));
         // ⚑ Direkt hinter der Kennung das Verfahren (3b.4).
         assert_eq!(msg[DST_EPOCHENPUNKT.len()], VERFAHREN);
         assert_eq!(
             msg.len(),
-            DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN + 32 + KAPSELPUNKT_LEN
+            DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN + 32 + 32 + KAPSELPUNKT_LEN
         );
+        // ⚑ Hinter dem BLS-Schlüssel der Fingerabdruck des ML-DSA-Schlüssels.
+        let ab = DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN;
+        assert_eq!(&msg[ab..ab + 32], &kenn.pq[..]);
         // ⚑ Der Kapselpunkt steht **hinten und mit drin**: Ohne ihn wäre
         // der zweite Zweig des Austauschs ungedeckt, und ein Angreifer
         // könnte ihn austauschen, ohne die Signatur zu brechen.
@@ -2625,7 +2670,7 @@ mod tests {
     #[test]
     fn die_ankuendigung_ueberlebt_borsh() {
         let sk = konsens(1);
-        let mein_endpunkt = endpunkt_aus_schluessel(&sk.public_key().unwrap());
+        let mein_endpunkt = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
         let schluessel = Epochenschluessel::probe(EpochId(9), [1u8; 32]);
         let ankuendigung = Epochenankuendigung::neu(&sk, &schluessel).expect("ankündigen");
         let roh = borsh::to_vec(&ankuendigung).expect("serialisieren");
@@ -2939,5 +2984,42 @@ mod tests {
             assert!(text.len() > 20, "zu knapp: {text}");
             assert!(!text.ends_with(' '));
         }
+    }
+
+    /// ⚑ **UND (2026-12-04):** Eine Ankündigung mit gültiger BLS- und
+    /// fremder oder gekippter ML-DSA-Unterschrift trägt nicht; ein
+    /// untergeschobener ML-DSA-Schlüssel samt eigener gültiger Unterschrift
+    /// ergibt einen anderen Endpunkt. Das ist der Mittelsmann nach einem
+    /// Bruch von BLS, und er kommt nicht durch.
+    #[test]
+    fn eine_ankuendigung_braucht_beide_unterschriften() {
+        let sk = konsens(1);
+        let ich = endpunkt_aus_schluessel(&sk.kennschluessel().unwrap());
+        let s = Epochenschluessel::probe(EpochId(9), [1u8; 32]);
+        let echt = Epochenankuendigung::neu(&sk, &s).expect("ankündigen");
+        assert!(echt.pruefe(ich, EpochId(9)).is_ok());
+        let mut fremd = echt.clone();
+        fremd.signatur_pq = Epochenankuendigung::neu(&sk, &Epochenschluessel::probe(EpochId(9), [2u8; 32])).expect("a").signatur_pq;
+        assert_eq!(fremd.pruefe(ich, EpochId(9)), Err(SitzungsFehler::SignaturStimmtNicht));
+        for stelle in [0usize, 777, 4626] {
+            let mut k = echt.clone();
+            let mut b = *k.signatur_pq.bytes();
+            b[stelle] ^= 4;
+            k.signatur_pq = MlDsaSignatur::aus_bytes(&b).expect("Laenge");
+            assert_eq!(k.pruefe(ich, EpochId(9)), Err(SitzungsFehler::SignaturStimmtNicht), "Byte {stelle}");
+        }
+        // Der Mittelsmann: eigener ML-DSA-Schlüssel, eigene gültige
+        // ML-DSA-Unterschrift, die BLS-Unterschrift des Opfers (wie nach
+        // einem Bruch). Der Endpunkt passt nicht mehr.
+        let boese = konsens(66);
+        let mut mittelsmann = echt.clone();
+        mittelsmann.pq_schluessel = boese.pq.oeffentlich().clone();
+        let bytes = ankuendigungsbytes(VERFAHREN, EpochId(9), &mittelsmann.kennschluessel(), &mittelsmann.punkt, &mittelsmann.kapselpunkt);
+        mittelsmann.signatur_pq = boese.pq.signiere(kontext::ANKUENDIGUNG, &bytes);
+        mittelsmann.signatur = sk.bls.sign(&bytes).expect("BLS, wie nach einem Bruch");
+        assert!(matches!(mittelsmann.pruefe(ich, EpochId(9)), Err(SitzungsFehler::EndpunktPasstNicht { .. })));
+        // Die Größe passt unter den Deckel der Ortsleitung.
+        let roh = borsh::to_vec(&echt).expect("Borsh");
+        assert!(roh.len() <= myl_types::ortsleitung::MAX_ANKUENDIGUNG_BYTES, "{} Byte", roh.len());
     }
 }

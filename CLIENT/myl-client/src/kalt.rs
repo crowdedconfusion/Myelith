@@ -36,22 +36,27 @@
 //!   Auftrag ist nur für den Menschen am anderen Ende und wird nie gelesen.
 
 use myl_consensus::block::{Anweisung, Transaktion};
-use myl_types::bls::{BlsPublicKey, BlsSecretKey, BLS_PK_LEN};
+use myl_types::bls::{BlsPublicKey, BLS_PK_LEN};
+use myl_types::pq::{Kennschluessel, Schluesselbund};
 use myl_types::hash::Hash;
 use myl_types::ids::Address;
 
 /// Kennung und Fassung eines Auftrags.
-pub const AUFTRAG_KOPF: &str = "myelith-auftrag-1";
+///
+/// ⚑ Fassung 2 seit 2026-12-04: Der Absender ist der Kennschlüssel (BLS und
+/// Fingerabdruck des ML-DSA-Schlüssels), die Transaktion trägt beide
+/// Unterschriften. Fassung 1 wird als fremde Art abgewiesen.
+pub const AUFTRAG_KOPF: &str = "myelith-auftrag-2";
 /// Kennung und Fassung einer Unterschrift.
-pub const UNTERSCHRIFT_KOPF: &str = "myelith-unterschrift-1";
+pub const UNTERSCHRIFT_KOPF: &str = "myelith-unterschrift-2";
 
 /// Was unterschrieben werden soll, ohne Unterschrift.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Auftrag {
     /// Der Netzwert, gegen den unterschrieben wird (der Startwert der Kette).
     pub netzwert: Hash,
-    /// Der öffentliche Schlüssel des Absenders.
-    pub absender: BlsPublicKey,
+    /// Der Kennschlüssel des Absenders (BLS und Fingerabdruck des ML-DSA-Schlüssels).
+    pub absender: Kennschluessel,
     pub nonce: u64,
     pub max_gebuehr: u64,
     pub anweisung: Anweisung,
@@ -107,7 +112,7 @@ impl Auftrag {
         format!(
             "{AUFTRAG_KOPF}\nnetz {}\nabsender {}\nnonce {}\nmax_gebuehr {}\nanweisung {}\n# {}\n",
             hex(self.netzwert.as_bytes()),
-            hex(&self.absender.0),
+            crate::wallet::kennschluessel_hex(&self.absender),
             self.nonce,
             self.max_gebuehr,
             hex(&anweisung),
@@ -118,10 +123,13 @@ impl Auftrag {
     /// Aus der Textdatei.
     pub fn aus_text(text: &str) -> Result<Self, String> {
         let f = felder(text, AUFTRAG_KOPF)?;
-        let absender: [u8; BLS_PK_LEN] =
-            aus_hex(feld(&f, "absender")?).and_then(|v| v.try_into().ok()).ok_or("absender: 96 Hexzeichen erwartet")?;
-        let absender = BlsPublicKey(absender);
-        absender.validate().map_err(|_| "absender: kein gültiger Schlüssel")?;
+        let roh_absender = aus_hex(feld(&f, "absender")?).filter(|v| v.len() == BLS_PK_LEN + 32).ok_or("absender: 160 Hexzeichen erwartet")?;
+        let mut bls = [0u8; BLS_PK_LEN];
+        bls.copy_from_slice(&roh_absender[..BLS_PK_LEN]);
+        let mut pq = [0u8; 32];
+        pq.copy_from_slice(&roh_absender[BLS_PK_LEN..]);
+        let absender = Kennschluessel { bls: BlsPublicKey(bls), pq };
+        absender.bls.validate().map_err(|_| "absender: kein gültiger Schlüssel")?;
         let roh = aus_hex(feld(&f, "anweisung")?).ok_or("anweisung: Hex erwartet")?;
         let anweisung: Anweisung = borsh::from_slice(&roh).map_err(|e| format!("anweisung unlesbar: {e}"))?;
         Ok(Self {
@@ -153,8 +161,8 @@ impl Auftrag {
     }
 
     /// **Unterschreibt**, wenn der Schlüssel zum Absender gehört.
-    pub fn unterschreiben(&self, geheim: &BlsSecretKey) -> Result<Transaktion, String> {
-        let eigener = geheim.public_key().map_err(|_| "Schlüssel ungültig".to_string())?;
+    pub fn unterschreiben(&self, geheim: &Schluesselbund) -> Result<Transaktion, String> {
+        let eigener = geheim.kennschluessel().map_err(|_| "Schlüssel ungültig".to_string())?;
         if eigener != self.absender {
             return Err(format!(
                 "Dieser Schlüssel gehört zu {}, der Auftrag zu {}; es wird nichts unterschrieben.",
@@ -190,18 +198,18 @@ pub fn unterschrift_aus_text(text: &str) -> Result<(Hash, Transaktion), String> 
 mod tests {
     use super::*;
 
-    fn schluessel(n: u8) -> BlsSecretKey {
-        BlsSecretKey::aus_ausgangsmaterial(&[n; 32]).unwrap()
+    fn schluessel(n: u8) -> Schluesselbund {
+        Schluesselbund::aus_ausgangsmaterial(&[n; 32]).unwrap()
     }
 
-    fn auftrag(von: &BlsSecretKey) -> Auftrag {
+    fn auftrag(von: &Schluesselbund) -> Auftrag {
         Auftrag {
             netzwert: Hash::from_bytes([7; 32]),
-            absender: von.public_key().unwrap(),
+            absender: von.kennschluessel().unwrap(),
             nonce: 3,
             max_gebuehr: 900,
             anweisung: Anweisung::Ueberweisung {
-                nach: Address::aus_schluessel(&schluessel(9).public_key().unwrap()),
+                nach: Address::aus_schluessel(&schluessel(9).kennschluessel().unwrap()),
                 betrag: 5_000_000,
             },
         }
@@ -254,7 +262,7 @@ mod tests {
         assert!(unterschrift_aus_text(&falsch).unwrap_err().contains("trägt nicht"));
         // Betrag umgeschrieben: dito.
         let mut anders = tx.clone();
-        anders.anweisung = Anweisung::Ueberweisung { nach: Address::aus_schluessel(&schluessel(9).public_key().unwrap()), betrag: 6_000_000 };
+        anders.anweisung = Anweisung::Ueberweisung { nach: Address::aus_schluessel(&schluessel(9).kennschluessel().unwrap()), betrag: 6_000_000 };
         assert!(unterschrift_aus_text(&unterschrift_als_text(&a.netzwert, &anders)).is_err());
     }
 
@@ -262,7 +270,7 @@ mod tests {
     #[test]
     fn ein_kaputter_auftrag_wird_benannt() {
         let a = auftrag(&schluessel(1)).als_text();
-        assert!(Auftrag::aus_text(&a.replace(AUFTRAG_KOPF, "myelith-auftrag-2")).unwrap_err().contains("Kopf"));
+        assert!(Auftrag::aus_text(&a.replace(AUFTRAG_KOPF, "myelith-auftrag-1")).unwrap_err().contains("Kopf"), "Fassung 1 (nur BLS) wird abgewiesen");
         assert!(Auftrag::aus_text(&a.replace("nonce 3\n", "")).unwrap_err().contains("nonce"));
         assert!(Auftrag::aus_text(&format!("{a}nonce 4\n")).unwrap_err().contains("zweimal"));
         assert!(Auftrag::aus_text(&unterschrift_als_text(&Hash::from_bytes([0; 32]), &auftrag(&schluessel(1)).unterschreiben(&schluessel(1)).unwrap())).is_err());

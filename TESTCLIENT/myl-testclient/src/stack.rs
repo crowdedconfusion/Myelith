@@ -314,6 +314,10 @@ fn stufe_bft_runde() -> Stufe {
         {
             return Stufe::fehler("bft", "Registrierung fehlgeschlagen");
         }
+        // ⚑ Ohne ML-DSA-Schlüssel kein Mitglied des Stimmsatzes (2026-12-04).
+        if reg.pq_schluessel_eintragen(&MinerId::new([i; 32]), &myl_types::pq::MlDsaSchluessel::probe(i)).is_err() {
+            return Stufe::fehler("bft", "ML-DSA-Schlüssel nicht eingetragen");
+        }
     }
     let komitee = match select_committee(&reg, 10, &[2u8; 32]) {
         Ok(c) => c,
@@ -471,10 +475,7 @@ fn stufe_block() -> Stufe {
     // ⚑ **Unterschrieben, seit es Unterschriften gibt** (2026-08-28).
     // Eine Transaktion nennt ihren Absender nicht mehr als Feld; er
     // folgt aus dem Schlüssel, mit dem sie unterschrieben wurde.
-    let schluessel = match myl_types::bls::BlsSecretKey::key_gen(&[1u8; 32]) {
-        Ok(s) => s,
-        Err(_) => return Stufe::fehler("block", "Schlüsselerzeugung schlug fehl"),
-    };
+    let schluessel = myl_types::pq::Schluesselbund::probe(1);
     let tx = match Transaktion::signiere(
         &myl_node::kette::Kette::startwert(),
         &schluessel,
@@ -569,7 +570,7 @@ fn borsh_roundtrip(block: &Block) -> Result<usize, String> {
 fn schuldbeleg(byte: u8, segment: SegmentId) -> Result<(MinerId, Schuldbeleg), String> {
     let sk = myl_types::bls::BlsSecretKey::key_gen(&[byte; 32])
         .map_err(|e| format!("Schlüssel: {:?}", e))?;
-    let pk = sk.public_key().map_err(|e| format!("Punkt: {:?}", e))?;
+    let pk = myl_types::pq::Kennschluessel::probe(sk.public_key().map_err(|e| format!("Punkt: {:?}", e))?);
     let uebergang = myl_types::uebergang::TransitionSig {
         segment_id: segment,
         shard_index: 0,

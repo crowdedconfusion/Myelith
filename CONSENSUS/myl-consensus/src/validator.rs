@@ -98,10 +98,12 @@ impl Validator {
 /// bereit ist, oder das Netz entfernt ihn vorher auf dem geordneten Weg.
 pub fn alle_bereit_fuer(validatoren: &[Validator], stufe: Signaturstufe) -> bool {
     match stufe {
-        // Für die ersten beiden Stufen braucht es nichts: Das klassische
-        // Verfahren gilt weiter, und niemand verliert seine Stimme.
-        Signaturstufe::NurKlassisch | Signaturstufe::Beide => true,
-        Signaturstufe::NurQuantensicher => validatoren.iter().all(|v| {
+        // Für die klassische Stufe braucht es nichts.
+        Signaturstufe::NurKlassisch => true,
+        // ⚑ Seit 2026-12-04 verlangt schon `Beide` jeden Validator: Die
+        // Stufe heißt UND, und wer keinen zweiten Schlüssel hat, kann ab
+        // dann nicht mehr gültig stimmen.
+        Signaturstufe::Beide | Signaturstufe::NurQuantensicher => validatoren.iter().all(|v| {
             v.pq_pubkey
                 .as_ref()
                 .is_some_and(|k| k.verfahren().ist_quantensicher())
@@ -279,6 +281,19 @@ impl ValidatorRegistry {
     }
 
     /// Gibt einen Validator zurück.
+    /// ⚑ **Trägt den ML-DSA-87-Schlüssel eines Validators ein** (2026-12-04).
+    /// Ohne ihn ist er kein Mitglied eines [`VotingSet`]. `NotFound`, wenn
+    /// er nicht registriert ist.
+    pub fn pq_schluessel_eintragen(
+        &mut self,
+        miner_id: &MinerId,
+        schluessel: &myl_types::pq::MlDsaSchluessel,
+    ) -> Result<(), ValidatorError> {
+        let v = self.validators.get_mut(miner_id).ok_or(ValidatorError::NotFound)?;
+        v.pq_pubkey = Some(schluessel.als_pq());
+        Ok(())
+    }
+
     pub fn get_validator(&self, miner_id: &MinerId) -> Option<&Validator> {
         self.validators.get(miner_id)
     }
@@ -398,6 +413,10 @@ pub struct VotingMember {
     pub pubkey: BlsPublicKey,
     /// Stimmgewicht in dieser Epoche.
     pub weight: u64,
+    /// ⚑ **Der ML-DSA-87-Schlüssel** (2026-12-04, E8a): Gegen ihn wird das
+    /// zweite Bein jeder Stimme geprüft. Pflicht, kein `Option`: Ein Mitglied
+    /// ohne ihn könnte keine Stimme abgeben, die trägt.
+    pub pq_schluessel: myl_types::pq::MlDsaSchluessel,
 }
 
 /// Die stimmberechtigte Menge einer BFT-Runde.
@@ -432,12 +451,21 @@ impl VotingSet {
                 .get_validator(miner_id)
                 .ok_or(ValidatorError::NotFound)?;
             let weight = validator.voting_weight(epoch);
+            // ⚑ Ohne ML-DSA-Schlüssel kein Mitglied (2026-12-04): Seine
+            //   Stimmen trügen nie, und sein Gewicht zählte doch zur Summe.
+            let pq_schluessel = validator
+                .pq_pubkey
+                .as_ref()
+                .filter(|k| k.verfahren() == myl_types::pq::Signaturverfahren::MlDsa87)
+                .and_then(|k| myl_types::pq::MlDsaSchluessel::aus_bytes(k.bytes()).ok())
+                .ok_or(ValidatorError::NotFound)?;
             total_weight += weight as u128;
             members.insert(
                 *miner_id,
                 VotingMember {
                     pubkey: validator.pubkey,
                     weight,
+                    pq_schluessel,
                 },
             );
         }
@@ -484,6 +512,11 @@ impl VotingSet {
     /// Öffentlicher Schlüssel eines Mitglieds.
     pub fn pubkey(&self, miner_id: &MinerId) -> Option<&BlsPublicKey> {
         self.members.get(miner_id).map(|m| &m.pubkey)
+    }
+
+    /// ML-DSA-87-Schlüssel eines Mitglieds.
+    pub fn pq_schluessel(&self, miner_id: &MinerId) -> Option<&myl_types::pq::MlDsaSchluessel> {
+        self.members.get(miner_id).map(|m| &m.pq_schluessel)
     }
 
     /// Stimmgewicht eines Mitglieds (0 für Nichtmitglieder).
@@ -556,7 +589,7 @@ mod tests {
             registration_epoch: 0,
             history: InferenceHistory::default(),
             pq_pubkey: pq.then(|| {
-                PqPublicKey::neu(Signaturverfahren::MlDsa65, vec![byte; 1952])
+                PqPublicKey::neu(Signaturverfahren::MlDsa87, vec![byte; 2592])
                     .expect("Schlüssel")
             }),
         }
@@ -582,14 +615,18 @@ mod tests {
         );
     }
 
-    /// Die ersten beiden Stufen verlangen nichts: Das klassische
-    /// Verfahren gilt weiter, niemand verliert seine Stimme.
+    /// Nur die klassische Stufe verlangt nichts. ⚑ `Beide` heißt UND und
+    /// verlangt deshalb schon jeden Validator (seit 2026-12-04).
     #[test]
-    fn die_ersten_beiden_stufen_verlangen_keine_bereitschaft() {
+    fn nur_die_klassische_stufe_verlangt_keine_bereitschaft() {
         let keiner: Vec<Validator> = (0..3).map(|i| val(i, false)).collect();
         assert!(alle_bereit_fuer(&keiner, Signaturstufe::NurKlassisch));
-        assert!(alle_bereit_fuer(&keiner, Signaturstufe::Beide));
+        assert!(!alle_bereit_fuer(&keiner, Signaturstufe::Beide));
         assert!(!alle_bereit_fuer(&keiner, Signaturstufe::NurQuantensicher));
+        let mut gemischt: Vec<Validator> = (0..3).map(|i| val(i, true)).collect();
+        assert!(alle_bereit_fuer(&gemischt, Signaturstufe::Beide));
+        gemischt.push(val(9, false));
+        assert!(!alle_bereit_fuer(&gemischt, Signaturstufe::Beide), "einer ohne Schluessel haelt auch `Beide` auf");
     }
 
     /// ⚑ Ein Schlüssel des **klassischen** Verfahrens im
@@ -646,8 +683,21 @@ mod tests {
             registry
                 .register(test_miner(i), test_pubkey(i), &test_pop(i), MIN_STAKE, 5)
                 .unwrap();
+            registry.pq_schluessel_eintragen(&test_miner(i), &myl_types::pq::MlDsaSchluessel::probe(i)).unwrap();
         }
         registry
+    }
+
+    /// ⚑ Ein Validator ohne ML-DSA-Schlüssel wird kein Mitglied: Seine
+    /// Stimmen trügen nie, und sein Gewicht zählte doch (2026-12-04).
+    #[test]
+    fn ohne_pq_schluessel_kein_mitglied() {
+        let mut registry = ValidatorRegistry::new();
+        for i in 0..28 {
+            registry.register(test_miner(i), test_pubkey(i), &test_pop(i), MIN_STAKE, 5).unwrap();
+        }
+        let committee = select_committee(&registry, 10, &seed(1)).unwrap();
+        assert!(matches!(VotingSet::for_producers(&registry, &committee, 10), Err(ValidatorError::NotFound)));
     }
 
     #[test]
@@ -977,7 +1027,7 @@ mod tests {
                 test_miner(i),
                 VotingMember {
                     pubkey: test_pubkey(i),
-                    weight: 100,
+                    weight: 100, pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
                 },
             );
         }

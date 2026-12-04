@@ -20,9 +20,17 @@
 //! einen [`Zeugenkopf`] mit Höhe, Blockhash und den Hashes aller Stücke;
 //! jedes Stück trägt ihn und ist für sich prüfbar. Weitergeleitet wird nur,
 //! was ein bekannter Erzeuger unterschrieben hat (das prüft der Knoten).
+//!
+//! ⚑ **Nur BLS, bewusst** (2026-12-04): Die Unterschrift schützt hier die
+//! Lebendigkeit, nicht die Sicherheit (oben). Der Kopf trägt den
+//! [`myl_types::pq::Kennschluessel`], damit die Kennung des Erzeugers stimmt;
+//! eine zweite Unterschrift von 4 627 Byte in **jedem** Stück wäre ein hoher
+//! Preis für einen Schutz, den nach einem BLS-Bruch die Prüfung des Zeugen
+//! gegen die eigene Wurzel ohnehin leistet.
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use myl_types::bls::{BlsPublicKey, BlsSignature};
+use myl_types::bls::BlsSignature;
+use myl_types::pq::Kennschluessel;
 use myl_types::{Hash, MinerId};
 use std::collections::BTreeMap;
 
@@ -45,8 +53,8 @@ pub struct Zeugenkopf {
     pub blockhash: Hash,
     /// SHA-256 je Stück, in ihrer Folge.
     pub stuecke: Vec<Hash>,
-    /// Der Schlüssel des Erzeugers.
-    pub schluessel: BlsPublicKey,
+    /// Der Kennschlüssel des Erzeugers.
+    pub schluessel: Kennschluessel,
     /// Die Unterschrift über [`Zeugenkopf::nachricht`].
     pub signatur: BlsSignature,
 }
@@ -71,7 +79,7 @@ impl Zeugenkopf {
     /// Aufrufer.
     pub fn traegt(&self) -> bool {
         (1..=ZEUGENSTUECKE_HOECHSTENS).contains(&self.stuecke.len())
-            && self.schluessel.verify(&Self::nachricht(self.hoehe, &self.blockhash, &self.stuecke), &self.signatur)
+            && self.schluessel.bls.verify(&Self::nachricht(self.hoehe, &self.blockhash, &self.stuecke), &self.signatur)
     }
 
     /// Der Hash des Kopfes (für Zwischenspeicher).
@@ -105,7 +113,7 @@ pub fn zerlegen(
     hoehe: u64,
     blockhash: Hash,
     zeuge: &[u8],
-    schluessel: BlsPublicKey,
+    schluessel: Kennschluessel,
     signieren: impl FnOnce(&[u8]) -> Option<BlsSignature>,
 ) -> Option<Vec<Zeugenstueck>> {
     let teile: Vec<&[u8]> = if zeuge.is_empty() { vec![zeuge] } else { zeuge.chunks(ZEUGENSTUECK_BYTES).collect() };
@@ -181,7 +189,7 @@ impl Zeugensammler {
     /// Nimmt ein geprüftes Stück auf; ist der Zeuge damit vollständig, kommt
     /// er heraus (Höhe, Blockhash, Bytes, Unterzeichner) und wird nicht mehr
     /// gehalten.
-    pub fn aufnehmen(&mut self, s: Zeugenstueck) -> Option<(u64, Hash, Vec<u8>, BlsPublicKey)> {
+    pub fn aufnehmen(&mut self, s: Zeugenstueck) -> Option<(u64, Hash, Vec<u8>, Kennschluessel)> {
         if !s.passt() {
             return None;
         }
@@ -279,8 +287,12 @@ mod tests {
         BlsSecretKey::key_gen(&[b; 32]).expect("Schlüssel")
     }
 
+    fn kenn(sk: &BlsSecretKey) -> Kennschluessel {
+        Kennschluessel::probe(sk.public_key().unwrap())
+    }
+
     fn stuecke(sk: &BlsSecretKey, hoehe: u64, zeuge: &[u8]) -> Vec<Zeugenstueck> {
-        zerlegen(hoehe, Hash::sha256(&hoehe.to_le_bytes()), zeuge, sk.public_key().unwrap(), |m| sk.sign(m).ok())
+        zerlegen(hoehe, Hash::sha256(&hoehe.to_le_bytes()), zeuge, kenn(sk), |m| sk.sign(m).ok())
             .expect("zerlegt")
     }
 
@@ -294,7 +306,7 @@ mod tests {
         let mut s = stuecke(&sk, 5, &zeuge);
         assert_eq!(s.len(), 3);
         assert!(s.iter().all(|t| t.passt() && t.kopf.traegt()));
-        assert_eq!(s[0].kopf.erzeuger(), MinerId::aus_schluessel(&sk.public_key().unwrap()));
+        assert_eq!(s[0].kopf.erzeuger(), MinerId::aus_schluessel(&kenn(&sk)));
         let mut falsch = s[1].clone();
         falsch.bytes[0] ^= 1;
         assert!(!falsch.passt());
@@ -323,7 +335,7 @@ mod tests {
         for i in 0..(KOEPFE_JE_HOEHE as u8 + 2) {
             let mut z = gross.clone();
             z[0] = i;
-            let s = zerlegen(9, Hash::sha256(&[i]), &z, sk.public_key().unwrap(), |m| sk.sign(m).ok()).unwrap();
+            let s = zerlegen(9, Hash::sha256(&[i]), &z, kenn(&sk), |m| sk.sign(m).ok()).unwrap();
             let _ = sammler.aufnehmen(s[0].clone());
         }
         assert!(sammler.offen.len() <= KOEPFE_JE_HOEHE);
@@ -335,7 +347,7 @@ mod tests {
         let mut sammler = Zeugensammler::neu(64 << 20);
         let echt = stuecke(&sk, 11, b"echt");
         let zweiteilig = |b: &[u8]| {
-            zerlegen(11, Hash::sha256(b), &vec![1; ZEUGENSTUECK_BYTES + 1], sk.public_key().unwrap(), |m| sk.sign(m).ok()).unwrap()
+            zerlegen(11, Hash::sha256(b), &vec![1; ZEUGENSTUECK_BYTES + 1], kenn(&sk), |m| sk.sign(m).ok()).unwrap()
         };
         let _ = sammler.aufnehmen(zweiteilig(b"a")[0].clone());
         let _ = sammler.aufnehmen(zweiteilig(b"b")[0].clone());
@@ -343,7 +355,7 @@ mod tests {
         sammler.bis_vergessen(11);
         for b in 20..24u8 {
             let fremd = schluessel(b);
-            let mut s = zerlegen(11, Hash::sha256(&[b]), &vec![b; ZEUGENSTUECK_BYTES + 1], fremd.public_key().unwrap(), |m| fremd.sign(m).ok()).unwrap();
+            let mut s = zerlegen(11, Hash::sha256(&[b]), &vec![b; ZEUGENSTUECK_BYTES + 1], kenn(&fremd), |m| fremd.sign(m).ok()).unwrap();
             let _ = sammler.aufnehmen(s.remove(0));
         }
         assert_eq!(sammler.offen.len(), KOEPFE_JE_HOEHE);
@@ -356,18 +368,18 @@ mod tests {
         for b in [b"a", b"b"] {
             let mut z = vec![1u8; ZEUGENSTUECK_BYTES + 1];
             z[0] = b[0];
-            let _ = sammler.aufnehmen(zerlegen(12, bekannt, &z, sk.public_key().unwrap(), |m| sk.sign(m).ok()).unwrap().remove(0));
+            let _ = sammler.aufnehmen(zerlegen(12, bekannt, &z, kenn(&sk), |m| sk.sign(m).ok()).unwrap().remove(0));
         }
         assert_eq!(sammler.offen.len(), 1, "derselbe Unterzeichner, bekannter Block");
         // Ein zweiter Unterzeichner mit drei Stücken: Es fehlen die Lücken
         // beider Köpfe, nicht nur die des ersten.
         let zweiter = schluessel(30);
         let _ = sammler.aufnehmen(
-            zerlegen(12, bekannt, &vec![2u8; 2 * ZEUGENSTUECK_BYTES + 1], zweiter.public_key().unwrap(), |m| zweiter.sign(m).ok())
+            zerlegen(12, bekannt, &vec![2u8; 2 * ZEUGENSTUECK_BYTES + 1], kenn(&zweiter), |m| zweiter.sign(m).ok())
                 .unwrap()
                 .remove(0),
         );
         assert_eq!(sammler.fehlende(&bekannt), Some(vec![1, 2]));
-        assert!(zerlegen(1, Hash::sha256(b"x"), &vec![0u8; ZEUGENSTUECK_BYTES * (ZEUGENSTUECKE_HOECHSTENS + 1)], sk.public_key().unwrap(), |m| sk.sign(m).ok()).is_none());
+        assert!(zerlegen(1, Hash::sha256(b"x"), &vec![0u8; ZEUGENSTUECK_BYTES * (ZEUGENSTUECKE_HOECHSTENS + 1)], kenn(&sk), |m| sk.sign(m).ok()).is_none());
     }
 }

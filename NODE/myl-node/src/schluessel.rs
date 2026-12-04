@@ -38,6 +38,13 @@
 //! entsteht nur über `key_gen(ikm)`; das ist deterministisch, also ist
 //! die Saat der Schlüssel.
 //!
+//! ⚑ **Seit 2026-12-04 zwei Schlüssel aus demselben Material** (E8a): BLS wie
+//! bisher, dazu ML-DSA-87 aus `SHA3-256(Trennzeichen ‖ Material)`
+//! (`myl_types::pq::Schluesselbund::aus_ausgangsmaterial`). Das Format der
+//! Datei bleibt; jede bestehende Datei trägt ihren ML-DSA-Schlüssel schon.
+//! Aus dem BLS-Skalar folgt die ML-DSA-Saat nicht: Wer BLS bricht, hat den
+//! Skalar, nicht das Material.
+//!
 //! Die Datei wird mit Rechten `0600` geschrieben, und
 //! [`Konsensschluessel::aus_datei`] **weigert sich**, eine Datei zu
 //! lesen, die für Gruppe oder Welt zugänglich ist. Ein geheimer
@@ -49,6 +56,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use myl_types::bls::{BlsProofOfPossession, BlsPublicKey, BlsSecretKey, BlsSignature};
+use myl_types::pq::{Doppelschluessel, Kennschluessel, MlDsaGeheimnis, MlDsaSchluessel, MlDsaSignatur, Schluesselbund};
 use myl_types::hash::Hash;
 use myl_types::ids::MinerId;
 
@@ -145,7 +153,7 @@ impl std::error::Error for SchluesselFehler {}
 /// [`Konsensschluessel::signiere`].
 #[derive(Clone)]
 pub struct Konsensschluessel {
-    geheim: BlsSecretKey,
+    geheim: Schluesselbund,
     oeffentlich: BlsPublicKey,
     herkunft: Herkunft,
 }
@@ -165,12 +173,13 @@ impl std::fmt::Debug for Konsensschluessel {
 
 /// Die Botschaft hinter [`Konsensschluessel::saatgeheimnis`]; ein eigenes
 /// Praefix, das keine andere signierte Botschaft traegt.
-const SAATGEHEIMNIS_BOTSCHAFT: &[u8] = b"myl-saatgeheimnis-v1: nie veroeffentlichen";
+const SAATGEHEIMNIS_BOTSCHAFT: &[u8] = b"myl-saatgeheimnis-v2: nie veroeffentlichen";
 
 impl Konsensschluessel {
     fn aus_ikm(ikm: &[u8], herkunft: Herkunft) -> Result<Self, SchluesselFehler> {
-        let geheim = BlsSecretKey::aus_ausgangsmaterial(ikm).map_err(|_| SchluesselFehler::Bls("key_gen"))?;
+        let geheim = Schluesselbund::aus_ausgangsmaterial(ikm).map_err(|_| SchluesselFehler::Bls("key_gen"))?;
         let oeffentlich = geheim
+            .bls
             .public_key()
             .map_err(|_| SchluesselFehler::Bls("public_key"))?;
         Ok(Self {
@@ -180,17 +189,29 @@ impl Konsensschluessel {
         })
     }
 
-    /// **Liest einen Schlüssel als Hex aus einer Röhre**: die 32 Bytes eines
-    /// entsperrten Keystores, eine Zeile.
+    /// **Liest einen Schlüssel als Hex aus einer Röhre**: die 32 Bytes des
+    /// BLS-Skalars eines entsperrten Keystores, dahinter die 32 Bytes der
+    /// ML-DSA-Saat, eine Zeile (128 Hexzeichen).
+    ///
+    /// ⚑ **Seit 2026-12-04 beide, und nur der Skalar reicht nicht:** Aus dem
+    /// Skalar darf die ML-DSA-Saat nicht folgen (wer BLS bricht, hätte sonst
+    /// beide), also muss sie mitkommen.
     pub fn aus_eingabe(ein: &mut impl std::io::BufRead) -> Result<Self, SchluesselFehler> {
         let kein = || SchluesselFehler::KeinSchluessel { pfad: "-".into() };
         let mut zeile = zeroize::Zeroizing::new(String::new());
         ein.read_line(&mut zeile).map_err(|_| kein())?;
         let wort = zeile.trim();
-        let b: Vec<u8> = (0..wort.len() / 2).map_while(|i| u8::from_str_radix(wort.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
-        let bytes: [u8; 32] = if wort.len() == 64 { b.try_into().map_err(|_| kein())? } else { return Err(kein()) };
-        let geheim = BlsSecretKey::aus_geheimen_bytes(bytes).map_err(|_| SchluesselFehler::Bls("aus_geheimen_bytes"))?;
-        let oeffentlich = geheim.public_key().map_err(|_| SchluesselFehler::Bls("public_key"))?;
+        if wort.len() != 128 {
+            return Err(kein());
+        }
+        let b: zeroize::Zeroizing<Vec<u8>> =
+            zeroize::Zeroizing::new((0..wort.len() / 2).map_while(|i| u8::from_str_radix(wort.get(i * 2..i * 2 + 2)?, 16).ok()).collect());
+        let (Ok(skalar), Ok(saat)) = (<[u8; 32]>::try_from(&b[..32.min(b.len())]), <[u8; 32]>::try_from(&b[32.min(b.len())..])) else {
+            return Err(kein());
+        };
+        let bls = BlsSecretKey::aus_geheimen_bytes(skalar).map_err(|_| SchluesselFehler::Bls("aus_geheimen_bytes"))?;
+        let oeffentlich = bls.public_key().map_err(|_| SchluesselFehler::Bls("public_key"))?;
+        let geheim = Schluesselbund::neu(bls, MlDsaGeheimnis::aus_saat(&saat));
         Ok(Self { geheim, oeffentlich, herkunft: Herkunft::Datei })
     }
 
@@ -264,9 +285,24 @@ impl Konsensschluessel {
         self.oeffentlich
     }
 
-    /// Die Kennung: `sha256(pubkey)`, wie in [`crate::genesis`].
+    /// Der öffentliche ML-DSA-87-Schlüssel.
+    pub fn pq_oeffentlich(&self) -> &MlDsaSchluessel {
+        self.geheim.pq.oeffentlich()
+    }
+
+    /// Der Kennschlüssel: BLS und Fingerabdruck des ML-DSA-Schlüssels.
+    pub fn kennschluessel(&self) -> Kennschluessel {
+        Kennschluessel::neu(self.oeffentlich, self.pq_oeffentlich())
+    }
+
+    /// Beide öffentlichen Schlüssel, ganz.
+    pub fn doppelschluessel(&self) -> Doppelschluessel {
+        Doppelschluessel { bls: self.oeffentlich, pq: self.pq_oeffentlich().clone() }
+    }
+
+    /// Die Kennung: aus beiden Schlüsseln (`myl_types::pq::Kennschluessel`).
     pub fn kennung(&self) -> MinerId {
-        MinerId::aus_schluessel(&self.oeffentlich)
+        MinerId::aus_schluessel(&self.kennschluessel())
     }
 
     /// Woher dieser Schlüssel stammt.
@@ -277,6 +313,7 @@ impl Konsensschluessel {
     /// Der Besitznachweis für die Genesis-Datei (Fund 27).
     pub fn besitznachweis(&self) -> Result<BlsProofOfPossession, SchluesselFehler> {
         self.geheim
+            .bls
             .prove_possession()
             .map_err(|_| SchluesselFehler::Bls("prove_possession"))
     }
@@ -318,7 +355,7 @@ impl Konsensschluessel {
         &self,
         zusage: &mut myl_types::zusage::Kapazitaetszusage,
     ) -> Result<(), SchluesselFehler> {
-        zusage.signiere(&self.geheim).map_err(|_| SchluesselFehler::Bls("zusage"))
+        zusage.signiere(&self.geheim.bls).map_err(|_| SchluesselFehler::Bls("zusage"))
     }
 
     /// ⚑ **Ein Fristzeugnis über eine eigene Messung** (6.8, 2026-10-22).
@@ -329,25 +366,31 @@ impl Konsensschluessel {
         gemeldeter: &MinerId,
         gemessen_us: u64,
     ) -> Result<myl_types::fristmeldung::Fristzeugnis, SchluesselFehler> {
-        myl_types::fristmeldung::Fristzeugnis::neu(&self.geheim, self.kennung(), epoche, pod, gemeldeter, gemessen_us)
+        myl_types::fristmeldung::Fristzeugnis::neu(&self.geheim.bls, self.kennung(), epoche, pod, gemeldeter, gemessen_us)
             .map_err(|_| SchluesselFehler::Bls("fristzeugnis"))
     }
 
-    /// ⚑ **Das Geheimnis fuer die Saat** (2026-11-03): die eigene Signatur
-    /// ueber eine feste Botschaft, gehasht. BLS ist eindeutig, also kommt
-    /// nach jedem Neustart dasselbe heraus, und bilden kann es nur, wer den
-    /// Schluessel haelt. Die Botschaft wird nirgends sonst signiert, und die
-    /// Signatur verlaesst diese Funktion nicht; der geheime Teil bleibt, wo
-    /// er ist. Daraus leitet `crate::saatdienst` Polynom und
-    /// Entschluesselungsschluessel ab.
+    /// ⚑ **Das Geheimnis fuer die Saat** (2026-11-03): nach jedem Neustart
+    /// dasselbe, und bilden kann es nur, wer den Schluessel haelt. Daraus
+    /// leitet `crate::saatdienst` Polynom und Entschluesselungsschluessel ab.
+    ///
+    /// ⚑ **Seit 2026-12-04 aus der ML-DSA-Saat, nicht mehr aus einer
+    /// BLS-Signatur** (`v2`): Eine BLS-Signatur ueber eine feste Botschaft
+    /// kann nach einem Bruch von BLS jeder berechnen, der den oeffentlichen
+    /// Schluessel kennt; das Geheimnis waere dann keines. Jetzt
+    /// `SHA3-256(Botschaft ‖ ML-DSA-Saat)`, ein Hash eines Geheimnisses, das
+    /// diesen Typ nicht verlaesst.
     pub fn saatgeheimnis(&self) -> Result<[u8; 32], SchluesselFehler> {
-        let sig = self.geheim.sign(SAATGEHEIMNIS_BOTSCHAFT).map_err(|_| SchluesselFehler::Bls("saatgeheimnis"))?;
-        Ok(*Hash::sha256(&sig.0).as_bytes())
+        use sha3::Digest;
+        let mut h = sha3::Sha3_256::new();
+        h.update(SAATGEHEIMNIS_BOTSCHAFT);
+        h.update(self.geheim.pq.saat());
+        Ok(h.finalize().into())
     }
 
     /// Die Konto-Adresse zu diesem Schlüssel.
     pub fn adresse(&self) -> myl_types::ids::Address {
-        myl_types::ids::Address::aus_schluessel(&self.oeffentlich)
+        myl_types::ids::Address::aus_schluessel(&self.kennschluessel())
     }
 
     /// Der Endpunkt dieses Knotens: der Hash des öffentlichen Teils.
@@ -355,7 +398,7 @@ impl Konsensschluessel {
     /// ⚑ **Dieselbe Zahl, die ein Shard als `--knoten` erwartet.** Sie
     /// steht hier und wird nicht an zwei Stellen gebildet.
     pub fn endpunkt(&self) -> myl_siegel::Endpunkt {
-        myl_siegel::endpunkt_aus_schluessel(&self.oeffentlich)
+        myl_siegel::endpunkt_aus_schluessel(&self.kennschluessel())
     }
 
     /// Baut die unterschriebene Epochenankündigung für diesen Knoten
@@ -382,8 +425,33 @@ impl Konsensschluessel {
 
     pub fn signiere(&self, botschaft: &[u8]) -> Result<BlsSignature, SchluesselFehler> {
         self.geheim
+            .bls
             .sign(botschaft)
             .map_err(|_| SchluesselFehler::Bls("sign"))
+    }
+
+    /// ⚑ **Unterschreibt mit ML-DSA-87** im Kontext `kontext`
+    /// (`myl_types::pq::kontext`), deterministisch (2026-12-04).
+    pub fn signiere_pq(&self, kontext: &'static [u8], botschaft: &[u8]) -> MlDsaSignatur {
+        self.geheim.pq.signiere(kontext, botschaft)
+    }
+
+    /// ⚑ **Die Unterschrift des Erzeugers unter `nachricht`, mit beiden
+    /// Schlüsseln** (E8a C2).
+    pub fn erzeugerunterschrift(&self, nachricht: &[u8]) -> Result<myl_consensus::block::Erzeugerunterschrift, SchluesselFehler> {
+        myl_consensus::block::Erzeugerunterschrift::neu(&self.geheim, nachricht).map_err(|_| SchluesselFehler::Bls("erzeuger"))
+    }
+
+    /// ⚑ **Eine Prüfpunktstimme mit beiden Schlüsseln** (E8a C1).
+    pub fn pruefpunktstimme(
+        &self,
+        hoehe: u64,
+        block_hash: Hash,
+        bindung: Hash,
+        quelle: myl_consensus::pruefpunkt::Quelle,
+    ) -> Result<myl_consensus::pruefpunkt::Pruefpunktstimme, SchluesselFehler> {
+        myl_consensus::pruefpunkt::Pruefpunktstimme::unterschreiben(hoehe, block_hash, bindung, quelle, self.kennung(), &self.geheim)
+            .map_err(|_| SchluesselFehler::Bls("pruefpunkt"))
     }
 
     /// Die Zeile, die dieser Schlüssel in einer Genesis-Datei ergäbe.
@@ -401,10 +469,11 @@ impl Konsensschluessel {
             s
         };
         Ok(format!(
-            "validator {} {} {}",
+            "validator {} {} {} {}",
             hex(&self.oeffentlich.0),
             hex(&pop.0),
-            stake
+            stake,
+            hex(self.pq_oeffentlich().bytes())
         ))
     }
 }
@@ -636,9 +705,14 @@ mod tests {
     #[test]
     fn ein_schluessel_kommt_ueber_die_roehre() {
         let k = BlsSecretKey::key_gen(&[9u8; 32]).unwrap();
-        let hex: String = k.geheime_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let saat = [5u8; 32];
+        let hex: String = k.geheime_bytes().iter().chain(&saat).map(|b| format!("{b:02x}")).collect();
         let g = Konsensschluessel::aus_eingabe(&mut format!("{hex}\n").as_bytes()).unwrap();
         assert_eq!(g.oeffentlich(), k.public_key().unwrap());
+        assert_eq!(g.pq_oeffentlich(), MlDsaGeheimnis::aus_saat(&saat).oeffentlich(), "die ML-DSA-Saat kommt mit");
+        // ⚑ Nur der Skalar reicht seit 2026-12-04 nicht mehr.
+        let nur_skalar: String = k.geheime_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(Konsensschluessel::aus_eingabe(&mut format!("{nur_skalar}\n").as_bytes()).is_err());
         for falsch in ["", "zz\n", "00\n", &"f".repeat(64)] {
             assert!(Konsensschluessel::aus_eingabe(&mut falsch.as_bytes()).is_err(), "{falsch}");
         }
@@ -656,7 +730,7 @@ mod tests {
         let pfad = verz.join("wallet.key");
         myl_types::geheimdatei::schreiben(&pfad, format!("{DATEIKOPF}\n{text}\n").as_bytes()).expect("schreiben");
         let k = Konsensschluessel::aus_datei(&pfad).expect("lesen");
-        let erwartet = BlsSecretKey::aus_ausgangsmaterial(&seed).expect("Seed").public_key().expect("pk");
+        let erwartet = Schluesselbund::aus_ausgangsmaterial(&seed).expect("Seed").kennschluessel().expect("pk");
         assert_eq!(k.adresse(), myl_types::ids::Address::aus_schluessel(&erwartet));
         assert!(hex_ikm(&"ab".repeat(48)).is_none(), "48 Bytes wurden angenommen");
         let _ = std::fs::remove_dir_all(&verz);
@@ -761,7 +835,7 @@ mod tests {
         // Schlüssel als der, mit dem hier signiert wird.
         let hier = Konsensschluessel::probe("alpha").expect("hier");
         let dort = crate::validatorsatz::probe_schluessel("alpha").expect("dort");
-        assert_eq!(hier.oeffentlich(), dort.public_key().unwrap());
+        assert_eq!(hier.kennschluessel(), dort.kennschluessel().unwrap());
         assert_eq!(
             hier.kennung(),
             crate::validatorsatz::probe_kennung("alpha").unwrap()

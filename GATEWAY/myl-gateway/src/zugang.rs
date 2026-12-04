@@ -65,7 +65,8 @@
 //! ausgeglichen; was `blst` intern tut, ist nicht Gegenstand dieser
 //! Zusicherung, und das gehört gesagt statt behauptet.
 
-use myl_types::bls::{BlsPublicKey, BlsSignature};
+use myl_types::bls::BlsSignature;
+use myl_types::pq::Kennschluessel;
 use myl_types::hash::Hash;
 use myl_types::ids::{Address, EpochId, SitzungId};
 use myl_types::sitzung::{Sitzungskontrakt, Sitzungszustand, Vorhaben, Waehrung};
@@ -86,8 +87,10 @@ pub struct Zugangsanfrage {
     ///
     /// ⚑ **Er muss mitkommen**, weil `Sitzungskontrakt::agent` eine
     /// Adresse ist und aus einem Hash kein Schlüssel folgt. Siehe den
-    /// Modulkopf.
-    pub schluessel: BlsPublicKey,
+    /// Modulkopf. Seit 2026-12-04 der Kennschlüssel (BLS und Fingerabdruck
+    /// des ML-DSA-Schlüssels), aus dem die Adresse folgt; unterschrieben wird
+    /// hier weiter nur mit BLS.
+    pub schluessel: Kennschluessel,
     /// Die laufende Nummer dieses Handelnden.
     ///
     /// ⚑ **Gegen Wiedereinspielung.** Ohne sie wäre eine einmal
@@ -174,6 +177,7 @@ pub fn pruefe_zugang(
     let botschaft = zugangsbotschaft(anfrage.sitzung, anfrage.nummer, jetzt, rumpf);
     let unterschrift_gilt = anfrage
         .schluessel
+        .bls
         .verify(&botschaft, &anfrage.unterschrift);
 
     // ⚑ **Ohne Kontrakt wird gegen einen leeren gerechnet**, nicht
@@ -229,7 +233,7 @@ pub struct Anfragehuelle {
 #[derive(Debug, Clone, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ZugangsanfrageRoh {
     pub sitzung: SitzungId,
-    pub schluessel: BlsPublicKey,
+    pub schluessel: Kennschluessel,
     pub nummer: u64,
     pub unterschrift: BlsSignature,
 }
@@ -647,8 +651,8 @@ mod tests {
         BlsSecretKey::key_gen(&[b.wrapping_add(1); 32]).expect("Schluessel")
     }
 
-    fn oeffentlich(b: u8) -> BlsPublicKey {
-        geheim(b).public_key().expect("gueltiger Punkt")
+    fn oeffentlich(b: u8) -> Kennschluessel {
+        Kennschluessel::probe(geheim(b).public_key().expect("gueltiger Punkt"))
     }
 
     fn kontrakt_fuer(agent: u8) -> Sitzungskontrakt {
@@ -733,8 +737,8 @@ mod tests {
         let mut k = kontrakt_fuer(7);
         k.credits.einzellimit = 5_000;
         let rahmen = Anfragerahmen { jetzt: EpochId(1), sitzung: k.adresse(), credits: 0, modell: myl_types::hash::Hash::sha256(b"m") };
-        let frei = Vollmacht::ausstellen(&sk, vec![Vorbehalt::NurSitzung(k.adresse())], [4u8; 32]).expect("ausstellen");
-        let knapp = Vollmacht::ausstellen(&sk, vec![Vorbehalt::NurSitzung(k.adresse()), Vorbehalt::HoechstensCredits(777)], [4u8; 32])
+        let frei = Vollmacht::ausstellen(&sk, &oeffentlich(7).pq, vec![Vorbehalt::NurSitzung(k.adresse())], [4u8; 32]).expect("ausstellen");
+        let knapp = Vollmacht::ausstellen(&sk, &oeffentlich(7).pq, vec![Vorbehalt::NurSitzung(k.adresse()), Vorbehalt::HoechstensCredits(777)], [4u8; 32])
             .expect("ausstellen");
         let mit = |g: Option<u64>| Zugangsstelle::neu(MitGuthaben(k.clone(), g));
         // Das Guthaben begrenzt.
@@ -769,7 +773,7 @@ mod tests {
         let sk = geheim(7);
         let k = kontrakt_fuer(7);
         let rahmen = Anfragerahmen { jetzt: EpochId(1), sitzung: k.adresse(), credits: 0, modell: myl_types::hash::Hash::sha256(b"m") };
-        let v = Vollmacht::ausstellen(&sk, vec![Vorbehalt::NurSitzung(k.adresse())], [4u8; 32]).expect("ausstellen");
+        let v = Vollmacht::ausstellen(&sk, &oeffentlich(7).pq, vec![Vorbehalt::NurSitzung(k.adresse())], [4u8; 32]).expect("ausstellen");
         let stelle = std::sync::Mutex::new(Zugangsstelle::neu(MitGuthaben(k.clone(), Some(100))));
         let erste = Zusage::geben(&stelle, &v, &rahmen, 80);
         assert_eq!(erste.betrag, 80);

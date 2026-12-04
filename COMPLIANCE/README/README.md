@@ -1,7 +1,7 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.10.4
-> **Datum:** 2026-11-25
+> **Version:** 0.11.0
+> **Datum:** 2026-12-04
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
 > der [Selbsteinschätzung](../de/Selbsteinschaetzung.md). Offen: ein
@@ -46,6 +46,12 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.11.0 (2026-12-04): Die Testvektoren von NIST und die quantensicheren Kisten
+
+- **Neu in `fremdkomponenten.json` (Daten, mitgeliefert):** ein Auszug der NIST-ACVP-Testvektoren für ML-DSA-87, SLH-DSA-SHAKE-256s und ML-KEM-1024 in `CLIENT/myl-freigabe/tests/acvp` und `NETWORKING/myl-siegel/tests/acvp`. Der Hinweis von NIST verlangt, ihn unverändert beizulegen, Änderungen mit Datum und Art zu nennen und NIST als Quelle anzugeben; beides steht in der `README.md` jedes Ordners (geprüft am 2026-12-04 am Abschnitt License der README von `usnistgov/ACVP-Server`).
+- **NOTICES neu erzeugt:** Durch `myl-freigabe` (Freigabe eines Stands) und `myl-module` (Signatur v2) kommen `ml-dsa` 0.1.2, `slh-dsa` 0.2.0, `argon2` 0.6.0 und ihre Abhängigkeiten in die Sperrdateien von Konsole, Fenster, Klient und Prüfstand; alle Apache-2.0 oder MIT. cargo-deny (advisories, bans, licenses, sources) für die neue Kiste grün.
+- **Drei neue Meldungen seit dem letzten Push, behoben** (cargo-deny war in fast allen Kisten rot): RUSTSEC-2026-0626 (`snow` 0.10.0 auf 0.10.2 unter libp2p), der zurückgezogene `pin-project-lite` 0.2.17 (auf 0.2.19, in 14 Sperrdateien) und RUSTSEC-2026-0620 (`curve25519-dalek`, 5.0.0 auf 5.1.0 unter libp2p). ⚑ **Eine Ausnahme in `deny.toml`**, einzeln und begründet: `curve25519-dalek` 4.1.3 kommt über `ed25519-dalek` 2 und `x25519-dalek` 2 und hat keine behobene Fassung; betroffen ist sie laut Meldung nur mit nightly auf einer CPU mit AVX-512, gebaut wird stabil. Sie fällt, sobald die Kurve aus dem Konsens weicht. cargo-deny danach für jede Kiste grün.
 
 ### v0.10.4 (2026-11-25): `taiki-e/install-action` 2.90.5
 

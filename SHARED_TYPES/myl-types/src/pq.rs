@@ -41,13 +41,22 @@
 //! es gebrochen hat. Die Governance-Invariante lässt deshalb nur
 //! Schritte nach vorn und nur einen auf einmal.
 //!
-//! ⚑ **Das Fenster `Beide` ist die verwundbarste Stellung**, und das
-//! ist unvermeidlich: Wer das klassische Verfahren gebrochen hat, kann
-//! darin fälschen. Es gehört deshalb so kurz wie möglich gehalten, und
-//! der Übergang nach `NurQuantensicher` gehört **nicht** an eine Frist,
-//! sondern an eine Bedingung: dass alle Validatoren bereit sind. Die
-//! Bedingung prüft der Konsens, nicht die Registry, denn nur er kennt
-//! den Validator-Satz.
+//! ⚑ **`Beide` heißt: beide Signaturen sind Pflicht** (UND, seit
+//! 2026-12-04). Bis dahin hieß es „jede der beiden gilt“ (ODER), und
+//! dieser Kommentar nannte es selbst die verwundbarste Stellung: Wer BLS
+//! gebrochen hat, hätte darin gefälscht. Anlass der Änderung war die
+//! Warnung von NSA, CISA und ONCD vom 2026-12-02, deren Inventar
+//! pairing-basierte Kryptografie ausdrücklich nennt; mit einem Bruch in
+//! Monaten statt Jahren ist ein ODER-Fenster offen. Unter UND ist `Beide`
+//! die **stärkste** Stellung (eine Fälschung muss Pairing und Gitter
+//! zugleich brechen), und `NurQuantensicher` spart nur noch die
+//! BLS-Signatur ein.
+//!
+//! Die Folge für die Bedingung: Schon der Schritt nach `Beide` verlangt,
+//! dass **alle** Validatoren einen quantensicheren Schlüssel
+//! veröffentlicht haben, denn wer keinen hat, kann ab dann nicht mehr
+//! gültig stimmen. Die Bedingung prüft der Konsens, nicht die Registry,
+//! denn nur er kennt den Validator-Satz.
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -57,11 +66,15 @@ pub enum Signaturverfahren {
     /// BLS12-381 mit Proof-of-Possession. Das heutige Verfahren, und das
     /// einzige aggregierbare.
     Bls12_381,
-    /// ML-DSA-65 (FIPS 204). **Format vorgesehen, Prüfung nicht
-    /// gebaut.** Die Wahl ist nicht getroffen; die Variante steht hier,
-    /// damit der Schalter eine zweite Stellung hat und die Längen
-    /// jemandem auffallen.
-    MlDsa65,
+    /// ML-DSA-87 (FIPS 204, Kategorie 5). **Format vorgesehen, Prüfung im
+    /// Konsens nicht gebaut** (offene Entscheidung über die Kosten, siehe
+    /// [`Signaturverfahren::signatur_len`]). Bis 2026-12-04 stand hier
+    /// ML-DSA-65; die höchste Stufe, weil CNSA 2.0 sie verlangt und die
+    /// Gitterverfahren gerade gezielt angegriffen werden (Stellungnahme des
+    /// CIRG vom 2026-11-30: „choose the highest security level each
+    /// application can support“). Dieselbe Stufe trägt die Freigabe eines
+    /// Stands (`myl-freigabe`).
+    MlDsa87,
 }
 
 impl Signaturverfahren {
@@ -69,7 +82,7 @@ impl Signaturverfahren {
     pub fn pubkey_len(&self) -> usize {
         match self {
             Self::Bls12_381 => 48,
-            Self::MlDsa65 => 1952,
+            Self::MlDsa87 => 2592,
         }
     }
 
@@ -78,18 +91,18 @@ impl Signaturverfahren {
     /// ⚑ **Der Grund, warum der Wechsel nicht ansteht, steht in dieser
     /// Zahl.** Ein Polka-Zertifikat aggregiert heute beliebig viele
     /// Signaturen auf 96 Byte. ML-DSA aggregiert nicht: Bei 21
-    /// Validatoren sind es 21 · 3 309 Byte, also rund 68 KB, in jedem
+    /// Validatoren sind es 21 · 4 627 Byte, also 97 167 Byte, in jedem
     /// Rundenwechsel.
     pub fn signatur_len(&self) -> usize {
         match self {
             Self::Bls12_381 => 96,
-            Self::MlDsa65 => 3309,
+            Self::MlDsa87 => 4627,
         }
     }
 
     /// Hält es einem Quantenrechner stand?
     pub fn ist_quantensicher(&self) -> bool {
-        matches!(self, Self::MlDsa65)
+        matches!(self, Self::MlDsa87)
     }
 
     /// Lassen sich viele Signaturen zu einer zusammenfassen?
@@ -224,11 +237,12 @@ impl PqSignature {
 pub enum Signaturstufe {
     /// Nur BLS12-381. Der heutige Zustand.
     NurKlassisch,
-    /// Beide gelten. Das Übergangsfenster, und die verwundbarste
-    /// Stellung: Wer BLS gebrochen hat, kann darin fälschen.
+    /// Beide sind Pflicht (UND): jede Stimme trägt BLS **und** das
+    /// quantensichere Verfahren, und nur wenn beide gelten, zählt sie.
+    /// Erst zulässig, wenn **alle** Validatoren einen quantensicheren
+    /// Schlüssel veröffentlicht haben.
     Beide,
-    /// Nur das quantensichere Verfahren. Erst zulässig, wenn **alle**
-    /// Validatoren einen solchen Schlüssel veröffentlicht haben.
+    /// Nur das quantensichere Verfahren; BLS wird nicht mehr verlangt.
     NurQuantensicher,
 }
 
@@ -252,12 +266,16 @@ impl Signaturstufe {
         }
     }
 
-    /// Gilt dieses Verfahren gerade?
-    pub fn akzeptiert(&self, verfahren: Signaturverfahren) -> bool {
+    /// ⚑ **Welche Verfahren eine Stimme tragen muss, alle zugleich.**
+    ///
+    /// Eine Prüfung einer Stimme prüft **jedes** genannte Verfahren und
+    /// lässt sie nur zu, wenn jedes gilt. Ein Verfahren, das nicht genannt
+    /// ist, macht nichts gültig, auch wenn seine Signatur dabei liegt.
+    pub fn verlangt(&self) -> &'static [Signaturverfahren] {
         match self {
-            Self::NurKlassisch => !verfahren.ist_quantensicher(),
-            Self::Beide => true,
-            Self::NurQuantensicher => verfahren.ist_quantensicher(),
+            Self::NurKlassisch => &[Signaturverfahren::Bls12_381],
+            Self::Beide => &[Signaturverfahren::Bls12_381, Signaturverfahren::MlDsa87],
+            Self::NurQuantensicher => &[Signaturverfahren::MlDsa87],
         }
     }
 
@@ -275,6 +293,394 @@ impl Signaturstufe {
     ///   wirkungsloser Vorschlag nicht als Übergang durchgeht.
     pub fn uebergang_erlaubt(von: Self, nach: Self) -> bool {
         nach.zahl() == von.zahl() + 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ML-DSA-87: Schluessel, Signatur, Pruefung (2026-12-04)
+// ---------------------------------------------------------------------------
+
+/// ⚑ **Die Kontexte nach FIPS 204, je Botschaftsart einer.** Jede Botschaft
+/// traegt ohnehin ihr eigenes Trennzeichen; der Kontext ist die zweite,
+/// unabhaengige Trennung, die das Verfahren selbst erzwingt. Eine Signatur
+/// aus einem Kontext gilt in keinem anderen.
+pub mod kontext {
+    /// Stimme fuer einen Pruefpunkt (E8a, C1).
+    pub const PRUEFPUNKT: &[u8] = b"myelith-pruefpunkt";
+    /// Unterschrift des Blockerzeugers (E8a, C2).
+    pub const ERZEUGER: &[u8] = b"myelith-erzeuger";
+    /// Transaktion eines Kontos (E8c, C3).
+    pub const TRANSAKTION: &[u8] = b"myelith-transaktion";
+    /// Epochenankuendigung der Sitzungsschicht.
+    pub const ANKUENDIGUNG: &[u8] = b"myelith-ankuendigung";
+    /// Festlegung und Aufdeckung der hybriden Saat (E8b).
+    pub const SAAT: &[u8] = b"myelith-saat";
+}
+
+/// Laenge eines oeffentlichen ML-DSA-87-Schluessels (FIPS 204).
+pub const ML_DSA_87_PK_LEN: usize = 2592;
+/// Laenge einer ML-DSA-87-Signatur (FIPS 204).
+pub const ML_DSA_87_SIG_LEN: usize = 4627;
+/// Laenge der Saat, aus der der Schluessel entsteht (FIPS 204, `xi`).
+pub const ML_DSA_SAAT_LEN: usize = 32;
+
+type MlVk = ml_dsa::VerifyingKey<ml_dsa::MlDsa87>;
+type MlSig = ml_dsa::Signature<ml_dsa::MlDsa87>;
+
+fn rohe_bytes_schreiben<W: borsh::io::Write>(b: &[u8], w: &mut W) -> borsh::io::Result<()> {
+    w.write_all(b)
+}
+
+fn rohe_bytes_lesen<R: borsh::io::Read, const N: usize>(r: &mut R) -> borsh::io::Result<Box<[u8; N]>> {
+    let mut b = Box::new([0u8; N]);
+    r.read_exact(&mut b[..])?;
+    Ok(b)
+}
+
+/// ⚑ **Ein oeffentlicher ML-DSA-87-Schluessel, feste Laenge.** Kodiert ohne
+/// Laengenvorsatz (die Laenge ist Teil des Typs), also genau 2 592 Byte.
+///
+/// ⚑ **Geteilt (`Arc`), nicht kopiert:** Ein Stimmsatz fuehrt je Mitglied
+/// den ganzen Schluessel, und Saetze werden geklont (Zustand, Belege, ein
+/// Verweis beim Entfalten). Mit `Arc` kostet ein Klon einen Zeiger statt
+/// 2 592 Byte; ein Verweis vervielfacht so keinen Speicher.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MlDsaSchluessel(std::sync::Arc<[u8; ML_DSA_87_PK_LEN]>);
+
+/// ⚑ **Eine ML-DSA-87-Signatur, feste Laenge**, 4 627 Byte ohne Vorsatz.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MlDsaSignatur(Box<[u8; ML_DSA_87_SIG_LEN]>);
+
+impl BorshSerialize for MlDsaSchluessel {
+    fn serialize<W: borsh::io::Write>(&self, w: &mut W) -> borsh::io::Result<()> {
+        rohe_bytes_schreiben(&self.0[..], w)
+    }
+}
+impl BorshDeserialize for MlDsaSchluessel {
+    fn deserialize_reader<R: borsh::io::Read>(r: &mut R) -> borsh::io::Result<Self> {
+        Ok(Self(std::sync::Arc::from(rohe_bytes_lesen::<R, ML_DSA_87_PK_LEN>(r)?)))
+    }
+}
+impl BorshSerialize for MlDsaSignatur {
+    fn serialize<W: borsh::io::Write>(&self, w: &mut W) -> borsh::io::Result<()> {
+        rohe_bytes_schreiben(&self.0[..], w)
+    }
+}
+impl BorshDeserialize for MlDsaSignatur {
+    fn deserialize_reader<R: borsh::io::Read>(r: &mut R) -> borsh::io::Result<Self> {
+        Ok(Self(rohe_bytes_lesen::<R, ML_DSA_87_SIG_LEN>(r)?))
+    }
+}
+
+impl std::fmt::Debug for MlDsaSchluessel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let fp = self.fingerabdruck();
+        write!(f, "MlDsaSchluessel({:02x}{:02x}{:02x}{:02x}..)", fp[0], fp[1], fp[2], fp[3])
+    }
+}
+impl std::fmt::Debug for MlDsaSignatur {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MlDsaSignatur({:02x}{:02x}..{:02x}{:02x})", self.0[0], self.0[1], self.0[ML_DSA_87_SIG_LEN - 2], self.0[ML_DSA_87_SIG_LEN - 1])
+    }
+}
+
+impl MlDsaSchluessel {
+    /// Aus genau 2 592 Byte.
+    pub fn aus_bytes(b: &[u8]) -> Result<Self, PqFehler> {
+        let a: [u8; ML_DSA_87_PK_LEN] = b.try_into().map_err(|_| PqFehler::LaengePasstNicht {
+            verfahren: Signaturverfahren::MlDsa87,
+            erwartet: ML_DSA_87_PK_LEN,
+            bekommen: b.len(),
+        })?;
+        Ok(Self(std::sync::Arc::new(a)))
+    }
+
+    /// Die rohen Bytes.
+    pub fn bytes(&self) -> &[u8; ML_DSA_87_PK_LEN] {
+        &self.0
+    }
+
+    /// ⚑ **Der Fingerabdruck: SHA3-256 ueber den Schluessel.** Er geht in die
+    /// Kennung ein ([`crate::ids`]), damit die Kennung beide Schluessel
+    /// bindet, ohne 2 592 Byte mitzufuehren. SHA3, nicht SHA-256: ein
+    /// zweites, unabhaengiges Bauprinzip neben dem SHA-256 der Kennung.
+    pub fn fingerabdruck(&self) -> [u8; 32] {
+        use sha3::Digest;
+        sha3::Sha3_256::digest(&self.0[..]).into()
+    }
+
+    /// ⚑ **Gilt `signatur` ueber `botschaft` im `kontext`?** Nach FIPS 204
+    /// (`ML-DSA.Verify` mit Kontext). Ein leerer oder zu langer Kontext ist
+    /// ein Programmierfehler und gilt nie.
+    pub fn gilt(&self, kontext: &[u8], botschaft: &[u8], signatur: &MlDsaSignatur) -> bool {
+        if kontext.is_empty() || kontext.len() > 255 {
+            return false;
+        }
+        let Ok(enc) = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa87>::try_from(&self.0[..]) else { return false };
+        let vk = MlVk::decode(&enc);
+        let Ok(enc) = ml_dsa::EncodedSignature::<ml_dsa::MlDsa87>::try_from(&signatur.0[..]) else { return false };
+        let Some(sig) = MlSig::decode(&enc) else { return false };
+        vk.verify_with_context(botschaft, kontext, &sig)
+    }
+
+    /// ⚠️ **Fuer Proben:** der Schluessel aus der Saat `[b; 32]`.
+    pub fn probe(b: u8) -> Self {
+        MlDsaGeheimnis::aus_saat(&[b; 32]).oeffentlich().clone()
+    }
+
+    /// Als allgemeiner [`PqPublicKey`] (fuer das Feld des Validators).
+    pub fn als_pq(&self) -> PqPublicKey {
+        PqPublicKey { verfahren: Signaturverfahren::MlDsa87, bytes: self.0.to_vec() }
+    }
+}
+
+impl MlDsaSignatur {
+    /// Aus genau 4 627 Byte.
+    pub fn aus_bytes(b: &[u8]) -> Result<Self, PqFehler> {
+        let a: [u8; ML_DSA_87_SIG_LEN] = b.try_into().map_err(|_| PqFehler::LaengePasstNicht {
+            verfahren: Signaturverfahren::MlDsa87,
+            erwartet: ML_DSA_87_SIG_LEN,
+            bekommen: b.len(),
+        })?;
+        Ok(Self(Box::new(a)))
+    }
+
+    /// Die rohen Bytes.
+    pub fn bytes(&self) -> &[u8; ML_DSA_87_SIG_LEN] {
+        &self.0
+    }
+}
+
+/// ⚑ **Der geheime ML-DSA-87-Schluessel, aus einer Saat von 32 Byte.**
+///
+/// Die Saat ist das ganze Geheimnis (FIPS 204, `ML-DSA.KeyGen_internal(xi)`);
+/// der erweiterte Schluessel wird einmal berechnet und gehalten (rund
+/// 0,1 ms), nicht je Signatur. Signiert wird **deterministisch**: Es braucht
+/// keinen Zufall, und FIPS 204 laesst es ausdruecklich zu. Bei der
+/// Freigabe eines Stands (`myl-freigabe`) gilt dasselbe.
+pub struct MlDsaGeheimnis {
+    saat: zeroize::Zeroizing<[u8; ML_DSA_SAAT_LEN]>,
+    sk: ml_dsa::SigningKey<ml_dsa::MlDsa87>,
+    oeffentlich: MlDsaSchluessel,
+}
+
+impl std::fmt::Debug for MlDsaGeheimnis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MlDsaGeheimnis({:?})", self.oeffentlich)
+    }
+}
+
+impl Clone for MlDsaGeheimnis {
+    fn clone(&self) -> Self {
+        Self::aus_saat(&self.saat)
+    }
+}
+
+impl MlDsaGeheimnis {
+    /// Aus der Saat.
+    pub fn aus_saat(saat: &[u8; ML_DSA_SAAT_LEN]) -> Self {
+        let mut s = ml_dsa::B32::default();
+        s.copy_from_slice(saat);
+        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(&s);
+        zeroize::Zeroize::zeroize(&mut s);
+        let enc = sk.expanded_key().verifying_key().encode();
+        let mut pk = [0u8; ML_DSA_87_PK_LEN];
+        pk.copy_from_slice(&enc);
+        Self { saat: zeroize::Zeroizing::new(*saat), sk, oeffentlich: MlDsaSchluessel(std::sync::Arc::new(pk)) }
+    }
+
+    /// Die Saat, zum Speichern in der Schluesseldatei.
+    pub fn saat(&self) -> &[u8; ML_DSA_SAAT_LEN] {
+        &self.saat
+    }
+
+    /// Der oeffentliche Schluessel.
+    pub fn oeffentlich(&self) -> &MlDsaSchluessel {
+        &self.oeffentlich
+    }
+
+    /// Signiert `botschaft` im `kontext`, deterministisch.
+    ///
+    /// Scheitern kann es nach FIPS 204 nur an einem Kontext ueber 255 Byte;
+    /// die Kontexte sind die Konstanten aus [`kontext`], also nie. Darum
+    /// ohne `Result`, und ein zu langer Kontext ist ein Programmierfehler.
+    pub fn signiere(&self, kontext: &'static [u8], botschaft: &[u8]) -> MlDsaSignatur {
+        let sig = self
+            .sk
+            .expanded_key()
+            .sign_deterministic(botschaft, kontext)
+            .expect("Kontext hat hoechstens 255 Byte");
+        let enc = sig.encode();
+        let mut b = Box::new([0u8; ML_DSA_87_SIG_LEN]);
+        b.copy_from_slice(&enc);
+        MlDsaSignatur(b)
+    }
+}
+
+/// Trennzeichen der Kennung (Version 2: aus beiden Schluesseln).
+pub const DST_KENNUNG: &[u8] = b"myelith-kennung-v2\0";
+
+/// ⚑ **Der Kennschluessel: woraus eine Kennung (`Address`, `MinerId`)
+/// entsteht** (E8c, 2026-12-04).
+///
+/// Der BLS-Schluessel und der **Fingerabdruck** des ML-DSA-87-Schluessels
+/// ([`MlDsaSchluessel::fingerabdruck`]), zusammen 80 Byte. Die Kennung ist
+/// `SHA-256(DST_KENNUNG ‖ BLS ‖ Fingerabdruck)`.
+///
+/// **Warum beide in die Kennung und nicht der zweite in ein Register:**
+/// Eine Kennung, die beide Schluessel bindet, beglaubigt sich selbst. Wer
+/// BLS bricht, kann keinen eigenen quantensicheren Schluessel unter eine
+/// fremde Kennung schieben, denn der Fingerabdruck stuende anders in der
+/// Kennung. Ein nachtraeglich eingetragener Schluessel dagegen ist ein
+/// Wettlauf: Wer zuerst eintraegt, besitzt das Konto, und nach einem Bruch
+/// ist das der Brecher. Der Fingerabdruck statt des ganzen Schluessels,
+/// damit Botschaften, die nur BLS tragen, 32 Byte statt 2 592 mitfuehren.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Kennschluessel {
+    /// Der BLS-Schluessel.
+    pub bls: crate::bls::BlsPublicKey,
+    /// SHA3-256 ueber den ML-DSA-87-Schluessel.
+    pub pq: [u8; 32],
+}
+
+impl std::hash::Hash for Kennschluessel {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.bls.0.hash(h);
+        self.pq.hash(h);
+    }
+}
+
+impl Kennschluessel {
+    /// Aus beiden oeffentlichen Schluesseln.
+    pub fn neu(bls: crate::bls::BlsPublicKey, pq: &MlDsaSchluessel) -> Self {
+        Self { bls, pq: pq.fingerabdruck() }
+    }
+
+    /// ⚑ **Die Kennung, an genau dieser Stelle berechnet.**
+    pub fn kennung(&self) -> [u8; 32] {
+        let mut b = Vec::with_capacity(DST_KENNUNG.len() + 48 + 32);
+        b.extend_from_slice(DST_KENNUNG);
+        b.extend_from_slice(&self.bls.0);
+        b.extend_from_slice(&self.pq);
+        crate::hash::Hash::sha256(&b).0
+    }
+
+    /// ⚠️ **Nur fuer Proben:** ein Kennschluessel zu einem BLS-Schluessel,
+    /// dessen Fingerabdruck zu keinem ML-DSA-Schluessel gehoert (SHA3-256
+    /// ueber `probe ‖ BLS`). Wo eine ML-DSA-Signatur verlangt wird, kann
+    /// niemand fuer ihn signieren; er schliesst also, statt zu oeffnen.
+    pub fn probe(bls: crate::bls::BlsPublicKey) -> Self {
+        use sha3::Digest;
+        let mut h = sha3::Sha3_256::new();
+        h.update(b"myelith-kennschluessel-probe\0");
+        h.update(bls.0);
+        Self { bls, pq: h.finalize().into() }
+    }
+
+    /// Gehoert `pq` zu diesem Kennschluessel?
+    pub fn traegt(&self, pq: &MlDsaSchluessel) -> bool {
+        self.pq == pq.fingerabdruck()
+    }
+}
+
+/// ⚑ **Der Schluesselbund: beide geheimen Schluessel eines Kontos oder
+/// Knotens** (2026-12-04). Wer im Namen einer Kennung handelt, braucht
+/// beide, denn jede quantensicher gedeckte Botschaft traegt beide
+/// Signaturen (UND).
+///
+/// ⚠️ Die ML-DSA-Saat wird **nie aus dem BLS-Schluessel** abgeleitet: Wer
+/// BLS bricht, berechnet den geheimen BLS-Skalar aus dem oeffentlichen
+/// Schluessel und haette damit auch eine daraus abgeleitete Saat.
+///
+/// ⚑ **Wohl aber aus dem Ausgangsmaterial der Schluesseldatei**
+/// ([`Self::aus_ausgangsmaterial`], [`ml_dsa_saat_aus_ausgangsmaterial`]):
+/// Der BLS-Skalar entsteht daraus ueber HKDF (EIP-2333), die ML-DSA-Saat
+/// ueber SHA3-256 mit eigenem Trennzeichen. Aus dem Skalar fuehrt kein Weg
+/// zurueck zum Ausgangsmaterial (Urbildresistenz, gegen Grover noch 2^128
+/// bei 256 Bit); ein Bruch von BLS laesst die Saat also unberuehrt. Der
+/// Gewinn: Jede bestehende Schluesseldatei traegt ihren ML-DSA-Schluessel
+/// schon, ohne neues Format.
+#[derive(Clone)]
+pub struct Schluesselbund {
+    /// Der geheime BLS-Schluessel.
+    pub bls: crate::bls::BlsSecretKey,
+    /// Der geheime ML-DSA-87-Schluessel.
+    pub pq: MlDsaGeheimnis,
+}
+
+impl std::fmt::Debug for Schluesselbund {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Schluesselbund({:?})", self.pq.oeffentlich())
+    }
+}
+
+/// Trennzeichen der ML-DSA-Saat aus dem Ausgangsmaterial.
+pub const DST_ML_DSA_SAAT: &[u8] = b"myelith-ml-dsa-saat-v1\0";
+
+/// ⚑ **Die ML-DSA-Saat aus dem Ausgangsmaterial einer Schluesseldatei:**
+/// `SHA3-256(DST_ML_DSA_SAAT ‖ u8(Laenge) ‖ Material)`.
+pub fn ml_dsa_saat_aus_ausgangsmaterial(material: &[u8]) -> [u8; ML_DSA_SAAT_LEN] {
+    use sha3::Digest;
+    let mut h = sha3::Sha3_256::new();
+    h.update(DST_ML_DSA_SAAT);
+    h.update([material.len().min(255) as u8]);
+    h.update(material);
+    h.finalize().into()
+}
+
+impl Schluesselbund {
+    /// ⚑ **Aus dem Ausgangsmaterial einer Schluesseldatei** (32 oder 64
+    /// Byte): BLS wie [`crate::bls::BlsSecretKey::aus_ausgangsmaterial`],
+    /// ML-DSA aus [`ml_dsa_saat_aus_ausgangsmaterial`].
+    pub fn aus_ausgangsmaterial(material: &[u8]) -> Result<Self, crate::bls::BlsError> {
+        let bls = crate::bls::BlsSecretKey::aus_ausgangsmaterial(material)?;
+        let mut saat = ml_dsa_saat_aus_ausgangsmaterial(material);
+        let pq = MlDsaGeheimnis::aus_saat(&saat);
+        zeroize::Zeroize::zeroize(&mut saat);
+        Ok(Self { bls, pq })
+    }
+
+    /// Aus beiden Schluesseln.
+    pub fn neu(bls: crate::bls::BlsSecretKey, pq: MlDsaGeheimnis) -> Self {
+        Self { bls, pq }
+    }
+
+    /// ⚠️ **Fuer Proben:** BLS aus `key_gen([b; 32])`, ML-DSA aus der Saat
+    /// `SHA3-256("probe" ‖ b)`.
+    pub fn probe(b: u8) -> Self {
+        use sha3::Digest;
+        let bls = crate::bls::BlsSecretKey::key_gen(&[b; 32]).expect("key_gen mit 32 Byte gelingt");
+        let saat: [u8; 32] = sha3::Sha3_256::digest([b"myelith-probe-ml-dsa\0".as_slice(), &[b]].concat()).into();
+        Self { bls, pq: MlDsaGeheimnis::aus_saat(&saat) }
+    }
+
+    /// Der Kennschluessel.
+    pub fn kennschluessel(&self) -> Result<Kennschluessel, crate::bls::BlsError> {
+        Ok(Kennschluessel::neu(self.bls.public_key()?, self.pq.oeffentlich()))
+    }
+
+    /// Beide oeffentlichen Schluessel, ganz.
+    pub fn doppelschluessel(&self) -> Result<Doppelschluessel, crate::bls::BlsError> {
+        Ok(Doppelschluessel { bls: self.bls.public_key()?, pq: self.pq.oeffentlich().clone() })
+    }
+}
+
+/// ⚑ **Die beiden oeffentlichen Schluessel eines Mitglieds**, ganz
+/// (2026-12-04): BLS und ML-DSA-87. Wo geprueft wird, braucht es den ganzen
+/// ML-DSA-Schluessel, nicht nur den Fingerabdruck; so fuehrt ihn der
+/// Stimmsatz.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Doppelschluessel {
+    /// Der BLS-Schluessel.
+    pub bls: crate::bls::BlsPublicKey,
+    /// Der ML-DSA-87-Schluessel.
+    pub pq: MlDsaSchluessel,
+}
+
+impl Doppelschluessel {
+    /// Der Kennschluessel dazu.
+    pub fn kennschluessel(&self) -> Kennschluessel {
+        Kennschluessel::neu(self.bls, &self.pq)
     }
 }
 
@@ -330,17 +736,23 @@ mod tests {
         ));
     }
 
-    /// Welche Stufe welches Verfahren annimmt, vollständig.
+    /// Welche Stufe welche Verfahren verlangt, vollständig. ⚑ `Beide`
+    /// verlangt beide (UND), nicht eines von beiden.
     #[test]
-    fn jede_stufe_nimmt_genau_das_an_was_sie_soll() {
+    fn jede_stufe_verlangt_genau_das_was_sie_soll() {
         use Signaturstufe::*;
         use Signaturverfahren::*;
-        assert!(NurKlassisch.akzeptiert(Bls12_381));
-        assert!(!NurKlassisch.akzeptiert(MlDsa65));
-        assert!(Beide.akzeptiert(Bls12_381));
-        assert!(Beide.akzeptiert(MlDsa65));
-        assert!(!NurQuantensicher.akzeptiert(Bls12_381));
-        assert!(NurQuantensicher.akzeptiert(MlDsa65));
+        assert_eq!(NurKlassisch.verlangt(), &[Bls12_381]);
+        assert_eq!(Beide.verlangt(), &[Bls12_381, MlDsa87]);
+        assert_eq!(NurQuantensicher.verlangt(), &[MlDsa87]);
+    }
+
+    /// Die Längen sind die von FIPS 204 für ML-DSA-87.
+    #[test]
+    fn ml_dsa_87_laengen_wie_fips_204() {
+        assert_eq!(Signaturverfahren::MlDsa87.pubkey_len(), 2592);
+        assert_eq!(Signaturverfahren::MlDsa87.signatur_len(), 4627);
+        assert!(Signaturverfahren::MlDsa87.ist_quantensicher() && !Signaturverfahren::MlDsa87.aggregierbar());
     }
 
     /// Die Zahl in der Registry und die Stufe gehören zusammen, in
@@ -363,11 +775,11 @@ mod tests {
         use Signaturverfahren::*;
         assert!(PqPublicKey::neu(Bls12_381, vec![0; 48]).is_ok());
         assert!(PqPublicKey::neu(Bls12_381, vec![0; 47]).is_err());
-        assert!(PqPublicKey::neu(MlDsa65, vec![0; 1952]).is_ok());
-        assert!(PqPublicKey::neu(MlDsa65, vec![0; 1951]).is_err());
+        assert!(PqPublicKey::neu(MlDsa87, vec![0; 2592]).is_ok());
+        assert!(PqPublicKey::neu(MlDsa87, vec![0; 2591]).is_err());
         assert!(PqSignature::neu(Bls12_381, vec![0; 96]).is_ok());
-        assert!(PqSignature::neu(MlDsa65, vec![0; 3309]).is_ok());
-        assert!(PqSignature::neu(MlDsa65, vec![0; 96]).is_err());
+        assert!(PqSignature::neu(MlDsa87, vec![0; 4627]).is_ok());
+        assert!(PqSignature::neu(MlDsa87, vec![0; 96]).is_err());
     }
 
     /// ⚑ Der Grund, warum der Wechsel nicht ansteht, als Zahl.
@@ -379,22 +791,118 @@ mod tests {
     fn genau_ein_verfahren_aggregiert_und_es_ist_das_klassische() {
         use Signaturverfahren::*;
         assert!(Bls12_381.aggregierbar() && !Bls12_381.ist_quantensicher());
-        assert!(!MlDsa65.aggregierbar() && MlDsa65.ist_quantensicher());
+        assert!(!MlDsa87.aggregierbar() && MlDsa87.ist_quantensicher());
         // Und die Kosten: 21 Validatoren, einmal aggregiert gegen
         // einzeln.
         let n = 21;
         assert_eq!(Bls12_381.signatur_len(), 96, "ein Aggregat, gleich wie viele");
-        assert_eq!(n * MlDsa65.signatur_len(), 69_489, "21 einzelne");
+        assert_eq!(n * MlDsa87.signatur_len(), 97_167, "21 einzelne");
     }
 
     #[test]
     fn schluessel_und_signatur_ueberleben_borsh() {
-        let k = PqPublicKey::neu(Signaturverfahren::MlDsa65, vec![7; 1952]).expect("Schlüssel");
+        let k = PqPublicKey::neu(Signaturverfahren::MlDsa87, vec![7; 2592]).expect("Schlüssel");
         let roh = borsh::to_vec(&k).expect("serialisieren");
         assert_eq!(borsh::from_slice::<PqPublicKey>(&roh).expect("lesen"), k);
 
         let s = PqSignature::neu(Signaturverfahren::Bls12_381, vec![3; 96]).expect("Signatur");
         let roh = borsh::to_vec(&s).expect("serialisieren");
         assert_eq!(borsh::from_slice::<PqSignature>(&roh).expect("lesen"), s);
+    }
+
+    /// Signieren und Pruefen im selben Kontext gilt; jeder andere Kontext,
+    /// jede andere Botschaft, jeder fremde Schluessel nicht.
+    #[test]
+    fn ml_dsa_gilt_nur_mit_kontext_botschaft_und_schluessel() {
+        let g = MlDsaGeheimnis::aus_saat(&[7; 32]);
+        let fremd = MlDsaGeheimnis::aus_saat(&[8; 32]);
+        let s = g.signiere(kontext::PRUEFPUNKT, b"botschaft");
+        assert!(g.oeffentlich().gilt(kontext::PRUEFPUNKT, b"botschaft", &s));
+        assert!(!g.oeffentlich().gilt(kontext::ERZEUGER, b"botschaft", &s), "anderer Kontext");
+        assert!(!g.oeffentlich().gilt(kontext::PRUEFPUNKT, b"botschafT", &s), "andere Botschaft");
+        assert!(!fremd.oeffentlich().gilt(kontext::PRUEFPUNKT, b"botschaft", &s), "fremder Schluessel");
+        assert!(!g.oeffentlich().gilt(b"", b"botschaft", &s), "leerer Kontext gilt nie");
+        // Deterministisch: zweimal dieselbe Signatur.
+        assert_eq!(s, g.signiere(kontext::PRUEFPUNKT, b"botschaft"));
+    }
+
+    /// Jedes gekippte Byte der Signatur oder des Schluessels macht sie
+    /// ungueltig (Stichprobe ueber die ganze Laenge).
+    #[test]
+    fn ml_dsa_kein_gekipptes_byte_gilt() {
+        let g = MlDsaGeheimnis::aus_saat(&[3; 32]);
+        let s = g.signiere(kontext::SAAT, b"x");
+        for i in (0..ML_DSA_87_SIG_LEN).step_by(97).chain([ML_DSA_87_SIG_LEN - 1]) {
+            let mut b = *s.bytes();
+            b[i] ^= 1;
+            let s2 = MlDsaSignatur::aus_bytes(&b).expect("Laenge");
+            assert!(!g.oeffentlich().gilt(kontext::SAAT, b"x", &s2), "Signaturbyte {i}");
+        }
+        for i in (0..ML_DSA_87_PK_LEN).step_by(131).chain([ML_DSA_87_PK_LEN - 1]) {
+            let mut b = *g.oeffentlich().bytes();
+            b[i] ^= 1;
+            let k2 = MlDsaSchluessel::aus_bytes(&b).expect("Laenge");
+            assert!(!k2.gilt(kontext::SAAT, b"x", &s), "Schluesselbyte {i}");
+        }
+    }
+
+    /// Borsh ohne Laengenvorsatz, und der Rundgang haelt.
+    #[test]
+    fn ml_dsa_borsh_feste_laenge() {
+        let g = MlDsaGeheimnis::aus_saat(&[1; 32]);
+        let s = g.signiere(kontext::ERZEUGER, b"b");
+        let rs = borsh::to_vec(&s).expect("kodieren");
+        let rk = borsh::to_vec(g.oeffentlich()).expect("kodieren");
+        assert_eq!((rs.len(), rk.len()), (ML_DSA_87_SIG_LEN, ML_DSA_87_PK_LEN));
+        assert_eq!(borsh::from_slice::<MlDsaSignatur>(&rs).expect("lesen"), s);
+        assert_eq!(&borsh::from_slice::<MlDsaSchluessel>(&rk).expect("lesen"), g.oeffentlich());
+        assert!(borsh::from_slice::<MlDsaSignatur>(&rs[1..]).is_err(), "zu kurz");
+        assert_eq!(g.oeffentlich().als_pq().bytes(), &g.oeffentlich().bytes()[..]);
+    }
+
+    /// Aus derselben Saat derselbe Schluessel, aus einer anderen ein
+    /// anderer. Die NIST-Vektoren fuer diese Kiste und Fassung laufen in
+    /// `myl-freigabe` (tests/acvp.rs).
+    #[test]
+    fn ml_dsa_aus_saat_ist_bestimmt() {
+        let a = MlDsaGeheimnis::aus_saat(&[0x42; 32]);
+        let b = MlDsaGeheimnis::aus_saat(&[0x42; 32]);
+        assert_eq!(a.oeffentlich(), b.oeffentlich());
+        assert_ne!(a.oeffentlich(), MlDsaGeheimnis::aus_saat(&[0x43; 32]).oeffentlich());
+        assert_eq!(a.clone().oeffentlich(), a.oeffentlich());
+    }
+
+    /// Die Kennung haengt an beiden Schluesseln: Ein anderer ML-DSA-Schluessel
+    /// unter demselben BLS-Schluessel ergibt eine andere Kennung.
+    #[test]
+    fn die_kennung_bindet_beide_schluessel() {
+        let bls = crate::bls::BlsSecretKey::key_gen(&[5; 32]).expect("bls").public_key().expect("pk");
+        let a = MlDsaGeheimnis::aus_saat(&[1; 32]);
+        let b = MlDsaGeheimnis::aus_saat(&[2; 32]);
+        let ka = Kennschluessel::neu(bls, a.oeffentlich());
+        let kb = Kennschluessel::neu(bls, b.oeffentlich());
+        assert_ne!(ka.kennung(), kb.kennung(), "fremder ML-DSA-Schluessel, gleiche Kennung");
+        assert!(ka.traegt(a.oeffentlich()) && !ka.traegt(b.oeffentlich()));
+        assert_ne!(ka.kennung(), crate::hash::Hash::sha256(&bls.0).0, "noch die alte Ableitung");
+        let bls2 = crate::bls::BlsSecretKey::key_gen(&[6; 32]).expect("bls").public_key().expect("pk");
+        assert_ne!(ka.kennung(), Kennschluessel::neu(bls2, a.oeffentlich()).kennung());
+        assert_eq!(crate::ids::MinerId::aus_schluessel(&ka).as_bytes(), &ka.kennung());
+    }
+
+    /// Die ML-DSA-Saat haengt am Ausgangsmaterial, nicht am BLS-Skalar:
+    /// Zwei Materialien mit demselben Skalar gibt es nicht zu bauen, aber
+    /// jedes Material ergibt seine eigene Saat, und die Ableitung ist fest.
+    #[test]
+    fn die_ml_dsa_saat_folgt_aus_dem_ausgangsmaterial() {
+        let a = Schluesselbund::aus_ausgangsmaterial(&[1; 32]).expect("a");
+        let b = Schluesselbund::aus_ausgangsmaterial(&[1; 32]).expect("b");
+        assert_eq!(a.kennschluessel().unwrap(), b.kennschluessel().unwrap());
+        let c = Schluesselbund::aus_ausgangsmaterial(&[2; 32]).expect("c");
+        assert_ne!(a.pq.oeffentlich(), c.pq.oeffentlich());
+        assert_ne!(ml_dsa_saat_aus_ausgangsmaterial(&[1; 32]), ml_dsa_saat_aus_ausgangsmaterial(&[1; 64]));
+        // Nicht der BLS-Skalar: Die Saat ist eine andere als jede, die aus
+        // den Bytes des Skalars entstuende.
+        let skalar = a.bls.geheime_bytes();
+        assert_ne!(ml_dsa_saat_aus_ausgangsmaterial(&skalar), *a.pq.saat());
     }
 }

@@ -39,7 +39,7 @@ fn voting_set() -> VotingSet {
     let mut members = BTreeMap::new();
     for i in 0..N {
         let (_, pk) = keypair(i);
-        members.insert(miner(i), VotingMember { pubkey: pk, weight: GEWICHT });
+        members.insert(miner(i), VotingMember { pubkey: pk, weight: GEWICHT , pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0)});
     }
     VotingSet::from_members(members)
 }

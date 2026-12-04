@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use myl_consensus::block::{Anweisung, Transaktion};
-use myl_types::bls::BlsSecretKey;
+use myl_types::pq::Schluesselbund;
 use myl_types::hash::Hash;
 use myl_types::ids::Address;
 use myl_types::relais::{Kontostand, Relaisantwort, Relaisfrage};
@@ -136,17 +136,17 @@ impl Leitung {
     }
 }
 
-fn schluessel(text: &str) -> Result<BlsSecretKey, String> {
-    BlsSecretKey::key_gen(Hash::sha256(text.as_bytes()).as_bytes()).map_err(|e| format!("{e:?}"))
+fn schluessel(text: &str) -> Result<Schluesselbund, String> {
+    Schluesselbund::aus_ausgangsmaterial(Hash::sha256(text.as_bytes()).as_bytes()).map_err(|e| format!("{e:?}"))
 }
 
-fn adresse(sk: &BlsSecretKey) -> Result<Address, String> {
-    Ok(Address::aus_schluessel(&sk.public_key().map_err(|e| format!("{e:?}"))?))
+fn adresse(sk: &Schluesselbund) -> Result<Address, String> {
+    Ok(Address::aus_schluessel(&sk.kennschluessel().map_err(|e| format!("{e:?}"))?))
 }
 
 /// Stattet jeden Absender unter `ziel` mit `ziel` aus, in Runden je Quelle,
 /// bis alle gedeckt sind.
-fn ausstatten(l: &Leitung, absender: &[(BlsSecretKey, Address)], mut ziel: u64) -> Result<(), String> {
+fn ausstatten(l: &Leitung, absender: &[(Schluesselbund, Address)], mut ziel: u64) -> Result<(), String> {
     let beginn = Instant::now();
     let mut gewartet = false;
     loop {
@@ -236,7 +236,7 @@ fn ausstatten(l: &Leitung, absender: &[(BlsSecretKey, Address)], mut ziel: u64) 
 }
 
 /// Eine Stufe: `rate` Burns je Sekunde für `dauer`, verteilt auf die Fäden.
-fn stufe(l: &Leitung, absender: &[(BlsSecretKey, Address)], rate: u64, dauer: Duration) -> Result<(), String> {
+fn stufe(l: &Leitung, absender: &[(Schluesselbund, Address)], rate: u64, dauer: Duration) -> Result<(), String> {
     let mut vorher = Vec::with_capacity(absender.len());
     for (_, a) in absender {
         vorher.push(l.stand(a)?.nonce);
@@ -249,7 +249,7 @@ fn stufe(l: &Leitung, absender: &[(BlsSecretKey, Address)], rate: u64, dauer: Du
     let mut faeden = Vec::new();
     for t in 0..FAEDEN {
         let (l, gesendet, abgewiesen) = (l.clone(), gesendet.clone(), abgewiesen.clone());
-        let meine: Vec<(BlsSecretKey, Address, u64)> = absender
+        let meine: Vec<(Schluesselbund, Address, u64)> = absender
             .iter()
             .zip(&vorher)
             .enumerate()

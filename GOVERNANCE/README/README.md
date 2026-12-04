@@ -1,7 +1,7 @@
 # GOVERNANCE: wer was ändern darf (`myl-governance`)
 
-> **Version:** 0.17.1
-> **Datum:** 2026-11-18
+> **Version:** 0.18.0
+> **Datum:** 2026-12-04
 > **Status:** Parameter-Registry mit Rang (änderbar oder Verfassungsrang,
 > technisch durchgesetzt), Invarianten zwischen Parametern,
 > Abstimmungsmechanik und Modellmanifest. **Offen:** die Shadow-Phase und
@@ -127,6 +127,15 @@ richtige Fassung vorhanden und lief nicht.
 Er hat sich beim ersten Lauf bezahlt gemacht, siehe Fund 50.
 
 ## Changelog
+
+### v0.18.0 (2026-12-04): Die Signaturstufe steht ab Genesis auf `Beide` (`myl-governance` 0.18.0)
+
+- ⚑ Der Startwert von `Parameter::Signaturstufe` ist `Beide` (UND) statt `NurKlassisch`: Der Konsens verlangt seit CONSENSUS 0.94.0 ab dem ersten Block BLS **und** ML-DSA-87 (Prüfpunkte, Erzeuger, Transaktionen, Ankündigungen). Der einzige erlaubte Schritt ist der nach `NurQuantensicher`. Probe `genesis_steht_auf_beide`; Herkunft des Werts nachgezogen.
+
+### v0.17.2 (2026-12-04): `pin-project-lite` 0.2.19 (`myl-governance` 0.17.2)
+
+- `pin-project-lite` 0.2.17 ist zurückgezogen (wie alle Fassungen vor 0.2.19), cargo-deny war damit rot; jetzt 0.2.19.
+- Proben ohne Netz gegen das Lager grün; die Stufe `Signaturstufe::Beide` heißt seit SHARED_TYPES 0.77.0 UND, die Übergangsregel hier ist unverändert.
 
 ### v0.17.1 (2026-11-18): Der Kopf für Nutzer, Betreiber und Entwicklung (`myl-governance` 0.17.1)
 

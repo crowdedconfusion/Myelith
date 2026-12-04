@@ -73,11 +73,15 @@ use std::collections::BTreeMap;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::state::LedgerState;
-use myl_types::bls::BlsPublicKey;
 use myl_types::{Address, MinerId};
 
 /// Ein Stimmsatz: Kennung, Schlüssel, Gewicht, nach Kennung geordnet.
-pub type Satz = Vec<(MinerId, BlsPublicKey, u64)>;
+///
+/// ⚑ **Seit 2026-12-04 beide Schlüssel ganz** (E8a): Gegen den ML-DSA-87-
+/// Schlüssel wird das zweite Bein jeder Prüfpunktstimme geprüft. Die
+/// Bindung (`bindung_aus`) deckt ihn damit mit: Wer einem Zertifikat folgt,
+/// folgt auch den quantensicheren Schlüsseln der kommenden Sätze.
+pub type Satz = Vec<(MinerId, myl_types::pq::Doppelschluessel, u64)>;
 
 /// So viele Epochen nach seiner Bestimmung gilt ein Satz.
 pub const VORLAUF_EPOCHEN: u64 = 2;
@@ -191,7 +195,7 @@ fn gewichteter_median(mut paare: Vec<(u64, u64)>) -> u64 {
 
 /// **Wer nach dem Zustand stimmen soll**: ohne die Ruhenden.
 pub fn ziel(state: &LedgerState, regeln: &Regeln) -> Satz {
-    let kandidaten: Vec<(MinerId, BlsPublicKey, u64, u64)> = state
+    let kandidaten: Vec<(MinerId, myl_types::pq::Doppelschluessel, u64, u64)> = state
         .miner
         .values()
         .filter_map(|r| {
@@ -205,7 +209,7 @@ pub fn ziel(state: &LedgerState, regeln: &Regeln) -> Satz {
             if w.ruht || state.epoch.0 < w.wieder_ab {
                 return None;
             }
-            Some((r.miner_id, r.schluessel, einsatz, w.arbeit))
+            Some((r.miner_id, r.doppelschluessel(), einsatz, w.arbeit))
         })
         .collect();
     let (zaehler, nenner) = regeln.arbeit_anteil;
@@ -313,7 +317,7 @@ pub fn naechster(alt: &Satz, ziel: &Satz, mindestbudget: u64) -> Satz {
                 let erlaubt = if zuwachs <= u128::from(budget) { plus } else { plus * u128::from(budget) / zuwachs };
                 vorher + erlaubt as u64
             };
-            (neu > 0).then_some((*m, *k, neu))
+            (neu > 0).then_some((*m, k.clone(), neu))
         })
         .collect()
 }
@@ -406,8 +410,11 @@ pub fn bindung_aus(naechster: Option<&Satz>, uebernaechster: Option<&Satz>) -> m
 mod tests {
     use super::*;
 
-    fn k(b: u8) -> BlsPublicKey {
-        myl_types::bls::BlsSecretKey::key_gen(&[b; 32]).unwrap().public_key().unwrap()
+    fn k(b: u8) -> myl_types::pq::Doppelschluessel {
+        myl_types::pq::Doppelschluessel {
+            bls: myl_types::bls::BlsSecretKey::key_gen(&[b; 32]).unwrap().public_key().unwrap(),
+            pq: myl_types::pq::MlDsaSchluessel::probe(b),
+        }
     }
     fn m(b: u8) -> MinerId {
         MinerId::new([b; 32])
@@ -421,14 +428,16 @@ mod tests {
     /// Meldet einen Miner an und hinterlegt `einsatz`.
     fn miner_mit(s: &mut LedgerState, b: u8, einsatz: u64) -> MinerId {
         let a = myl_types::bls::BlsSecretKey::key_gen(&[b; 32]).unwrap().public_key().unwrap();
-        let id = MinerId::aus_schluessel(&a);
+        let pq = myl_types::pq::MlDsaSchluessel::probe(b);
+        let k = myl_types::pq::Kennschluessel::neu(a, &pq);
+        let id = MinerId::aus_schluessel(&k);
         crate::transitions::miner_anmelden(
             s,
-            &Address::aus_schluessel(&a),
+            &Address::aus_schluessel(&k),
             &id,
             myl_types::miner::HardwareClass::SmallGpu,
             myl_types::node_metadata::GeoRegion::Europe,
-            a,
+            myl_types::pq::Doppelschluessel { bls: a, pq },
             myl_types::latency_attest::PeerIdBytes([0; 32]),
         )
         .expect("Anmeldung");

@@ -326,13 +326,13 @@ mod tests {
     /// gehört. `miner(b)` tut das nicht, und genau darum geht es: Wer
     /// geschlachtet werden soll, muss unterschrieben haben.
     fn kennung(b: u8) -> MinerId {
-        MinerId::aus_schluessel(&geheim(b).public_key().expect("Punkt"))
+        MinerId::aus_schluessel(&myl_types::pq::Kennschluessel::probe(geheim(b).public_key().expect("Punkt")))
     }
 
     /// Eine Anfechtung, die der genannte Herausforderer unterschrieben hat.
     fn anfechtungsbeleg_fuer(b: u8, seg: SegmentId) -> Anfechtungsbeleg {
         let sk = geheim(b);
-        let pk = sk.public_key().expect("Punkt");
+        let pk = myl_types::pq::Kennschluessel::probe(sk.public_key().expect("Punkt"));
         let mut c = Challenge {
             segment_id: seg,
             first_divergence: 3,
@@ -362,7 +362,7 @@ mod tests {
         let signatur = uebergang.sign(&sk).expect("signieren");
         Schuldbeleg {
             uebergang,
-            schluessel: sk.public_key().expect("Punkt"),
+            schluessel: myl_types::pq::Kennschluessel::probe(sk.public_key().expect("Punkt")),
             signatur,
         }
     }
@@ -657,7 +657,7 @@ mod tests {
                 .sign(&uebergang.to_sign_bytes_mit_rolle(Rolle::PodMitglied))
                 .expect("signieren"),
             uebergang,
-            schluessel: sk.public_key().expect("Punkt"),
+            schluessel: myl_types::pq::Kennschluessel::probe(sk.public_key().expect("Punkt")),
         };
         assert_eq!(
             create_slash_decision(
@@ -679,8 +679,9 @@ mod tests {
     #[test]
     fn der_beleg_leitet_die_kennung_aus_dem_schluessel_ab() {
         let b = beleg_fuer(3, segment());
-        let erwartet = myl_types::hash::Hash::sha256(&b.schluessel.0);
-        assert_eq!(b.unterzeichner().as_bytes(), erwartet.as_bytes());
+        // ⚑ Seit 2026-12-04 aus beiden Schluesseln (Kennschluessel).
+        assert_eq!(b.unterzeichner().as_bytes(), &b.schluessel.kennung());
+        assert_ne!(b.unterzeichner().as_bytes(), myl_types::hash::Hash::sha256(&b.schluessel.bls.0).as_bytes());
     }
 
     #[test]

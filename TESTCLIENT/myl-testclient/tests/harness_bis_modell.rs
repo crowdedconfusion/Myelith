@@ -56,7 +56,8 @@ use myl_pod::entsiegelung::{Entsiegelndes, Gegenstellen};
 use myl_pod::ortsdienst::Ortsdienst;
 use myl_pod::pipelinewerk::Pipelinewerk;
 use myl_siegel::{Endpunkt, Epochenschluessel, Gegenpunkte, Sitzungen};
-use myl_types::bls::{BlsPublicKey, BlsSecretKey};
+use myl_types::bls::BlsSecretKey;
+use myl_types::pq::Kennschluessel;
 use myl_types::hash::Hash;
 use myl_types::ids::{EpochId, PodId, SitzungId};
 use myl_types::ortsleitung::SCHLUESSEL_DATEI;
@@ -88,8 +89,8 @@ fn artefakte() -> PathBuf {
 fn geheim(b: u8) -> BlsSecretKey {
     BlsSecretKey::key_gen(&[b.wrapping_add(1); 32]).expect("Schluessel")
 }
-fn oeffentlich(b: u8) -> BlsPublicKey {
-    geheim(b).public_key().expect("Punkt")
+fn oeffentlich(b: u8) -> Kennschluessel {
+    Kennschluessel::probe(geheim(b).public_key().expect("Punkt"))
 }
 
 fn kontrakt(agent: u8) -> Sitzungskontrakt {
@@ -257,6 +258,7 @@ async fn ein_nutzeraufruf_erreicht_das_geshardete_modell() {
     let s_id = k.adresse();
     let token = Vollmacht::ausstellen(
         &geheim(7),
+        &oeffentlich(7).pq,
         vec![
             Vorbehalt::NurSitzung(s_id),
             Vorbehalt::GueltigBis(EpochId(100)),

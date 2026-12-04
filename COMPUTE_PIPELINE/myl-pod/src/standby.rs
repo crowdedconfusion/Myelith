@@ -845,7 +845,7 @@ mod tests {
 
     fn zeuge(b: u8) -> Zeuge {
         let sk = BlsSecretKey::key_gen(&[b.wrapping_add(1); 32]).expect("Schluessel");
-        let id = MinerId::aus_schluessel(&sk.public_key().expect("pk"));
+        let id = MinerId::aus_schluessel(&myl_types::pq::Kennschluessel::probe(sk.public_key().expect("pk")));
         Zeuge { sk, id }
     }
 
