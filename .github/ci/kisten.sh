@@ -46,6 +46,13 @@ gruppe() {
     # Gruppe zweimal die Grenze von 60 Minuten.
     knoten) echo "NODE/myl-node" ;;
     pruefstand) echo "TESTCLIENT/myl-testclient" ;;
+    # ⚑ Die Verdichtung des Knotens als eigener Job (2026-12-04): Ihre neun
+    # Proben bauen je bis zu 345 600 unterschriebene Bloecke (echte
+    # Langzeitgrenzen, Funde 624 und 625), unter Linux mit vier Kernen 30
+    # Minuten; mit dem Rest des Knotens riss `knoten` die 60. Keine eigene
+    # Linux-Gruppe im Sinn der Wache: dieselbe Kiste, nur ein Teil ihrer
+    # Proben, ohne zweites Clippy.
+    verdichtung) echo "NODE/myl-node" ;;
     # Was ein Mensch anfasst; braucht unter Linux die Bibliotheken des Fensters.
     klient) echo "AGENT_LAYER/local-agent CLIENT/myl-senses CLIENT/myl-scan CLIENT/myl-module
                   CLIENT/myl-freigabe CLIENT/myl-console CLIENT/myl-client CLIENT/myl-oberflaeche" ;;
@@ -93,6 +100,17 @@ proben() {
     # Auf Windows und macOS der rechnende und dateinahe Teil; das Netz der
     # Integrationsproben prueft Linux.
     NODE/myl-node:plattform-*|TESTCLIENT/myl-testclient:plattform-*) cargo test $C --lib ;;
+    # Alles ausser `tests/verdichtung.rs`, das der Job `verdichtung` faehrt;
+    # eine neue Probendatei kommt ueber die Liste von selbst dazu.
+    NODE/myl-node:knoten)
+      local ziele="" f
+      for f in tests/*.rs; do
+        [ "$f" = tests/verdichtung.rs ] || ziele="$ziele --test $(basename "$f" .rs)"
+      done
+      # shellcheck disable=SC2086
+      cargo test $C --lib --bins $ziele
+      cargo test $C --doc ;;
+    NODE/myl-node:verdichtung) cargo test $C --test verdichtung ;;
     *) cargo test $C ;;
   esac
 }
@@ -102,7 +120,11 @@ pruefen() {
   for kiste in $(gruppe "$g"); do
     n=$((n + 1))
     echo "::group::$kiste ($g)"
-    (cd "$kiste" && cargo clippy --locked --offline --all-targets -- -D warnings && proben "$kiste" "$g")
+    if [ "$g" = verdichtung ]; then
+      (cd "$kiste" && proben "$kiste" "$g")
+    else
+      (cd "$kiste" && cargo clippy --locked --offline --all-targets -- -D warnings && proben "$kiste" "$g")
+    fi
     echo "::endgroup::"
   done
   # Eine Gruppe ohne Kiste waere ein gruener Job ohne Gegenstand.
@@ -116,7 +138,7 @@ wache() {
   gelistet=$(for g in $LINUX_GRUPPEN; do gruppe "$g"; done | tr -s ' \n' '\n\n' | grep -v '^$' | sort)
   for k in $(comm -23 <(echo "$alle") <(echo "$gelistet")); do echo "FEHLER: $k steht in keiner Gruppe"; fehler=1; done
   for k in $(echo "$gelistet" | uniq -d); do echo "FEHLER: $k steht in mehr als einer Linux-Gruppe"; fehler=1; done
-  for g in $LINUX_GRUPPEN plattform-kerne plattform-klient; do
+  for g in $LINUX_GRUPPEN verdichtung plattform-kerne plattform-klient; do
     for k in $(gruppe "$g"); do [ -f "$k/Cargo.toml" ] || { echo "FEHLER: $k (Gruppe $g) gibt es nicht"; fehler=1; }; done
   done
   # ⚑ Eine Fassung: Jede Kiste nennt als `rust-version` die Fassung aus

@@ -1,6 +1,6 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.11.2
+> **Version:** 0.11.3
 > **Datum:** 2026-12-04
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
@@ -46,6 +46,11 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.11.3 (2026-12-04): Die Verdichtung des Knotens als eigener CI-Job
+
+- 📌 **Befund:** Auch ohne den Prüfstand riss „Kisten knoten (Linux)“ die 60 Minuten. Nachgefahren in Docker mit vier Kernen und den Umgebungsvariablen der CI: Alle Probendateien des Knotens zusammen rund 7 Minuten, `tests/verdichtung.rs` allein 30. Ihre neun Proben bauen je bis zu 345 600 Blöcke bis zu echten Langzeitgrenzen; seit jeder Block auch mit ML-DSA-87 unterschrieben ist und rund 7,4 KB wiegt, kostet ein Block auf einem M5 Pro 0,88 ms, rund 0,5 ms davon die beiden Unterschriften.
+- `.github/ci/kisten.sh`: `knoten` fährt alle Probendateien des Knotens außer `verdichtung.rs` (neue Dateien kommen über die Liste von selbst dazu) und die Doku-Proben; neu `verdichtung` fährt nur sie, ohne zweites Clippy. Für die Wache bleibt der Knoten in genau einer Linux-Gruppe; `verdichtung` wird wie die Plattformgruppen auf vorhandene Kisten geprüft. `ci.yml`: Matrix um `verdichtung` erweitert, dort 90 statt 60 Minuten.
 
 ### v0.11.2 (2026-12-04): Der Prüfstand in einer eigenen CI-Gruppe
 

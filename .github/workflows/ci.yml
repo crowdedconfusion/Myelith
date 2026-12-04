@@ -198,16 +198,18 @@ jobs:
   #   Laeufen.
   #   Die Grenze steht bei 60 Minuten: Die Gruppe `knoten` brauchte am
   #   2026-11-25 38:52 und im naechsten Lauf mehr als 40, ohne dass eine
-  #   Probe rot war. Seit 2026-12-04 steht der Pruefstand in einer eigenen
-  #   Gruppe: Mit den groesseren Bloecken riss `knoten` zweimal die 60.
+  #   Probe rot war. Seit 2026-12-04 stehen der Pruefstand und die
+  #   Verdichtung des Knotens in eigenen Jobs: Mit den groesseren Bloecken
+  #   riss `knoten` dreimal die 60. Die Verdichtung allein brauchte in
+  #   Docker mit vier Kernen 30 Minuten, deshalb bei ihr 90.
   kisten:
     name: Kisten ${{ matrix.gruppe }} (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.gruppe == 'verdichtung' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        gruppe: [rechnen, protokoll, knoten, pruefstand, klient]
+        gruppe: [rechnen, protokoll, knoten, verdichtung, pruefstand, klient]
     # In der CI liegt kein Modell. Die Erlaubnis, Proben mit Gewichten zu
     # ueberspringen, steht deshalb fuer den ganzen Job; ohne sie schlaegt
     # ein fehlendes Modell fehl, statt still abzuspringen (Fund 113).
