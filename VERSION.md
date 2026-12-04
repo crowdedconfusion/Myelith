@@ -1,4 +1,4 @@
-0.13.0
+0.13.1
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,7 +12,7 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.13.0 (2026-12-04)
+## 0.13.1 (2026-12-04)
 
 - **Updates nur mit drei Signaturen.** Ein neuer Stand wird nur noch
   eingespielt, wenn er neben der bisherigen Signatur (Ed25519) zwei
@@ -37,3 +37,10 @@ hier nicht. Das Programm zeigt ihn vor dem Update.
 - **Zufall der Epoche aus zwei Quellen.** Die Saat mischt die
   Schwellensignatur mit Werten, die die Validatoren vorher festlegen und
   dann aufdecken; wer festlegt und schweigt, ruht.
+- **Berichtigung unter Windows:** Ließ sich das Prüfprogramm für die
+  quantensicheren Signaturen nicht starten, galt ein Update trotzdem als
+  geprüft. Jetzt wird es dann abgelehnt.
+- **Aufholen über schwache Leitungen:** Ein Knoten, der zurückliegt, holt
+  in kleinen Stücken über mehrere Gegenstellen zugleich nach; die größeren
+  Blöcke mit den neuen Signaturen kommen so auch über verlustreiche
+  Leitungen an.

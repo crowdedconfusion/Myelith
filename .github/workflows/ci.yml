@@ -252,7 +252,11 @@ jobs:
   netzbedingungen:
     name: Netz unter Laufzeit und Verlust (tc netem)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 60 statt 30 seit 2026-12-04: Mit Bloecken von rund 7,4 KB (ML-DSA-87)
+    # laeuft der Netzlauf mit 500 ms Takt, die Epochengrenze liegt bei rund
+    # 15 Minuten, und die Bestaetigung eines Abzugs braucht ueber die
+    # schlechteste Leitung noch einmal so lange.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

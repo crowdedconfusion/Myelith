@@ -1,6 +1,6 @@
 # TESTCLIENT: das Messgerät (`myl-testclient`, Programm `myl-test`)
 
-> **Version:** 0.79.2
+> **Version:** 0.79.3
 > **Datum:** 2026-12-04
 > **Status:** `myl-test` fährt Hardware-, Determinismus- und
 > Konformitätsläufe mit einem Protokoll, das zwischen Maschinen und
@@ -537,6 +537,10 @@ COMPUTE_PIPELINE Phase 1: erstmals über einen aufrufbaren Befehl statt
 über einen Integrationstest.
 
 ## Changelog
+
+### v0.79.3 (2026-12-04): Der Netzlauf unter `tc netem` im Takt großer Blöcke (`myl-testclient` 0.79.3)
+
+- `netzlauf_prozesse.py`: Blocktakt 400 ms (kurz) und 500 ms (voll) statt 25 und 50 ms, Testverkehr alle 2 s statt jede Sekunde, Frist für die Bestätigung eines Abzugs 1 500 s statt 300 s, für das Aufholen eines Neulings 600 s statt 300 s, die Frist bis zur Epochengrenze aus dem Takt. Grund: Ein leerer Block wiegt mit der Erzeugerunterschrift in ML-DSA-87 rund 7,4 KB; 25 ms wären rund 300 KB/s je Gegenstelle gewesen, über Leitungen, die mit 5 % Verlust rund 20 KB/s je Verbindung tragen. Geprüft wird die Robustheit unter den Leitungen, nicht die Bandbreite; 500 ms bleiben viermal schneller als der Blocktakt des Netzes (2 s).
 
 ### v0.79.2 (2026-12-04): Die Stufen auf beide Schlüssel umgestellt (`myl-testclient` 0.79.2)
 

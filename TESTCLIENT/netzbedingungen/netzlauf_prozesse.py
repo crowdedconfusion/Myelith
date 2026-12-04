@@ -4,8 +4,8 @@
 Aufruf (Linux, als root, denn Namensraeume und `tc` brauchen es):
 
 ```text
-sudo python3 TESTCLIENT/netzbedingungen/netzlauf_prozesse.py            # der volle Lauf, rund drei Minuten
-sudo python3 TESTCLIENT/netzbedingungen/netzlauf_prozesse.py --kurz     # derselbe Weg im Kleinen, unter einer Minute
+sudo python3 TESTCLIENT/netzbedingungen/netzlauf_prozesse.py            # der volle Lauf, rund 40 Minuten
+sudo python3 TESTCLIENT/netzbedingungen/netzlauf_prozesse.py --kurz     # derselbe Weg im Kleinen, rund 30 Minuten
 sudo python3 TESTCLIENT/netzbedingungen/netzlauf_prozesse.py --programm <myl-node>
 sudo python3 TESTCLIENT/netzbedingungen/netzlauf_prozesse.py --zweitprogramm <aelteres myl-node>
 sudo python3 TESTCLIENT/netzbedingungen/netzlauf_prozesse.py --dauer 360 --stoerer   # Dauerlauf, sechs Stunden
@@ -140,7 +140,9 @@ class Knoten:
     # Der Takt des Probeverkehrs in Sekunden (`--testverkehr`). Die kleinen
     # Netzlaeufe gleichen jede Probe zwischen allen Knoten ab und brauchen
     # einen je Sekunde; der Podlauf setzt mehr (siehe dort).
-    testverkehr: int = 1
+    # ⚑ Seit 2026-12-04 alle 2 s: Eine Probetransaktion wiegt mit ML-DSA-87
+    # rund 7,4 KB, und Gossipsub reicht sie ueber mehrere Gegenstellen.
+    testverkehr: int = 2
 
     def __init__(self, nummer: int, ordner: pathlib.Path, latenz_ms: int, verlust: float):
         self.nummer = nummer
@@ -512,12 +514,17 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     trennung = 5 if args.kurz else 20
     ausfall = 5 if args.kurz else 15
     vorsprung = 40 if args.kurz else 800  # Bloecke, bevor der Neuling kommt
-    # Im kurzen Lauf schneller, damit auch er die erste Epochengrenze und
-    # damit den Abzug in unter einer Minute erreicht. Nicht schneller als 25 ms:
-    # Ueber die schlechteste Leitung (200 ms, 5 % Verlust) holt ein Neuling
-    # aus einer Quelle rund 75 Bloecke je Sekunde nach, bei 10 ms waechst
-    # das Netz schneller (2026-10-22).
-    takt = args.blocktakt if args.blocktakt else (25 if args.kurz else 50)
+    # Im kurzen Lauf schneller. Nicht schneller als die schlechteste Leitung
+    # (200 ms, 5 % Verlust, rund 70 KB/s ueber TCP) Bloecke traegt: Bei 10 ms
+    # wuchs das Netz schneller, als ein Neuling nachholte (2026-10-22).
+    # ⚑ Seit 2026-12-04 traegt jeder Block die Erzeugerunterschrift mit
+    # ML-DSA-87 (rund 7,4 KB statt unter 200 Byte); 25 ms waeren rund 300 KB/s
+    # je Gegenstelle gewesen, und bei 200 ms holte ein Abstuerzer ueber 110 ms
+    # und 2,6 % Verlust nicht schneller auf, als die Kette wuchs (gemessen
+    # 2026-12-04 in Docker). 400 und 500 ms bleiben vier- und fuenfmal
+    # schneller als der Blocktakt des Netzes (2 s); geprueft wird die
+    # Robustheit unter den Leitungen, nicht die Bandbreite.
+    takt = args.blocktakt if args.blocktakt else (400 if args.kurz else 500)
     erlaubter_rueckstand = max(40, 3000 // takt)  # drei Sekunden Bloecke
 
     def stoerung(i: int, anzahl: int) -> tuple[int, float]:
@@ -602,14 +609,20 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     neuling.starten(programm(neuling), None, False, takt)
     neuling.warte_auf_peer_id(30)
     mit_neuling = netz + [neuling]
-    dauer = warte(lambda: holt_auf(neuling), 300, "der Neuling holt auf", mit_neuling)
+    # ⚑ 600 s seit 2026-12-04: 800 Bloecke zu rund 7,4 KB (ML-DSA-87) ueber
+    # eine Leitung mit 4 % Verlust, waehrend die Kette weiter waechst;
+    # gemessen rund vier Bloecke je Sekunde.
+    dauer = warte(lambda: holt_auf(neuling), 600, "der Neuling holt auf", mit_neuling)
     melde(f"Neuling: {neuling.hoehe()} Bloecke nachgeholt in {dauer:.1f} s, {neuling.peers()} Gegenstellen")
 
     # ---- Stolperstein 5: ein Neuling aus dem Zustandsabzug ---------------
     # 📌 Der juengste Anker, nicht der erste: Gewoehnliche Grenzen behaelt
     #    jeder Knoten nur zwei Epochen lang, und bei schnellem Takt war die
     #    erste laengst geraeumt, als der Neuling kam (2026-10-22).
-    warte(lambda: erzeuger.hoehe() >= epoche + 50, 900, f"Hoehe {epoche + 50}", mit_neuling)
+    # ⚑ Die Frist folgt dem Takt (2026-12-04): Bei langsamerem Takt liegt
+    # die Epochengrenze spaeter.
+    frist_epoche = max(900, (epoche + 50) * takt * 2 // 1000)
+    warte(lambda: erzeuger.hoehe() >= epoche + 50, frist_epoche, f"Hoehe {epoche + 50}", mit_neuling)
     anker = None
     anker_hoehe = 0
     def anker_da() -> bool:
@@ -624,7 +637,12 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     mit_neuling = mit_neuling + [aus_abzug]
     def bestaetigt() -> bool:
         return any(z.get("art") == "abzug_bestaetigt" for z in aus_abzug.protokoll())
-    dauer = warte(lambda: holt_auf(aus_abzug) and bestaetigt(), 300, "der Neuling aus dem Abzug holt auf und bestaetigt", mit_neuling)
+    # ⚑ 1500 s seit 2026-12-04: Bestaetigt ist der Abzug erst, wenn der Neuling
+    # die Kette bis zum Anker im Hintergrund nachgerechnet hat, und das sind
+    # mit der Erzeugerunterschrift in ML-DSA-87 rund 7,4 KB je Block, ueber die
+    # schlechteste Leitung (5 % Verlust, rund 20 KB/s je Verbindung); gemessen
+    # rund zwei Bloecke je Sekunde, 1 800 Bloecke also rund 900 s.
+    dauer = warte(lambda: holt_auf(aus_abzug) and bestaetigt(), 1500, "der Neuling aus dem Abzug holt auf und bestaetigt", mit_neuling)
     uebernommen = [z for z in aus_abzug.protokoll() if z.get("art") == "abzug_uebernommen"]
     if not uebernommen or uebernommen[0].get("hoehe") != anker_hoehe:
         raise Befund(f"{aus_abzug.name} begann nicht beim Abzug {anker_hoehe}: {uebernommen}")

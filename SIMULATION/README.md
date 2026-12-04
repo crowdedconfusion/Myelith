@@ -1,6 +1,6 @@
 # Protokollsimulation und Sicherheitsaudit
 
-> **Version:** `myl-simulation` 0.2.3
+> **Version:** `myl-simulation` 0.2.4
 > **Datum:** 2026-12-04
 > **Status:** Ein Szenario läuft (Segmentweg über alle Schichten) mit
 > Abdeckungsbericht. `latency_sim.py` und `security_sim.py` laufen seit
@@ -45,6 +45,10 @@ Aufschaukeln über Layer in B.5.6, und B.8 seit dem Entfernen von
 `genesis_supply_sim.py`.
 
 ## Changelog
+
+### v0.2.4 (2026-12-04): Der Kapselrahmen mit ML-KEM-1024 (`myl-simulation` 0.2.4)
+
+- `umschlag_sim.py` liest die Kapselgröße aus `myl-siegel` und rechnet seit ML-KEM-1024 mit 1 568 statt 1 088 Byte; die Golden-Datei war noch die alte (CI rot nach VERSION 0.13.0). Neu geschrieben, der Hinweis im Programm nachgezogen. Das Papier nennt diese Zahlen nicht; die 44 Zahlen aus Anhang B stimmen weiter.
 
 ### v0.2.3 (2026-12-04): Anmeldungen mit ML-DSA-Schlüssel (`myl-simulation` 0.2.3)
 

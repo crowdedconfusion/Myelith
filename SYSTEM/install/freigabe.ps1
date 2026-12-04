@@ -84,8 +84,16 @@ function Assert-Freigabe([string]$Ziel) {
       git fetch --quiet --no-write-fetch-head origin "+refs/tags/freigabe/${commit}:refs/tags/freigabe/${commit}" 2>$null | Out-Null
     }
     $pruefer = Get-FreigabePruefer
-    if (-not $pruefer) { throw "Der Pruefer der quantensicheren Freigabe liess sich nicht bauen. Nichts eingespielt (ohne Pruefer keine Zustimmung)." }
-    $aus = & $pruefer pruefen $listePq $commit 2>&1
+    if (-not $pruefer -or -not (Test-Path -LiteralPath $pruefer -PathType Leaf)) {
+      throw "Der Pruefer der quantensicheren Freigabe fehlt oder liess sich nicht bauen. Nichts eingespielt (ohne Pruefer keine Zustimmung)."
+    }
+    # 📌 Ein Programm, das sich nicht starten laesst, ist unter `Continue`
+    #    kein abbrechender Fehler, und `$LASTEXITCODE` behielte den Wert des
+    #    vorigen Aufrufs (`git fetch`, also 0): Die Freigabe galte, ohne dass
+    #    geprueft wurde (Probe der Kiste unter Linux und Windows, 2026-12-04).
+    #    Darum vorher auf einen Fehlerwert, und nur eine 0 des Pruefers zaehlt.
+    $global:LASTEXITCODE = 1
+    try { $aus = & $pruefer pruefen $listePq $commit 2>&1 } catch { $aus = "$_"; $global:LASTEXITCODE = 1 }
     if ($LASTEXITCODE -ne 0) { throw "Der neue Stand traegt keine gueltige quantensichere Freigabe: $aus Nichts eingespielt." }
     Write-Host "   Quantensichere Freigabe: $(($aus | Out-String).Trim() -replace '^Freigabe gueltig: ', '')"
   } finally {

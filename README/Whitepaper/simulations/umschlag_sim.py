@@ -36,8 +36,10 @@ WAS SIE NICHT BEANTWORTET
 --------------------------
   - Ob der Vorspann die Latenz erhoeht. Das haengt an der MTU und der
     Wegstrecke und nicht an dieser Rechnung.
-  - Ob 1088 Byte fuer ML-KEM-768 die richtige Wahl sind. Das ist eine
-    Frage an das Verfahren, nicht an seine Verpackung.
+  - Ob die Kapsel die richtige Groesse hat (seit 2026-12-04 ML-KEM-1024,
+    1568 Byte; vorher ML-KEM-768, 1088). Das ist eine Frage an das
+    Verfahren, nicht an seine Verpackung; die Zahlen oben liest das Programm
+    aus `myl-siegel`.
 """
 
 import pathlib

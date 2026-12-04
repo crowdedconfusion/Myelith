@@ -2,29 +2,29 @@
 umschlag_sim: Was kostet die Kapsel vor jeder Nachricht?
 ======================================================================
 
-  Kapselrahmen   1,192 B  (davon Chiffrat 1,088 B)
+  Kapselrahmen   1,672 B  (davon Chiffrat 1,568 B)
   Siegelrahmen     133 B  (Kopf 113, Tag 16, Laenge 4)
-  Vorspann       1,325 B  je Nachricht
+  Vorspann       1,805 B  je Nachricht
 
 Anteil des Vorspanns, nach Promptlaenge
 ----------------------------------------------------------------------
-  Nahttest dieses Projektes           33 B Klartext  →     1,358 B Draht   Vorspann  97.6 %
-  Kurze Frage ohne Systemteil         60 B Klartext  →     1,385 B Draht   Vorspann  95.7 %
-  Frage mit kurzem Systemteil        300 B Klartext  →     1,625 B Draht   Vorspann  81.5 %
-  Frage mit Beispielen             2,000 B Klartext  →     3,325 B Draht   Vorspann  39.8 %
-  Eine Seite Kontext               8,000 B Klartext  →     9,325 B Draht   Vorspann  14.2 %
-  Zehn Seiten Kontext             80,000 B Klartext  →    81,325 B Draht   Vorspann   1.6 %
-  Ein Megabyte Kontext         1,048,576 B Klartext  → 1,049,901 B Draht   Vorspann   0.1 %
+  Nahttest dieses Projektes           33 B Klartext  →     1,838 B Draht   Vorspann  98.2 %
+  Kurze Frage ohne Systemteil         60 B Klartext  →     1,865 B Draht   Vorspann  96.8 %
+  Frage mit kurzem Systemteil        300 B Klartext  →     2,105 B Draht   Vorspann  85.7 %
+  Frage mit Beispielen             2,000 B Klartext  →     3,805 B Draht   Vorspann  47.4 %
+  Eine Seite Kontext               8,000 B Klartext  →     9,805 B Draht   Vorspann  18.4 %
+  Zehn Seiten Kontext             80,000 B Klartext  →    81,805 B Draht   Vorspann   2.2 %
+  Ein Megabyte Kontext         1,048,576 B Klartext  → 1,050,381 B Draht   Vorspann   0.2 %
 
-  Unter 10 % Vorspann ab 11,925 B Klartext
-  Unter  1 % Vorspann ab 131,175 B Klartext
+  Unter 10 % Vorspann ab 16,245 B Klartext
+  Unter  1 % Vorspann ab 178,695 B Klartext
 
 Was 'einmal je Richtung' sparen wuerde
 ----------------------------------------------------------------------
-    1 Nachrichten je 300 B: jetzt    1,625 B, gespart        0 B  (  0.0 %)
-    2 Nachrichten je 300 B: jetzt    3,250 B, gespart    1,192 B  ( 36.7 %)
-    8 Nachrichten je 300 B: jetzt   13,000 B, gespart    8,344 B  ( 64.2 %)
-   64 Nachrichten je 300 B: jetzt  104,000 B, gespart   75,096 B  ( 72.2 %)
+    1 Nachrichten je 300 B: jetzt    2,105 B, gespart        0 B  (  0.0 %)
+    2 Nachrichten je 300 B: jetzt    4,210 B, gespart    1,672 B  ( 39.7 %)
+    8 Nachrichten je 300 B: jetzt   16,840 B, gespart   11,704 B  ( 69.5 %)
+   64 Nachrichten je 300 B: jetzt  134,720 B, gespart  105,336 B  ( 78.2 %)
 
   ⚑ Der Preis dafuer ist Zustand je (Pod, Endpunkt, Epoche):
     Der Absender muesste wissen, ob die Gegenstelle die Kapsel

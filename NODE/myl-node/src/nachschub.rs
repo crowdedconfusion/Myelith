@@ -62,7 +62,27 @@ use myl_consensus::block::Block;
 /// der ersten vollen Strecke stehen. Mit dem Deckel in Bytes ist die Zahl
 /// keine Schutzgrenze mehr, nur noch eine Obergrenze für leichte Blöcke;
 /// im Netzlauf holte ein Neuling 3 860 Blöcke in Schritten von 64.
+///
+/// ⚑ **Was ein Knoten höchstens ausliefert** (und die Zweigsuche verlangt);
+/// die Bytes deckelt [`LIEFERUNG_HOECHSTENS_BYTES`]. Was er je Anfrage
+/// selbst verlangt, ist kleiner: [`BLOECKE_JE_ANFRAGE`].
 pub const MAX_BLOECKE_JE_LIEFERUNG: u64 = 512;
+
+/// ⚑ **So viele Blöcke verlangt das Nachholen je Anfrage, seit dem
+/// 2026-12-04 16.** Ein leerer Block trägt jetzt die
+/// Erzeugerunterschrift mit ML-DSA-87 (rund 7,4 KB); 512 davon sprengten den
+/// Deckel einer Lieferung ([`LIEFERUNG_HOECHSTENS_BYTES`]), die Antwort brachte
+/// nur einen Teil, und die bis zu [`crate::knoten::NACHHOLER`] parallelen
+/// Anfragen holten Bereiche weit voraus, während vorn nur eine Gegenstelle
+/// lieferte. 16 Blöcke (rund 118 KB) passen ganz hinein, und vier
+/// Gegenstellen füllen lückenlos aufeinanderfolgende Bereiche: Über eine
+/// Leitung mit 5 % Verlust begrenzt TCP jede Verbindung auf rund 20 KB/s, und
+/// erst parallel holt ein Neuling schneller auf, als die Kette im Zeitraffer
+/// wächst (Netzlauf in Docker, 2026-12-04; mit 64 Blöcken je Bereich riss
+/// die Frist noch). 📌 Zuerst stand die 16 in [`MAX_BLOECKE_JE_LIEFERUNG`]
+/// und deckelte damit auch, was ein Knoten ausliefert; die Zweigwahl holt
+/// längere Spannen und fand keinen Zweig mehr (drei Proben der Kette).
+pub const BLOECKE_JE_ANFRAGE: u64 = 16;
 
 /// Was eine Lieferung an Bytes um ihre Blöcke herum braucht (Marke der
 /// Antwort, Länge der Liste), großzügig gerundet.
@@ -84,12 +104,25 @@ pub fn passende_anzahl(laengen: &[usize], grenze: usize) -> usize {
     n
 }
 
+/// ⚑ **So viele Bytes trägt eine Lieferung höchstens** (2026-12-04), weit
+/// unter der Anfragegrenze: Sie muss auch über die schlechteste Leitung des
+/// Netzlaufs (200 ms je Richtung, 5 % Verlust, gemessen rund 20 KB/s je
+/// TCP-Verbindung, die sich die Lieferung mit dem Gossip teilt) in der
+/// Antwortfrist ankommen. 📌 Seit ein leerer Block die Erzeugerunterschrift mit
+/// ML-DSA-87 trägt (rund 7,4 KB statt unter 200 Byte), waren 512 Blöcke 3,8 MB;
+/// über eine solche Leitung Minuten, länger als die Frist von 30 s, und ein
+/// zurückgefallener Knoten holte nie mehr auf. Auch 512 KiB rissen sie noch.
+/// 128 KiB brauchen dort rund sechs Sekunden.
+pub const LIEFERUNG_HOECHSTENS_BYTES: usize = 128 * 1024;
+
+const _: () = assert!(LIEFERUNG_HOECHSTENS_BYTES <= myl_types::protocol::MAX_ANFRAGE_BYTES);
+
 /// **Kürzt eine Lieferung auf das, was in eine Antwort passt**
-/// ([`myl_types::protocol::MAX_ANFRAGE_BYTES`]). Der Nachfragende setzt an
-/// der Höhe danach fort.
+/// ([`LIEFERUNG_HOECHSTENS_BYTES`]). Der Nachfragende setzt an der Höhe
+/// danach fort.
 pub fn in_die_antwort(mut bloecke: Vec<Block>) -> Vec<Block> {
     let laengen: Vec<usize> = bloecke.iter().map(|b| borsh::to_vec(b).map(|v| v.len()).unwrap_or(usize::MAX)).collect();
-    bloecke.truncate(passende_anzahl(&laengen, myl_types::protocol::MAX_ANFRAGE_BYTES));
+    bloecke.truncate(passende_anzahl(&laengen, LIEFERUNG_HOECHSTENS_BYTES));
     bloecke
 }
 
@@ -102,7 +135,7 @@ pub const BEWEIS_HOECHSTENS_BYTES: usize = 8 * 1024;
 /// Blöcken mitgeht.
 pub fn in_die_antwort_mit(mut bloecke: Vec<Block>, frei: usize) -> Vec<Block> {
     let laengen: Vec<usize> = bloecke.iter().map(|b| borsh::to_vec(b).map(|v| v.len()).unwrap_or(usize::MAX)).collect();
-    bloecke.truncate(passende_anzahl(&laengen, myl_types::protocol::MAX_ANFRAGE_BYTES.saturating_sub(frei)));
+    bloecke.truncate(passende_anzahl(&laengen, LIEFERUNG_HOECHSTENS_BYTES.saturating_sub(frei)));
     bloecke
 }
 
@@ -579,7 +612,7 @@ pub enum Nachlieferung {
 ///
 /// Ab dem kleinsten Block über `eigene`, den weder ein laufender Bereich
 /// (`laufend`, je `(ab, bis)`) noch der Vorausspeicher (`im_voraus`) deckt;
-/// höchstens [`MAX_BLOECKE_JE_LIEFERUNG`] lang, nicht über `ziel` und nicht in
+/// höchstens [`BLOECKE_JE_ANFRAGE`] lang, nicht über `ziel` und nicht in
 /// den nächsten laufenden Bereich hinein. `None`, wenn bis `ziel` alles gedeckt
 /// ist.
 ///
@@ -600,7 +633,7 @@ pub fn naechster_bereich(eigene: u64, laufend: &[(u64, u64)], im_voraus: impl Fn
     if ab > ziel {
         return None;
     }
-    let bis = ziel.min(ab + MAX_BLOECKE_JE_LIEFERUNG - 1);
+    let bis = ziel.min(ab + BLOECKE_JE_ANFRAGE - 1);
     let bis = laufend.iter().filter(|(a, _)| *a > ab).map(|(a, _)| a - 1).min().unwrap_or(bis).min(bis);
     Some((ab, bis))
 }
@@ -628,13 +661,13 @@ impl Nachforderung {
     /// wenn er von Höhe `fremde` gehört hat.
     ///
     /// `None`, wenn nichts fehlt. Der Bereich ist auf
-    /// [`MAX_BLOECKE_JE_LIEFERUNG`] gedeckelt.
+    /// [`BLOECKE_JE_ANFRAGE`] gedeckelt.
     pub fn fuer_rueckstand(eigene: u64, fremde: u64) -> Option<Nachforderung> {
         if fremde <= eigene {
             return None;
         }
         let ab = eigene + 1;
-        let bis = fremde.min(ab + MAX_BLOECKE_JE_LIEFERUNG - 1);
+        let bis = fremde.min(ab + BLOECKE_JE_ANFRAGE - 1);
         Some(Nachforderung::Bloecke { ab, bis })
     }
 
@@ -739,8 +772,8 @@ mod tests {
             panic!("fuer_rueckstand baut nur Blockanfragen");
         };
         assert_eq!(ab, 1);
-        assert_eq!(bis, MAX_BLOECKE_JE_LIEFERUNG);
-        assert_eq!(bis - ab + 1, MAX_BLOECKE_JE_LIEFERUNG);
+        assert_eq!(bis, BLOECKE_JE_ANFRAGE);
+        assert_eq!(bis - ab + 1, BLOECKE_JE_ANFRAGE);
     }
 
     #[test]
@@ -755,10 +788,10 @@ mod tests {
         {
             hoehe = bis;
             runden += 1;
-            assert!(runden < 20, "kommt nicht voran");
+            assert!(runden < 100, "kommt nicht voran");
         }
         assert_eq!(hoehe, ziel);
-        assert_eq!(runden, 3, "1200 Blöcke in Schritten von 512: drei Runden");
+        assert_eq!(runden, 75, "1200 Blöcke in Schritten von 16: 75 Runden");
     }
 
     #[test]
@@ -930,14 +963,14 @@ mod tests {
     #[test]
     fn der_naechste_bereich_schliesst_zuerst_die_vorderste_luecke() {
         let nichts = |_: u64| false;
-        assert_eq!(naechster_bereich(100, &[], nichts, 2_000), Some((101, 612)));
-        assert_eq!(naechster_bereich(100, &[(101, 612)], nichts, 2_000), Some((613, 1124)));
-        // Die vorderste (101..612) ging verloren, 613..1124 läuft noch.
-        assert_eq!(naechster_bereich(100, &[(613, 1124)], nichts, 2_000), Some((101, 612)));
+        assert_eq!(naechster_bereich(100, &[], nichts, 2_000), Some((101, 116)));
+        assert_eq!(naechster_bereich(100, &[(101, 116)], nichts, 2_000), Some((117, 132)));
+        // Die vorderste (101..116) ging verloren, 117..132 läuft noch.
+        assert_eq!(naechster_bereich(100, &[(117, 132)], nichts, 2_000), Some((101, 116)));
         // Nicht in den nächsten laufenden hinein.
-        assert_eq!(naechster_bereich(100, &[(301, 400)], nichts, 2_000), Some((101, 300)));
+        assert_eq!(naechster_bereich(100, &[(111, 400)], nichts, 2_000), Some((101, 110)));
         // Was im Vorausspeicher liegt, ist gedeckt.
-        assert_eq!(naechster_bereich(100, &[], |h| (101..=150).contains(&h), 2_000), Some((151, 662)));
+        assert_eq!(naechster_bereich(100, &[], |h| (101..=150).contains(&h), 2_000), Some((151, 166)));
         assert_eq!(naechster_bereich(100, &[(101, 200)], nichts, 200), None, "alles gedeckt");
         assert_eq!(naechster_bereich(200, &[], nichts, 200), None, "nichts fehlt");
     }

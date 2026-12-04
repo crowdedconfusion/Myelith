@@ -1,6 +1,6 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.142.0
+> **Version:** 0.142.1
 > **Datum:** 2026-12-04
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
@@ -360,6 +360,12 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.142.1 (2026-12-04): Nachholen in kleinen Lieferungen über mehrere Gegenstellen (`myl-node` 0.142.1)
+
+- 📌 **Befund aus dem Netzlauf (CI rot nach VERSION 0.13.0):** Seit ein leerer Block die Erzeugerunterschrift mit ML-DSA-87 trägt (rund 7,4 KB statt unter 200 Byte), war eine Nachholantwort bis 3,8 MB groß (512 Blöcke). Über eine Leitung mit 5 % Verlust (rund 20 KB/s je TCP-Verbindung) riss die Antwortfrist von 30 s, und ein zurückgefallener Knoten holte nie mehr auf.
+- `LIEFERUNG_HOECHSTENS_BYTES` = 128 KiB (eigener Deckel, weit unter der Anfragegrenze), `BLOECKE_JE_ANFRAGE` = 16 (was das Nachholen verlangt; ausgeliefert wird weiter bis 512, die Zweigwahl braucht längere Spannen): Eine Lieferung passt ganz hinein, und bis zu vier Gegenstellen füllen lückenlos aufeinanderfolgende Bereiche, statt dass drei weit voraus holen. Die Hintergrundprüfung nach einem Abzug nutzt alle vier, solange vorn nichts nachzuholen ist (`hintergrund_zugleich`).
+- Gemessen in Docker unter `tc netem` (kurzer Lauf): Ein Neuling holte 166 Blöcke in 34 s statt 232 in 64 s; der Neuling aus dem Abzug erreicht die Spitze. Proben angepasst.
 
 ### v0.142.0 (2026-12-04): Der Knoten stimmt, erzeugt und meldet sich mit beiden Schlüsseln, hybride Saat (`myl-node` 0.142.0)
 

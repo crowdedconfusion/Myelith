@@ -1,6 +1,6 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.253.0 (`myl-client` 0.146.0, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
+> **Version:** 0.253.1 (`myl-client` 0.146.0, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
 > **Datum:** 2026-12-04
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
@@ -210,6 +210,10 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.253.1 (2026-12-04): `freigabe.ps1` lässt ohne startbaren Prüfer nichts herein
+
+- 📌 **Befund der CI unter Linux (`pwsh`) und Windows:** Ließ sich der Prüfer nicht starten, war das unter `Continue` kein abbrechender Fehler, und `$LASTEXITCODE` trug noch die 0 des vorigen `git fetch`: Die quantensichere Freigabe galt ohne Prüfung. Jetzt muss der Prüfer als Datei vorliegen, `$LASTEXITCODE` steht vor dem Aufruf auf einem Fehlerwert, und nur eine 0 des Prüfers zählt. Die Probe `powershell_verlangt_die_quantensichere_freigabe` fing es (Fall „Prüfer fehlt“); unter macOS läuft sie mangels `pwsh` nicht. `freigabe.sh` war nicht betroffen (Rückgabe 127).
 
 ### v0.253.0 (2026-12-04): Wallets mit ML-DSA-87, Transaktionen mit beiden Unterschriften (`myl-client` 0.146.0)
 

@@ -8610,6 +8610,16 @@ pub(crate) fn netz_luecke(stand: &mut (u64, u64), vergeben: u64, im_zustand: u64
 /// im Betrieb geht, Gegenstellen behält.
 const HINTERGRUND_ZUGLEICH: usize = NACHHOLER / 2;
 
+/// ⚑ **Ohne laufendes Nachholen alle [`NACHHOLER`]** (2026-12-04): Steht die
+/// eigene Kette an der Spitze, nimmt die Hintergrundprüfung niemandem etwas
+/// weg. 📌 Seit ein leerer Block rund 7,4 KB wiegt, sind 1 800 Blöcke bis zu
+/// einem Abzug 13 MB; über eine Leitung mit 5 % Verlust trägt jede Verbindung
+/// rund 20 KB/s, und mit zwei Lieferungen zugleich dauerte die Prüfung im
+/// Netzlauf über fünf Minuten.
+fn hintergrund_zugleich(vorn_laufend: usize) -> usize {
+    if vorn_laufend == 0 { NACHHOLER } else { HINTERGRUND_ZUGLEICH }
+}
+
 /// ⚑ **So viele Lieferungen holt das Nachladen der Geschichte zugleich**
 /// (Fund 630), höchstens [`ARCHIV_JE_GEGENSTELLE`] bei derselben. Eine neue
 /// Kopie hat eine Frist; bis NODE 0.59.0 holte sie mit
@@ -9196,7 +9206,7 @@ impl Knoten {
             return;
         }
         let mut versuche = 0usize;
-        while h_laufend(&self.hintergrund) < HINTERGRUND_ZUGLEICH && versuche <= self.gegenstellen.len() {
+        while h_laufend(&self.hintergrund) < hintergrund_zugleich(self.nachforderungen.len()) && versuche <= self.gegenstellen.len() {
             versuche += 1;
             let Some(h) = self.hintergrund.as_mut() else {
                 return;

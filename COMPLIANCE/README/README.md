@@ -1,6 +1,6 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.11.0
+> **Version:** 0.11.1
 > **Datum:** 2026-12-04
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
@@ -46,6 +46,11 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.11.1 (2026-12-04): Lizenztexte der neuen Kisten, längere Frist für den Netzlauf
+
+- `DRITTLIZENZEN.txt` neu geschrieben (`lizenztexte.py`): Die Kisten der Post-Quanten-Härtung (`ml-dsa`, `sha3` und ihre Abhängigkeiten) standen in der Lizenzliste, ihre Texte noch nicht (CI rot nach VERSION 0.13.0).
+- `.github/workflows/ci.yml`: Der Job „Netz unter Laufzeit und Verlust“ bekommt 60 statt 30 Minuten, weil der Netzlauf im Takt der größeren Blöcke läuft (TESTCLIENT 0.79.3).
 
 ### v0.11.0 (2026-12-04): Die Testvektoren von NIST und die quantensicheren Kisten
 

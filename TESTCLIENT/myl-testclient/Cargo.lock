@@ -2877,7 +2877,7 @@ dependencies = [
 
 [[package]]
 name = "myl-node"
-version = "0.142.0"
+version = "0.142.1"
 dependencies = [
  "async-trait",
  "borsh",
@@ -2966,7 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "myl-testclient"
-version = "0.79.2"
+version = "0.79.3"
 dependencies = [
  "borsh",
  "crossterm",
