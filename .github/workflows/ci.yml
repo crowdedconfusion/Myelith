@@ -285,12 +285,24 @@ jobs:
           sudo -E env "PATH=$PATH" python3 TESTCLIENT/netzbedingungen/netzlauf_prozesse.py \
             --programm "$CARGO_TARGET_DIR/release/myl-node" --protokolle "$RUNNER_TEMP/netzlauf"
 
+      # 📌 Der Lauf schreibt als root, die Schluesseldateien nur fuer ihn
+      #   lesbar: Das Sichern scheiterte beim Packen (2026-12-05), und die
+      #   Protokolle des roten Laufs fehlten. Jetzt gehoeren sie dem Runner,
+      #   und gesichert werden nur Protokolle, Fehlerausgabe und Anker,
+      #   keine Schluessel und keine Kettendateien.
+      - name: Protokolle lesbar machen
+        if: failure()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/netzlauf" || true
+
       - name: Protokolle sichern
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netzlauf-protokolle
-          path: ${{ runner.temp }}/netzlauf
+          path: |
+            ${{ runner.temp }}/netzlauf/**/*.jsonl
+            ${{ runner.temp }}/netzlauf/**/stderr.txt
+            ${{ runner.temp }}/netzlauf/**/knoten.anker
           if-no-files-found: ignore
 
   # ── Windows und macOS ──────────────────────────────────────────────

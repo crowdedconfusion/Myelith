@@ -334,6 +334,27 @@ async fn eine_getrennte_gegenstelle_hinterlaesst_nichts() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// 📌 **Eine Lieferung der Hintergrundprüfung bleibt bis zur Antwort**
+/// (Netzlauf, 2026-12-05). Gegenprobe: mit der alten Frist von zehn Sekunden
+/// ist der Eintrag nach 15 s fort, und die späte Antwort liefe in das
+/// gewöhnliche Nachholen. Ein Fehlschlag gibt ihn frei.
+#[tokio::test]
+async fn eine_langsame_hintergrundlieferung_bleibt_eingetragen() {
+    let (d, konfig) = einfacher_knoten("hintergrund");
+    let mut k = Knoten::starten(konfig, false).await.expect("Knoten");
+    let basis = Kette::probestand().baue_block();
+    let mut h = Hintergrund::neu(k.konfig.netz, None, &basis, k.kette.takt());
+    let peer = libp2p::PeerId::random();
+    let vor_15_s = std::time::Instant::now().checked_sub(Duration::from_secs(15)).expect("Uhr");
+    h.laufend.push(Nachforderung1 { an: peer, ab: 1, bis: 16, seit: vor_15_s });
+    k.hintergrund = Some(h);
+    k.abzug_arbeit();
+    assert!(k.hintergrund_bei(&peer), "nach 15 s noch eingetragen");
+    k.vermerke(NodeEvent::AnfrageGescheitert { an: peer, grund: "probe".to_string(), zweck: None });
+    assert!(!k.hintergrund_bei(&peer), "der Fehlschlag gibt frei");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// ⚑ **Der Deckel einer Stimme steht vor ihrer Prüfung** (A48): Eine zu
 /// weit vorausliegende kostet nichts. Gegenprobe: mit dem Deckel hinter
 /// `traegt` schreibt sie ihre Ablehnung ins Protokoll.

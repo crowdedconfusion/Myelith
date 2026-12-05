@@ -1,7 +1,7 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.11.3
-> **Datum:** 2026-12-04
+> **Version:** 0.11.4
+> **Datum:** 2026-12-05
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
 > der [Selbsteinschätzung](../de/Selbsteinschaetzung.md). Offen: ein
@@ -46,6 +46,10 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.11.4 (2026-12-05): Protokolle des Netzlaufs lesbar sichern
+
+- 📌 **Befund:** Bei rotem Netzlauf scheiterte auch das Sichern der Protokolle („An error has occurred while creating the zip file for upload“): Der Lauf schreibt als root, die Schlüsseldateien nur für ihn lesbar. `ci.yml`: Vor dem Sichern gehören die Dateien dem Runner; gesichert werden nur Protokolle, Fehlerausgabe und Anker, keine Schlüssel und keine Kettendateien.
 
 ### v0.11.3 (2026-12-04): Die Verdichtung des Knotens als eigener CI-Job
 

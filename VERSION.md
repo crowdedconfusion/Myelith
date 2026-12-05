@@ -1,4 +1,4 @@
-0.14.0
+0.14.1
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,7 +12,7 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.14.0 (2026-12-04)
+## 0.14.1 (2026-12-05)
 
 - **Updates nur mit drei Signaturen.** Ein neuer Stand wird nur noch
   eingespielt, wenn er neben der bisherigen Signatur (Ed25519) zwei
@@ -44,7 +44,9 @@ hier nicht. Das Programm zeigt ihn vor dem Update.
   in kleinen Stücken über mehrere Gegenstellen zugleich nach; die größeren
   Blöcke mit den neuen Signaturen kommen so auch über verlustreiche
   Leitungen an. Liegt ein Knoten auf einem kürzeren Zweig, holt er den
-  längeren jetzt ganz, statt nach dem ersten Stück aufzugeben.
+  längeren jetzt ganz, statt nach dem ersten Stück aufzugeben. Ein Knoten,
+  der aus einem Abzug startet, fragt über eine langsame Leitung keine
+  Stücke mehr doppelt an und ist rund ein Drittel schneller an der Spitze.
 - **Weniger Speicher.** Ein leerer Block wiegt 4,9 statt 7,5 KB: Die
   Unterschrift des Erzeugers trägt den ML-DSA-Schlüssel nicht mehr mit.
   Nach sieben Tagen kürzt ein Knoten Schlüssel und Unterschriften alter

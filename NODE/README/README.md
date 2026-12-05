@@ -1,7 +1,7 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.143.0
-> **Datum:** 2026-12-04
+> **Version:** 0.143.1
+> **Datum:** 2026-12-05
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
 > sobald der Startsatz seiner Validatoren im Release steht.
@@ -360,6 +360,12 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.143.1 (2026-12-05): Nur der vorderste Bereich wird doppelt angefragt (`myl-node` 0.143.1)
+
+- 📌 **Befund (CI-Netzlauf von 0.14.0):** Der Neuling aus dem Abzug an der schlechtesten Leitung (200 ms, 5 % Verlust) bestätigte im Runner nicht in 1 500 s und lag 84 Blöcke zurück. Nachgestellt in Docker mit vier Kernen: Er verwarf 1 252 doppelt gelieferte Blöcke bei 1 282 nützlichen. Ursache: Nach zehn Sekunden galt jede Nachforderung als verloren und ging erneut hinaus; über diese Leitung braucht fast jede Lieferung von 128 KiB länger, und beide kamen an. Die Sperre überfälliger Gegenstellen aus 0.143.0 nahm ihm dazu Gegenstellen.
+- Jetzt geht nach zehn Sekunden nur der Bereich, an dem die Kette hängt, ein zweites Mal hinaus (`NACHFASSEN_NACH`); die übrigen laufen bis zur Antwort, zum Scheitern oder zur Frist des Netzes. Die Gegenstelle des vordersten bleibt bis dahin ohne neue Anfrage.
+- 📌 **Die eigentliche Quelle: späte Antworten der Hintergrundprüfung.** Mit der ersten Änderung verwarf der Neuling weiter rund 1 200 Blöcke bei 730 angenommenen. Die Prüfung ab Genesis gab eine Lieferung nach zehn Sekunden auf (`ABZUG_FRIST`) und fragte den Bereich neu; die späte Antwort fand keinen Eintrag mehr, lief in das gewöhnliche Nachholen, zählte dort als doppelt und löschte die laufende Nachforderung derselben Gegenstelle, die so ein zweites Mal hinausging. Jetzt bleibt eine Lieferung der Prüfung eingetragen bis zur Antwort, zum Fehlschlag oder zur Frist des Netzes; ein Fehlschlag gibt sie frei, und eine Gegenstelle mit überfälliger Nachforderung bekommt keine Anfrage der Prüfung. Probe `eine_langsame_hintergrundlieferung_bleibt_eingetragen`.
 
 ### v0.143.0 (2026-12-05): Gekürzte Geschichte, Archivform und Archivpflicht über alle Abschnitte, `--vollarchiv` (`myl-node` 0.143.0)
 

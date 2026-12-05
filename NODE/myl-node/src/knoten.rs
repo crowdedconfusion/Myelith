@@ -3624,11 +3624,21 @@ impl Knoten {
         //    Jetzt geht der Bereich an eine andere, und die überfällige
         //    Gegenstelle bekommt nichts Neues, bis sie antwortet oder die
         //    Frist des Netzes abläuft.
-        for n in self.nachforderungen.iter().filter(|n| n.seit.elapsed() > Duration::from_secs(10)) {
+        // 📌 **Nur der vorderste** (CI-Netzlauf, 2026-12-05): Galt jede
+        //    Nachforderung nach zehn Sekunden als verloren, ging über die
+        //    langsamste Leitung fast jeder Bereich zweimal hinaus, und beide
+        //    kamen an: Der Neuling aus dem Abzug verwarf 1 252 doppelte Blöcke
+        //    bei 1 282 nützlichen und bestätigte im Runner nicht in 1 500 s.
+        //    Nachgefragt wird nur der Bereich, an dem die Kette hängt; die
+        //    übrigen laufen bis zur Antwort oder zur Frist des Netzes.
+        let vorn = self.kette.hoehe() + 1;
+        let haengt = |n: &Nachforderung1| n.ab <= vorn && vorn <= n.bis && n.seit.elapsed() > NACHFASSEN_NACH;
+        for n in self.nachforderungen.iter().filter(|n| haengt(n)) {
             self.ueberfaellig.insert(n.an, std::time::Instant::now());
         }
         self.ueberfaellig.retain(|_, seit| seit.elapsed() < myl_net::anfrage::ANFRAGEFRIST);
-        self.nachforderungen.retain(|n| n.seit.elapsed() <= Duration::from_secs(10));
+        self.nachforderungen
+            .retain(|n| !haengt(n) && n.seit.elapsed() <= myl_net::anfrage::ANFRAGEFRIST + Duration::from_secs(5));
         self.weiter_nachfordern(None);
         self.stille_pruefen();
         // Eine weitergereichte Shardanfrage ohne Antwort nach der Frist der
@@ -5151,6 +5161,11 @@ impl Knoten {
                 }
                 self.nachforderungen.retain(|n| n.an != an);
                 self.ueberfaellig.remove(&an);
+                // Eine Gegenstelle liefert entweder für das Nachholen oder
+                // für die Hintergrundprüfung; der Fehlschlag gibt beide frei.
+                if let Some(h) = self.hintergrund.as_mut() {
+                    h.laufend.retain(|n| n.an != an);
+                }
                 // 📌 **Fund 715: Ein Stau ist sofort wieder ein Stau.** Ohne
                 //    Sperre fragte der Knoten gleich die nächste Gegenstelle
                 //    mit voller Verbindung, und die gleich die nächste: im
@@ -8644,6 +8659,10 @@ struct Hintergrund {
 /// gefragt (Fund 626).
 const LEER_SPERRE: Duration = Duration::from_secs(30);
 
+/// Nach so langer Zeit ohne Antwort geht der vorderste Bereich, an dem die
+/// Kette hängt, ein zweites Mal hinaus (Fund 588, 2026-12-05 nur er).
+const NACHFASSEN_NACH: Duration = Duration::from_secs(10);
+
 /// So lange darf die eigene Höhe stehen, ohne dass eine Nachforderung läuft,
 /// bevor der Knoten von sich aus fragt (Fund 618). Zehn Blockzeiten im
 /// Betrieb; im Leerlauf eine Anfrage je zehn Sekunden an eine Gegenstelle.
@@ -8875,8 +8894,18 @@ impl Knoten {
         if self.abzug_holen.as_ref().is_some_and(|h| h.bei.is_none_or(|(_, t)| t.elapsed() > ABZUG_FRIST)) {
             self.abzug_anfragen();
         }
+        // 📌 **Bis zur Antwort, nicht zehn Sekunden** (Netzlauf, 2026-12-05).
+        //    Eine Lieferung der Hintergrundprüfung galt nach [`ABZUG_FRIST`]
+        //    als verloren; über die langsamste Leitung brauchen 128 KiB
+        //    länger. Der Bereich ging erneut hinaus, und die späte Antwort
+        //    fand keinen Eintrag mehr: Sie lief in das gewöhnliche Nachholen,
+        //    zählte dort als doppelt und löschte die laufende Nachforderung
+        //    derselben Gegenstelle, die dann ein zweites Mal hinausging. Der
+        //    Neuling aus dem Abzug verwarf so rund 1 200 Blöcke bei 730
+        //    angenommenen. Jetzt bleibt der Eintrag bis zur Antwort, zum
+        //    Fehlschlag oder zur Frist des Netzes, wie beim Nachholen.
         if let Some(h) = self.hintergrund.as_mut() {
-            h.laufend.retain(|n| n.seit.elapsed() <= ABZUG_FRIST);
+            h.laufend.retain(|n| n.seit.elapsed() <= myl_net::anfrage::ANFRAGEFRIST + Duration::from_secs(5));
         }
         self.hintergrund_anfragen();
         if let Some(r) = self.abruf.as_mut() {
@@ -9331,7 +9360,11 @@ impl Knoten {
             let frei: Vec<libp2p::PeerId> = self
                 .gegenstellen
                 .iter()
-                .filter(|p| !self.nachforderungen.iter().any(|n| n.an == **p) && !h.laufend.iter().any(|n| n.an == **p))
+                .filter(|p| {
+                    !self.nachforderungen.iter().any(|n| n.an == **p)
+                        && !h.laufend.iter().any(|n| n.an == **p)
+                        && !self.ueberfaellig.contains_key(*p)
+                })
                 .copied()
                 .collect();
             let Some(peer) = naechste_gegenstelle(&frei, &mut h.gesperrt, &mut h.reihum, &mut h.gemeldet) else {
