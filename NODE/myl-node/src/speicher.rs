@@ -746,6 +746,57 @@ impl Kettenspeicher {
         Ok(behalten)
     }
 
+    /// ⚑ **Kürzen, erster Schritt** (2026-12-04, H7): alle Sätze in eine neue
+    /// Datei neben der Kette, die bis einschließlich `bis` in gekürzter Form
+    /// ([`myl_consensus::block::Block::gekuerzt_mit`]); `anker(h)` sagt, ob
+    /// das Zertifikat für den Prüfpunkt `h` ganz bleibt. Gibt die Zahl der
+    /// Sätze zurück, die sich änderten; bei 0 bleibt alles, wie es ist, und
+    /// die neue Datei ist schon wieder weg. Sonst schliesst
+    /// [`Self::verdichten_abschliessen`] ab. Derselbe Hash je Block, also
+    /// dieselbe Kette; ein Absturz dazwischen lässt die alte Datei.
+    pub fn kuerzen_vorbereiten(&mut self, bis: u64, anker: impl Fn(u64) -> bool) -> Result<u64, SpeicherFehler> {
+        let ziel = verdichtungspfad(&self.pfad);
+        let fehler = |e: std::io::Error| SpeicherFehler::Datei {
+            pfad: ziel.clone(),
+            grund: e.to_string(),
+        };
+        let mut aus = std::io::BufWriter::new(File::create(&ziel).map_err(fehler)?);
+        aus.write_all(MAGIE).map_err(fehler)?;
+        aus.write_all(&FASSUNG.to_le_bytes()).map_err(fehler)?;
+        aus.write_all(self.startwert.as_bytes()).map_err(fehler)?;
+        let mut ort = KOPF_BYTES;
+        let mut geaendert = 0u64;
+        while ort < self.laenge {
+            let (block, naechster) = self.satz_und_naechster(ort)?;
+            // ⚑ Block 1 bleibt voll: Ein Netz, das seinen Erzeuger lernt,
+            //   lernt ihn samt ML-DSA-Schlüssel aus ihm.
+            let block = if block.header.height <= bis && block.header.height > 1 {
+                let voll = block.header.pruefpunkt.as_ref().is_some_and(|z| anker(z.hoehe));
+                let kurz = block.gekuerzt_mit(voll);
+                if kurz != block {
+                    geaendert += 1;
+                }
+                kurz
+            } else {
+                block
+            };
+            let nutz = borsh::to_vec(&block).map_err(|e| SpeicherFehler::Datei {
+                pfad: ziel.clone(),
+                grund: e.to_string(),
+            })?;
+            aus.write_all(&(nutz.len() as u32).to_le_bytes()).map_err(fehler)?;
+            aus.write_all(&nutz).map_err(fehler)?;
+            aus.write_all(&pruefsumme(&nutz).to_le_bytes()).map_err(fehler)?;
+            ort = naechster;
+        }
+        let datei = aus.into_inner().map_err(|e| fehler(e.into_error()))?;
+        datei.sync_all().map_err(fehler)?;
+        if geaendert == 0 {
+            let _ = std::fs::remove_file(&ziel);
+        }
+        Ok(geaendert)
+    }
+
     /// **Verdichten, letzter Schritt**: die neue Datei an die Stelle der
     /// alten, und der Speicher öffnet sie neu.
     pub fn verdichten_abschliessen(&mut self) -> Result<(), SpeicherFehler> {

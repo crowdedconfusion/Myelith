@@ -439,7 +439,18 @@ impl Konsensschluessel {
     /// ⚑ **Die Unterschrift des Erzeugers unter `nachricht`, mit beiden
     /// Schlüsseln** (E8a C2).
     pub fn erzeugerunterschrift(&self, nachricht: &[u8]) -> Result<myl_consensus::block::Erzeugerunterschrift, SchluesselFehler> {
-        myl_consensus::block::Erzeugerunterschrift::neu(&self.geheim, nachricht).map_err(|_| SchluesselFehler::Bls("erzeuger"))
+        self.erzeugerunterschrift_mit(nachricht, false)
+    }
+
+    /// Wie [`Self::erzeugerunterschrift`]; mit `schluessel_mit` führt sie
+    /// den ganzen ML-DSA-Schlüssel mit (ein Netz, das seinen Erzeuger lernt,
+    /// 2026-12-04, 9.2).
+    pub fn erzeugerunterschrift_mit(
+        &self,
+        nachricht: &[u8],
+        schluessel_mit: bool,
+    ) -> Result<myl_consensus::block::Erzeugerunterschrift, SchluesselFehler> {
+        myl_consensus::block::Erzeugerunterschrift::neu_mit(&self.geheim, nachricht, schluessel_mit).map_err(|_| SchluesselFehler::Bls("erzeuger"))
     }
 
     /// ⚑ **Eine Prüfpunktstimme mit beiden Schlüsseln** (E8a C1).

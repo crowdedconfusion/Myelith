@@ -20,11 +20,14 @@
 //!    geordnet, dann reihum aus jeder Zone die beste, bis die Zahl steht.
 //!    Ein Brand, ein Stromausfall, ein Zugriff in einer Region trifft so
 //!    höchstens einen Teil.
-//! 4. **[`SPLITTER`] Splitter** aus den übrigen, ebenso verteilt. Wer Kopie
+//! 4. **Bis zu [`SPLITTER_HOECHSTENS`] Splitter** aus den übrigen, ebenso verteilt. Wer Kopie
 //!    ist, ist nicht zugleich Splitter.
-//! 5. **Solange weniger als [`KOPIEN`] Miner teilnehmen dürfen, behält
-//!    jeder alles.** Weniger Redundanz als vorgesehen gibt es nie; ein
-//!    junges oder kleines Netz verdichtet einfach nicht.
+//! 5. **Solange weniger als [`BERECHTIGTE_MINDESTENS`] Miner teilnehmen
+//!    dürfen, behält jeder alles** (bis 2026-12-05: [`KOPIEN`]). Weniger
+//!    Redundanz als vorgesehen gibt es nie; ein junges oder kleines Netz
+//!    verdichtet einfach nicht.
+//! 6. **Kopien bleiben über Perioden** (seit 2026-12-05), solange sie
+//!    berechtigt sind; gelost werden nur freie Plätze.
 //!
 //! 📌 **Nicht „jeder mit Wahrscheinlichkeit k/N“.** So war die erste Fassung
 //! (NODE 0.57.0) entworfen, und die Probe zeigte: Bei einem Erwartungswert
@@ -41,8 +44,18 @@ use crate::node_metadata::GeoRegion;
 /// So viele volle Kopien je Periode.
 pub const KOPIEN: usize = 7;
 
-/// So viele Splitter je Periode (32 Daten- und 32 Paritätsteile).
-pub const SPLITTER: usize = 64;
+/// ⚑ **Höchstens so viele Splitter je Periode** (2026-12-05, Konzept Archiv
+/// C): so viele, wie berechtigt sind, bis zur Grenze des Codes; die Zahl
+/// bestimmt ihn ([`crate::archivteile::Code::fuer`]). Unter
+/// [`crate::archivteile::TEILE_MINDESTENS`] keine.
+pub const SPLITTER_HOECHSTENS: usize = crate::archivteile::TEILE_HOECHSTENS;
+
+/// ⚑ **Unter so vielen Berechtigten behält jeder alles** (2026-12-05): die
+/// Kopien und mindestens [`crate::archivteile::TEILE_MINDESTENS`] Splitter.
+/// Darunter gäbe es keinen Code, und die Geschichte hinge an den Kopien allein
+/// (📌 die Simulation zeigte die Lücke zwischen 16 und 22). Die Archivform ist
+/// klein genug, dass jeder sie trägt.
+pub const BERECHTIGTE_MINDESTENS: usize = KOPIEN + crate::archivteile::TEILE_MINDESTENS;
 
 /// Das Ergebnis einer Ziehung.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,23 +133,49 @@ fn zonenverteilt(art: &[u8], saat: &Hash, kandidaten: &[&MinerRegistration], anz
 }
 
 /// **Die Ziehung an einer Langzeitgrenze** der Epoche `grenze_epoche`.
+///
+/// ⚑ **Kopien bleiben** (2026-12-05, Konzept Archiv C): Wer in `bleibend`
+/// steht und weiter berechtigt ist, bleibt Kopie; nur freie Plätze werden
+/// gelost, bevorzugt aus einer Zone, die unter den Kopien fehlt. 📌 Bis dahin
+/// wurden je Periode sieben neue Kopien gezogen, und jede lud die ganze
+/// Geschichte (bei 50 GB rund 48 TB Übertragung im Jahr).
 pub fn ziehen(
     saat: &Hash,
     miner: &BTreeMap<MinerId, MinerRegistration>,
     grenze_epoche: u64,
     warte_epochen: u64,
+    bleibend: &[MinerId],
 ) -> Ziehung {
     let berechtigt: Vec<&MinerRegistration> = miner
         .values()
         .filter(|m| m.registration_epoch.saturating_add(warte_epochen) <= grenze_epoche)
         .collect();
-    if berechtigt.len() < KOPIEN {
+    if berechtigt.len() < BERECHTIGTE_MINDESTENS {
         return Ziehung::AlleBehalten;
     }
-    let kopien = zonenverteilt(b"myl-archiv-kopie", saat, &berechtigt, KOPIEN);
+    let mut kopien: Vec<MinerId> = Vec::with_capacity(KOPIEN);
+    for k in bleibend {
+        if kopien.len() < KOPIEN && !kopien.contains(k) && berechtigt.iter().any(|m| m.miner_id == *k) {
+            kopien.push(*k);
+        }
+    }
+    if kopien.is_empty() {
+        kopien = zonenverteilt(b"myl-archiv-kopie", saat, &berechtigt, KOPIEN);
+    }
+    while kopien.len() < KOPIEN {
+        match nachruecken(saat, miner, grenze_epoche, warte_epochen, &kopien, &[]) {
+            Some(m) => kopien.push(m),
+            None => break,
+        }
+    }
     let uebrige: Vec<&MinerRegistration> =
         berechtigt.into_iter().filter(|m| !kopien.contains(&m.miner_id)).collect();
-    let splitter = zonenverteilt(b"myl-archiv-splitter", saat, &uebrige, SPLITTER.min(uebrige.len()));
+    let n = SPLITTER_HOECHSTENS.min(uebrige.len());
+    let splitter = if n >= crate::archivteile::TEILE_MINDESTENS {
+        zonenverteilt(b"myl-archiv-splitter", saat, &uebrige, n)
+    } else {
+        Vec::new()
+    };
     Ziehung::Gezogen { kopien, splitter }
 }
 
@@ -200,15 +239,23 @@ mod tests {
 
     /// ⚑ **Genau die vorgesehene Zahl, in jeder Periode**, disjunkt.
     #[test]
-    fn genau_sieben_kopien_und_vierundsechzig_splitter() {
+    fn genau_sieben_kopien_und_so_viele_splitter_wie_berechtigt() {
+        for (n, splitter_soll) in [(500u64, 252usize), (100, 93), (30, 23), (23, 16)] {
+            let reg = register(n, &ZONEN, 0);
+            let Ziehung::Gezogen { kopien, splitter } = ziehen(&Hash::sha256(&n.to_le_bytes()), &reg, 64, 64, &[])
+            else {
+                panic!("gezogen erwartet bei {n}");
+            };
+            assert_eq!((kopien.len(), splitter.len()), (KOPIEN, splitter_soll), "bei {n} Berechtigten");
+        }
         let reg = register(500, &ZONEN, 0);
         for periode in 0..100u64 {
-            let Ziehung::Gezogen { kopien, splitter } = ziehen(&Hash::sha256(&periode.to_le_bytes()), &reg, 64, 64)
+            let Ziehung::Gezogen { kopien, splitter } = ziehen(&Hash::sha256(&periode.to_le_bytes()), &reg, 64, 64, &[])
             else {
                 panic!("gezogen erwartet");
             };
             assert_eq!(kopien.len(), KOPIEN);
-            assert_eq!(splitter.len(), SPLITTER);
+            assert_eq!(splitter.len(), SPLITTER_HOECHSTENS);
             assert!(kopien.iter().all(|k| !splitter.contains(k)), "Kopie zugleich Splitter");
         }
     }
@@ -219,7 +266,7 @@ mod tests {
     fn die_kopien_sind_ueber_die_zonen_verteilt() {
         let reg = register(600, &ZONEN, 0);
         for periode in 0..50u64 {
-            let z = ziehen(&Hash::sha256(&periode.to_le_bytes()), &reg, 64, 64);
+            let z = ziehen(&Hash::sha256(&periode.to_le_bytes()), &reg, 64, 64, &[]);
             let Ziehung::Gezogen { kopien, .. } = z else { panic!() };
             let zonen: std::collections::BTreeSet<GeoRegion> = kopien.iter().map(|k| reg[k].zone).collect();
             assert_eq!(zonen.len(), 6, "Periode {periode}: nur {} Zonen", zonen.len());
@@ -230,9 +277,9 @@ mod tests {
     /// wenige Berechtigte, behält jeder alles.
     #[test]
     fn junge_registrierungen_nehmen_nicht_teil() {
-        let mut reg = register(20, &ZONEN, 0);
+        let mut reg = register(30, &ZONEN, 0);
         let jung = register(200, &ZONEN, 60);
-        let junge: Vec<MinerId> = (20..200u64)
+        let junge: Vec<MinerId> = (30..200u64)
             .map(|i| {
                 let mut b = [0u8; 32];
                 b[..8].copy_from_slice(&i.to_le_bytes());
@@ -244,17 +291,17 @@ mod tests {
             m.miner_id = *id;
             reg.insert(*id, m);
         }
-        let Ziehung::Gezogen { kopien, splitter } = ziehen(&Hash::sha256(b"s"), &reg, 64, 64) else { panic!() };
+        let Ziehung::Gezogen { kopien, splitter } = ziehen(&Hash::sha256(b"s"), &reg, 64, 64, &[]) else { panic!() };
         assert!(kopien.iter().chain(&splitter).all(|m| !junge.contains(m)), "eine junge Registrierung kam durch");
-        assert_eq!(ziehen(&Hash::sha256(b"s"), &register(6, &ZONEN, 0), 64, 64), Ziehung::AlleBehalten);
-        assert_eq!(ziehen(&Hash::sha256(b"s"), &register(50, &ZONEN, 10), 64, 64), Ziehung::AlleBehalten);
+        assert_eq!(ziehen(&Hash::sha256(b"s"), &register(22, &ZONEN, 0), 64, 64, &[]), Ziehung::AlleBehalten);
+        assert_eq!(ziehen(&Hash::sha256(b"s"), &register(50, &ZONEN, 10), 64, 64, &[]), Ziehung::AlleBehalten);
     }
 
     /// Die Rolle folgt aus der Ziehung; wer kein Miner ist, hat keine.
     #[test]
     fn die_rolle_folgt_aus_der_ziehung() {
         let reg = register(100, &ZONEN, 0);
-        let z = ziehen(&Hash::sha256(b"r"), &reg, 64, 64);
+        let z = ziehen(&Hash::sha256(b"r"), &reg, 64, 64, &[]);
         let Ziehung::Gezogen { kopien, splitter } = &z else { panic!() };
         assert_eq!(z.rolle(Some(&kopien[0])), Archivrolle::Kopie);
         assert_eq!(z.rolle(Some(&splitter[0])), Archivrolle::Splitter);
@@ -266,9 +313,10 @@ mod tests {
     /// einer der Ausgeschlossenen oder Besetzten.
     #[test]
     fn ein_nachruecker_fuellt_zuerst_eine_fehlende_zone() {
-        let reg = register(200, &ZONEN, 0);
+        // 300: Nach sieben Kopien und 252 Splittern bleiben Nachrücker übrig.
+        let reg = register(300, &ZONEN, 0);
         let saat = Hash::sha256(b"n");
-        let Ziehung::Gezogen { kopien, splitter } = ziehen(&saat, &reg, 64, 64) else { panic!() };
+        let Ziehung::Gezogen { kopien, splitter } = ziehen(&saat, &reg, 64, 64, &[]) else { panic!() };
         // Eine Kopie fällt weg; ihre Zone war vielleicht die einzige.
         let weg = kopien[0];
         let rest: Vec<MinerId> = kopien[1..].to_vec();
@@ -285,4 +333,25 @@ mod tests {
         let alle: Vec<MinerId> = reg.keys().copied().collect();
         assert_eq!(nachruecken(&saat, &reg, 64, 64, &[], &alle), None);
     }
+
+    /// ⚑ **Kopien bleiben über Perioden**, solange sie berechtigt sind; nur
+    /// freie Plätze werden gelost, und keiner ist zugleich Splitter.
+    #[test]
+    fn kopien_bleiben_ueber_perioden() {
+        let reg = register(300, &ZONEN, 0);
+        let Ziehung::Gezogen { kopien: erste, .. } = ziehen(&Hash::sha256(b"p0"), &reg, 64, 64, &[]) else { panic!() };
+        let Ziehung::Gezogen { kopien: zweite, splitter } = ziehen(&Hash::sha256(b"p1"), &reg, 64, 64, &erste) else {
+            panic!()
+        };
+        assert_eq!(zweite, erste, "die Kopien wechselten ohne Grund");
+        assert!(zweite.iter().all(|k| !splitter.contains(k)));
+        // Eine fällt weg (nicht mehr registriert): nur ihr Platz wird neu besetzt.
+        let mut weniger = reg.clone();
+        weniger.remove(&erste[2]);
+        let Ziehung::Gezogen { kopien: dritte, .. } = ziehen(&Hash::sha256(b"p2"), &weniger, 64, 64, &erste) else { panic!() };
+        assert_eq!(dritte.len(), KOPIEN);
+        assert!(!dritte.contains(&erste[2]));
+        assert_eq!(dritte.iter().filter(|k| erste.contains(k)).count(), KOPIEN - 1);
+    }
+
 }

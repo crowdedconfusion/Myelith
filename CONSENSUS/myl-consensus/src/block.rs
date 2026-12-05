@@ -151,6 +151,19 @@ pub struct BlockHeader {
     pub slot: u64,
 }
 
+impl BlockHeader {
+    /// ⚑ **Die Kernform des Kopfs** (2026-12-04, H7): das Zertifikat mit
+    /// gekürzter ML-DSA-Liste. Was der Blockhash deckt; für den vollen und
+    /// den gekürzten Kopf dieselben Bytes.
+    pub fn kern(&self) -> Self {
+        let mut k = self.clone();
+        if let Some(z) = k.pruefpunkt.as_mut() {
+            z.signaturen_pq = z.signaturen_pq.gekuerzt();
+        }
+        k
+    }
+}
+
 /// Trennzeichen für die Transaktionsunterschrift.
 pub const DST_TRANSAKTION: &[u8] = b"MYELITH_TRANSAKTION_v1";
 
@@ -179,35 +192,52 @@ pub fn erzeugernachricht_zum_hash(hash: &Hash) -> Vec<u8> {
 /// ⚑ **Zwei Unterschriften, beide Pflicht** (2026-12-04, E8a C2): BLS und
 /// ML-DSA-87 über dieselbe Botschaft, die zweite im Kontext
 /// [`myl_types::pq::kontext::ERZEUGER`]. Ohne das zweite Bein übernähme, wer
-/// BLS bricht, Erzeugerplätze (Inhalt und Reihenfolge der Blöcke). Beide
-/// Schlüssel kommen mit, aus demselben Grund wie oben: Die Kennung folgt aus
-/// beiden, und ohne den ML-DSA-Schlüssel liesse sich nichts prüfen.
+/// BLS bricht, Erzeugerplätze (Inhalt und Reihenfolge der Blöcke).
+///
+/// ⚑ **Vom ML-DSA-Schlüssel nur der Fingerabdruck** (2026-12-04, H7 und
+/// CONSENSUS 9.2): Die Kennung folgt aus BLS-Schlüssel und Fingerabdruck; den
+/// ganzen Schlüssel (2 592 Byte, ein Drittel eines leeren Blocks) trägt der
+/// Stimmsatz, und der Prüfer reicht ihn herein. Mit sich führt ihn die
+/// Unterschrift nur auf einem Netz, das seinen Erzeuger aus dem ersten Block
+/// lernt und keinen Satz hat ([`Self::pq_schluessel`]).
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Erzeugerunterschrift {
     /// Der öffentliche BLS-Schlüssel des Erzeugers.
     pub schluessel: BlsPublicKey,
     /// Die BLS-Unterschrift über [`Block::erzeugernachricht`].
     pub signatur: BlsSignature,
-    /// Der ML-DSA-87-Schlüssel des Erzeugers.
-    pub pq_schluessel: myl_types::pq::MlDsaSchluessel,
+    /// SHA3-256 über den ML-DSA-87-Schlüssel des Erzeugers.
+    pub pq_fingerabdruck: [u8; 32],
+    /// Der ganze ML-DSA-87-Schlüssel, nur wo kein Satz ihn trägt (ein Netz,
+    /// das seinen Erzeuger lernt); sonst `None`.
+    pub pq_schluessel: Option<myl_types::pq::MlDsaSchluessel>,
     /// Die ML-DSA-87-Unterschrift über dieselbe Botschaft.
     pub signatur_pq: myl_types::pq::MlDsaSignatur,
 }
 
 impl Erzeugerunterschrift {
-    /// Unterschreibt `nachricht` mit beiden Schlüsseln.
+    /// Unterschreibt `nachricht` mit beiden Schlüsseln, ohne den ganzen
+    /// ML-DSA-Schlüssel mitzuführen.
     pub fn neu(bund: &myl_types::pq::Schluesselbund, nachricht: &[u8]) -> Result<Self, myl_types::bls::BlsError> {
+        Self::neu_mit(bund, nachricht, false)
+    }
+
+    /// Wie [`Self::neu`]; mit `schluessel_mit` führt sie den ganzen
+    /// ML-DSA-Schlüssel mit (ein Netz, das seinen Erzeuger lernt).
+    pub fn neu_mit(bund: &myl_types::pq::Schluesselbund, nachricht: &[u8], schluessel_mit: bool) -> Result<Self, myl_types::bls::BlsError> {
+        let pq = bund.pq.oeffentlich();
         Ok(Self {
             schluessel: bund.bls.public_key()?,
             signatur: bund.bls.sign(nachricht)?,
-            pq_schluessel: bund.pq.oeffentlich().clone(),
+            pq_fingerabdruck: pq.fingerabdruck(),
+            pq_schluessel: schluessel_mit.then(|| pq.clone()),
             signatur_pq: bund.pq.signiere(myl_types::pq::kontext::ERZEUGER, nachricht),
         })
     }
 
     /// Der Kennschlüssel des Erzeugers.
     pub fn kennschluessel(&self) -> myl_types::pq::Kennschluessel {
-        myl_types::pq::Kennschluessel::neu(self.schluessel, &self.pq_schluessel)
+        myl_types::pq::Kennschluessel { bls: self.schluessel, pq: self.pq_fingerabdruck }
     }
 
     /// Die Kennung des Erzeugers: aus beiden Schlüsseln.
@@ -216,9 +246,17 @@ impl Erzeugerunterschrift {
     }
 
     /// ⚑ **Tragen beide Unterschriften über `nachricht`?** (UND)
-    pub fn traegt(&self, nachricht: &[u8]) -> bool {
-        self.schluessel.verify(nachricht, &self.signatur)
-            && self.pq_schluessel.gilt(myl_types::pq::kontext::ERZEUGER, nachricht, &self.signatur_pq)
+    ///
+    /// `pq` ist der ML-DSA-Schlüssel aus dem Satz; ohne ihn gilt der
+    /// mitgeführte. Welcher es auch ist: Sein Fingerabdruck muss der
+    /// genannte sein, sonst gäbe ein fremder Schlüssel die Kennung des Opfers.
+    pub fn traegt(&self, nachricht: &[u8], pq: Option<&myl_types::pq::MlDsaSchluessel>) -> bool {
+        let Some(pq) = pq.or(self.pq_schluessel.as_ref()) else {
+            return false;
+        };
+        pq.fingerabdruck() == self.pq_fingerabdruck
+            && self.schluessel.verify(nachricht, &self.signatur)
+            && pq.gilt(myl_types::pq::kontext::ERZEUGER, nachricht, &self.signatur_pq)
     }
 }
 
@@ -486,6 +524,10 @@ pub enum Anweisung {
     ArchivTeilwurzel {
         /// Die Wurzel über die Gruppenwurzeln des Abschnitts.
         wurzel: myl_types::hash::Hash,
+        /// ⚑ Die Grösse des Abschnitts in der Archivform, in Bytes
+        /// (2026-12-05, Konzept Archiv D): gilt nur zusammen mit der Wurzel,
+        /// und aus ihr folgt die Kapazität, die das Archiv belegt.
+        bytes: u64,
     },
     /// ⚑ **Ein Splitter belegt seinen Teil** der gezogenen Gruppe
     /// (2026-10-23). Angehängt.
@@ -630,6 +672,18 @@ pub enum Anweisung {
         /// Der Wert `r`.
         wert: [u8; 32],
     },
+    /// ⚑ **Der Beleg eines Teils aus einem vergangenen Abschnitt**
+    /// (2026-12-05, Konzept Archiv C2): Je Epoche zieht der Zustand Proben
+    /// über alle vergangenen Abschnitte; der Halter des gezogenen Teils
+    /// belegt ihn gegen die Teilwurzel des Abschnitts. Angehängt.
+    ArchivAltteilBelegen {
+        /// Die Grenze des Abschnitts.
+        grenze: u64,
+        /// Der Teil.
+        stueck: Vec<u8>,
+        /// Die Pfade zur Teilwurzel des Abschnitts.
+        beweis: myl_types::archivteile::Teilbeweis,
+    },
 }
 
 /// Die Bytes, über die der Absender unterschreibt.
@@ -701,8 +755,11 @@ impl std::error::Error for TransaktionsFehler {}
 /// Anweisung einfach hinschreibt.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Transaktion {
-    /// Wer anweist, als öffentlicher Schlüssel.
-    pub absender: BlsPublicKey,
+    /// ⚑ **Das Konto, das anweist** (seit H7, 2026-12-04: die Adresse statt
+    /// des BLS-Schlüssels). Sie folgt aus beiden Schlüsseln im Zeugen
+    /// ([`Address::aus_schluessel`]); [`Self::pruefe`] hält sie dagegen. Ein
+    /// anderer Schlüssel ergibt ein anderes Konto.
+    pub absender: Address,
     /// Fortlaufende Nummer dieses Kontos, gegen Wiedereinspielung.
     pub nonce: u64,
     /// ⚑ **Höchstens so viel Gebühr zahlt der Absender** (2026-10-27,
@@ -713,35 +770,144 @@ pub struct Transaktion {
     pub max_gebuehr: u64,
     /// Was getan werden soll.
     pub anweisung: Anweisung,
-    /// Unterschrift über [`transaktionsbytes`].
-    pub signatur: BlsSignature,
-    /// ⚑ **Der ML-DSA-87-Schlüssel des Absenders** (2026-12-04, E8c),
-    /// angehängt. Sein Fingerabdruck geht in die Adresse ein; ein anderer
-    /// Schlüssel ergibt ein anderes Konto.
-    pub absender_pq: myl_types::pq::MlDsaSchluessel,
-    /// ⚑ **Die ML-DSA-87-Unterschrift über dieselben Bytes**, im Kontext
-    /// [`myl_types::pq::kontext::TRANSAKTION`]. Beide sind Pflicht (UND):
-    /// Wer BLS bricht, bewegt damit kein Konto.
-    pub signatur_pq: myl_types::pq::MlDsaSignatur,
+    /// ⚑ **Schlüssel und Unterschriften, voll oder gekürzt** ([`TxZeuge`]).
+    pub zeuge: TxZeuge,
+}
+
+/// ⚑ **Der Zeuge einer Transaktion** (2026-12-04, H7): beide Schlüssel und
+/// beide Unterschriften über [`transaktionsbytes`], BLS und ML-DSA-87 im
+/// Kontext [`myl_types::pq::kontext::TRANSAKTION`], beide Pflicht (UND). Wer
+/// BLS bricht, bewegt damit kein Konto.
+///
+/// Kennung und Blockhash decken ihn nur über [`TxZeuge::zeugenhash`]; ein
+/// Archiv ersetzt ihn nach Endgültigkeit und Sperrfrist durch diesen Hash.
+/// Prüfen lässt sich nur die volle Form.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum TxZeuge {
+    /// Alles, was die Prüfung braucht.
+    Voll {
+        /// Der BLS-Schlüssel des Absenders.
+        bls: BlsPublicKey,
+        /// Seine BLS-Unterschrift.
+        signatur: BlsSignature,
+        /// Sein ML-DSA-87-Schlüssel.
+        pq: myl_types::pq::MlDsaSchluessel,
+        /// Seine ML-DSA-87-Unterschrift.
+        signatur_pq: myl_types::pq::MlDsaSignatur,
+    },
+    /// Was davon bleibt: der Zeugenhash der vollen Form.
+    Gekuerzt([u8; 32]),
+}
+
+impl TxZeuge {
+    /// Borsh-Länge der vollen Form.
+    pub const VOLL_BYTES: u64 = 1
+        + myl_types::bls::BLS_PK_LEN as u64
+        + myl_types::bls::BLS_SIG_LEN as u64
+        + myl_types::pq::ML_DSA_87_PK_LEN as u64
+        + myl_types::pq::ML_DSA_87_SIG_LEN as u64;
+    /// Borsh-Länge der gekürzten Form.
+    pub const GEKUERZT_BYTES: u64 = 1 + 32;
+
+    /// Der Zeugenhash, in beiden Formen derselbe.
+    pub fn zeugenhash(&self) -> [u8; 32] {
+        match self {
+            Self::Voll { bls, signatur, pq, signatur_pq } => {
+                myl_types::pq::zeugenhash(&[&bls.0[..], &signatur.0[..], &pq.bytes()[..], &signatur_pq.bytes()[..]])
+            }
+            Self::Gekuerzt(z) => *z,
+        }
+    }
+
+    /// Die gekürzte Form.
+    pub fn gekuerzt(&self) -> Self {
+        Self::Gekuerzt(self.zeugenhash())
+    }
+
+    /// Ist es die gekürzte Form?
+    pub fn ist_gekuerzt(&self) -> bool {
+        matches!(self, Self::Gekuerzt(_))
+    }
+
+    /// Beide öffentlichen Schlüssel, nur in der vollen Form.
+    pub fn schluessel(&self) -> Option<myl_types::pq::Doppelschluessel> {
+        match self {
+            Self::Voll { bls, pq, .. } => Some(myl_types::pq::Doppelschluessel { bls: *bls, pq: pq.clone() }),
+            Self::Gekuerzt(_) => None,
+        }
+    }
+
+    /// Der Kennschlüssel, nur in der vollen Form.
+    pub fn kennschluessel(&self) -> Option<myl_types::pq::Kennschluessel> {
+        match self {
+            Self::Voll { bls, pq, .. } => Some(myl_types::pq::Kennschluessel::neu(*bls, pq)),
+            Self::Gekuerzt(_) => None,
+        }
+    }
+}
+
+/// ⚑ **Die Kernform einer Transaktion** (2026-12-04, H7): dieselben Felder in
+/// derselben Folge, der Zeuge immer gekürzt. Die Bytes sind die einer
+/// gekürzten Transaktion, für beide Formen dieselben.
+#[derive(BorshSerialize)]
+struct TxKern<'a> {
+    absender: &'a Address,
+    nonce: u64,
+    max_gebuehr: u64,
+    anweisung: &'a Anweisung,
+    zeuge: TxZeuge,
 }
 
 impl Transaktion {
-    /// **Die Kennung einer Transaktion**: SHA-256 über ihre Bytes samt
-    /// Unterschrift. Zwei gleiche Kennungen sind dieselbe Transaktion.
+    /// **Die Kennung einer Transaktion**: SHA-256 über ihre Kernform
+    /// ([`Self::kernbytes`]). Zwei gleiche Kennungen sind dieselbe
+    /// Transaktion. Über den Zeugenhash bindet sie beide Schlüssel und beide
+    /// Unterschriften, und sie ist für volle und gekürzte Form dieselbe.
     pub fn kennung(&self) -> Hash {
-        Hash::sha256(&borsh::to_vec(self).unwrap_or_default())
+        Hash::sha256(&self.kernbytes())
     }
 
-    /// Der Kennschlüssel des Absenders: BLS und Fingerabdruck des ML-DSA-Schlüssels.
-    pub fn absender_kennschluessel(&self) -> myl_types::pq::Kennschluessel {
-        myl_types::pq::Kennschluessel::neu(self.absender, &self.absender_pq)
+    /// ⚑ **Die Bytes, die Kennung und Blockhash decken** (H7): die
+    /// Transaktion mit gekürztem Zeugen.
+    pub fn kernbytes(&self) -> Vec<u8> {
+        borsh::to_vec(&self.kern()).expect("Borsh-Serialisierung sollte nicht fehlschlagen")
     }
 
-    /// Das Konto, das belastet wird: die Kennung aus beiden Schlüsseln.
+    fn kern(&self) -> TxKern<'_> {
+        TxKern {
+            absender: &self.absender,
+            nonce: self.nonce,
+            max_gebuehr: self.max_gebuehr,
+            anweisung: &self.anweisung,
+            zeuge: self.zeuge.gekuerzt(),
+        }
+    }
+
+    /// ⚑ **Die gekürzte Form** (H7): dieselbe Kennung, ohne Schlüssel und
+    /// Unterschriften; prüfen lässt sie sich nicht mehr.
     ///
-    /// **Abgeleitet und nicht angegeben** — siehe [`Anweisung`].
+    /// ⛔️ **Eine Anmeldung bleibt voll:** Sie legt beide Schlüssel im Zustand
+    /// ab, und ohne sie ließe sich der Zustand beim Nachrechnen nicht
+    /// herstellen. Anmeldungen sind selten.
+    pub fn gekuerzt(&self) -> Self {
+        if matches!(self.anweisung, Anweisung::MinerAnmelden { .. }) {
+            return self.clone();
+        }
+        Self { zeuge: self.zeuge.gekuerzt(), ..self.clone() }
+    }
+
+    /// Der Kennschlüssel des Absenders (BLS und Fingerabdruck des
+    /// ML-DSA-Schlüssels), nur in der vollen Form.
+    pub fn absender_kennschluessel(&self) -> Option<myl_types::pq::Kennschluessel> {
+        self.zeuge.kennschluessel()
+    }
+
+    /// Das Konto, das belastet wird.
+    ///
+    /// **Abgeleitet und nicht angegeben** (siehe [`Anweisung`]): In der vollen
+    /// Form prüft [`Self::pruefe`], dass es aus den Schlüsseln folgt.
     pub fn absender_adresse(&self) -> Address {
-        Address::aus_schluessel(&self.absender_kennschluessel())
+        self.absender
     }
 
     /// Unterschreibt eine Anweisung, ohne Grenze für die Gebühr.
@@ -768,19 +934,22 @@ impl Transaktion {
         let signatur = schluessel.bls.sign(&bytes)?;
         let signatur_pq = schluessel.pq.signiere(myl_types::pq::kontext::TRANSAKTION, &bytes);
         Ok(Self {
-            absender: kenn.bls,
+            absender: Address::aus_schluessel(&kenn),
             nonce,
             max_gebuehr,
             anweisung,
-            signatur,
-            absender_pq: schluessel.pq.oeffentlich().clone(),
-            signatur_pq,
+            zeuge: TxZeuge::Voll { bls: kenn.bls, signatur, pq: schluessel.pq.oeffentlich().clone(), signatur_pq },
         })
     }
 
     /// Wie viele Bytes die Gebühr zählt: die kodierte Transaktion.
+    ///
+    /// ⚑ Seit H7 (2026-12-04) immer die volle Form: Eine gekürzte zählt, was
+    /// sie voll gewogen hätte, sonst ließe sich der Zustand aus dem Archiv
+    /// nicht nachrechnen.
     pub fn gebuehrenbytes(&self) -> u64 {
-        borsh::to_vec(self).map_or(u64::MAX, |b| b.len() as u64)
+        let zusatz = if self.zeuge.ist_gekuerzt() { TxZeuge::VOLL_BYTES - TxZeuge::GEKUERZT_BYTES } else { 0 };
+        borsh::to_vec(self).map_or(u64::MAX, |b| (b.len() as u64).saturating_add(zusatz))
     }
 
     /// ⚑ **Die Einheiten der Gebühr** (2026-10-28, Festlegung des
@@ -801,15 +970,25 @@ impl Transaktion {
         self.gebuehrenbytes().saturating_add(PRUEFEINHEIT.saturating_mul(pruefungen.saturating_add(2)))
     }
 
-    /// Die Bytes, über die beide Unterschriften gehen.
-    pub fn bytes_zum_signieren(&self, netz: &Hash) -> Vec<u8> {
-        transaktionsbytes(netz, &self.absender_kennschluessel(), self.nonce, self.max_gebuehr, &self.anweisung)
+    /// Die Bytes, über die beide Unterschriften gehen; nur in der vollen Form.
+    pub fn bytes_zum_signieren(&self, netz: &Hash) -> Option<Vec<u8>> {
+        let kenn = self.absender_kennschluessel()?;
+        Some(transaktionsbytes(netz, &kenn, self.nonce, self.max_gebuehr, &self.anweisung))
     }
 
-    /// Prüft beide Unterschriften gegen diese Kette (UND).
+    /// Prüft beide Unterschriften gegen diese Kette (UND) und dass das Konto
+    /// aus beiden Schlüsseln folgt.
     pub fn pruefe(self, netz: &Hash) -> Result<GepruefteTransaktion, TransaktionsFehler> {
-        let bytes = self.bytes_zum_signieren(netz);
-        if !self.absender.verify(&bytes, &self.signatur) {
+        let TxZeuge::Voll { bls, signatur, .. } = &self.zeuge else {
+            return Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht);
+        };
+        if self.zeuge.kennschluessel().map(|k| Address::aus_schluessel(&k)) != Some(self.absender) {
+            return Err(TransaktionsFehler::SignaturStimmtNicht);
+        }
+        let Some(bytes) = self.bytes_zum_signieren(netz) else {
+            return Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht);
+        };
+        if !bls.verify(&bytes, signatur) {
             return Err(TransaktionsFehler::SignaturStimmtNicht);
         }
         if !self.pq_gilt(&bytes) {
@@ -818,8 +997,12 @@ impl Transaktion {
         Ok(GepruefteTransaktion(self))
     }
 
+    /// Nur die volle Form trägt; eine gekürzte gilt hier nie (H7).
     fn pq_gilt(&self, bytes: &[u8]) -> bool {
-        self.absender_pq.gilt(myl_types::pq::kontext::TRANSAKTION, bytes, &self.signatur_pq)
+        match &self.zeuge {
+            TxZeuge::Voll { pq, signatur_pq, .. } => pq.gilt(myl_types::pq::kontext::TRANSAKTION, bytes, signatur_pq),
+            TxZeuge::Gekuerzt(_) => false,
+        }
     }
 }
 
@@ -868,11 +1051,24 @@ pub fn pruefe_alle_ausser(txs: &[Transaktion], netz: &Hash, schon: &dyn Fn(&Tran
 }
 
 pub fn pruefe_alle(txs: &[Transaktion], netz: &Hash) -> Vec<Option<GepruefteTransaktion>> {
-    if txs.len() >= 2 {
-        let bytes: Vec<Vec<u8>> = txs.iter().map(|t| t.bytes_zum_signieren(netz)).collect();
+    // ⚑ Im Stapel nur, wenn jede voll ist und ihr Konto aus ihren Schlüsseln
+    //   folgt (H7); sonst einzeln, und die eine fällt heraus.
+    let voll: Option<Vec<(BlsPublicKey, BlsSignature, Vec<u8>)>> = txs
+        .iter()
+        .map(|t| match &t.zeuge {
+            TxZeuge::Voll { bls, signatur, .. }
+                if t.zeuge.kennschluessel().map(|k| Address::aus_schluessel(&k)) == Some(t.absender) =>
+            {
+                t.bytes_zum_signieren(netz).map(|b| (*bls, *signatur, b))
+            }
+            _ => None,
+        })
+        .collect();
+    if let (true, Some(voll)) = (txs.len() >= 2, voll) {
+        let bytes: Vec<Vec<u8>> = voll.iter().map(|(_, _, b)| b.clone()).collect();
         let msgs: Vec<&[u8]> = bytes.iter().map(|b| b.as_slice()).collect();
-        let pks: Vec<BlsPublicKey> = txs.iter().map(|t| t.absender).collect();
-        let sigs: Vec<BlsSignature> = txs.iter().map(|t| t.signatur).collect();
+        let pks: Vec<BlsPublicKey> = voll.iter().map(|(k, _, _)| *k).collect();
+        let sigs: Vec<BlsSignature> = voll.iter().map(|(_, s, _)| *s).collect();
         if myl_types::bls::verify_batch(&pks, &msgs, &sigs) {
             // ⚑ Das BLS-Bein trägt als Stapel; das ML-DSA-Bein wird je
             // Transaktion geprüft (es aggregiert nicht, 0,06 ms je Stück).
@@ -970,9 +1166,14 @@ impl Block {
     /// Erzeugers waren beide dasselbe, und genau darauf verliess sich der
     /// Archivbeleg still; mit ihr trug er nicht mehr, und kein Knoten
     /// verdichtete (gefunden an `tests/verdichtung.rs` im Knoten).
+    ///
+    /// ⚑ **Seit H7 (2026-12-04) die Kernform:** Transaktionen und Zertifikat
+    /// mit gekürztem PQ-Teil (`kopf ‖ rumpf`, [`Self::rumpfbytes`]); volle
+    /// und gekürzte Blöcke haben denselben Hash.
     pub fn hashbytes(&self) -> Vec<u8> {
-        borsh::to_vec(&(&self.header, &self.txs, &self.poi_bundles, &self.challenges, &self.verdicts))
-            .expect("Borsh-Serialisierung sollte nicht fehlschlagen")
+        let mut b = borsh::to_vec(&self.header.kern()).expect("Borsh-Serialisierung sollte nicht fehlschlagen");
+        b.extend_from_slice(&self.rumpfbytes());
+        b
     }
 
     /// **Der Rumpf**: die Bytes des Blockhashes ohne den Kopf. Borsh kodiert
@@ -980,13 +1181,45 @@ impl Block {
     /// `hashbytes = borsh(Kopf) ‖ Rumpf` (2026-10-27, für den
     /// [`crate::double_signing::Doppelbeleg`]).
     pub fn rumpfbytes(&self) -> Vec<u8> {
-        borsh::to_vec(&(&self.txs, &self.poi_bundles, &self.challenges, &self.verdicts))
+        let kerne: Vec<TxKern<'_>> = self.txs.iter().map(Transaktion::kern).collect();
+        borsh::to_vec(&(&kerne, &self.poi_bundles, &self.challenges, &self.verdicts))
             .expect("Borsh-Serialisierung sollte nicht fehlschlagen")
+    }
+
+    /// ⚑ **Die gekürzte Form des Blocks** (H7): Transaktionen mit gekürztem
+    /// Zeugen, das Zertifikat mit gekürzter ML-DSA-Liste, ohne
+    /// Erzeugerunterschrift. Derselbe Hash; prüfen lassen sich die
+    /// Unterschriften nicht mehr, nur Hashkette und Zustand (und das
+    /// BLS-Aggregat des Zertifikats).
+    pub fn gekuerzt(&self) -> Self {
+        self.gekuerzt_mit(false)
+    }
+
+    /// Wie [`Self::gekuerzt`]; mit `zertifikat_voll` bleibt das Zertifikat im
+    /// Kopf ganz (der Anker an einem Langzeitabzug).
+    pub fn gekuerzt_mit(&self, zertifikat_voll: bool) -> Self {
+        let mut b = self.clone();
+        b.txs = self.txs.iter().map(Transaktion::gekuerzt).collect();
+        if !zertifikat_voll {
+            b.header = self.header.kern();
+        }
+        // Die Erzeugerunterschrift liegt ausserhalb des Blockhashes und geht
+        // nicht in den Zustand ein; gekürzt fällt sie ganz weg.
+        b.unterschrift = None;
+        b
+    }
+
+    /// Trägt dieser Block irgendwo einen gekürzten Teil? Ein Block ohne
+    /// Erzeugerunterschrift zählt dazu.
+    pub fn ist_gekuerzt(&self) -> bool {
+        self.txs.iter().any(|t| t.zeuge.ist_gekuerzt())
+            || self.header.pruefpunkt.as_ref().is_some_and(|z| z.signaturen_pq.voll().is_none())
+            || self.unterschrift.is_none()
     }
 
     /// Der Blockhash aus Kopf und Rumpf, ohne den Rumpf zu zerlegen.
     pub fn hash_aus_teilen(kopf: &BlockHeader, rumpf: &[u8]) -> Hash {
-        let mut b = borsh::to_vec(kopf).expect("Borsh-Serialisierung sollte nicht fehlschlagen");
+        let mut b = borsh::to_vec(&kopf.kern()).expect("Borsh-Serialisierung sollte nicht fehlschlagen");
         b.extend_from_slice(rumpf);
         Hash::sha256(&b)
     }
@@ -1012,14 +1245,27 @@ impl Block {
     ///
     /// ⚠️ **Das belegt, wer, nicht dass er durfte.** Ob der Erzeuger zum
     /// Stimmsatz gehört, prüft der Übernehmer gegen seinen Satz.
+    ///
+    /// Nur mit mitgeführtem ML-DSA-Schlüssel; sonst [`Self::erzeuger_mit`].
     pub fn erzeuger(&self) -> Result<Option<MinerId>, UnterschriftTraegtNicht> {
+        self.erzeuger_mit(|_| None)
+    }
+
+    /// Wie [`Self::erzeuger`], mit dem ML-DSA-Schlüssel des genannten
+    /// Erzeugers aus dem Satz des Prüfers (seit 2026-12-04, 9.2).
+    pub fn erzeuger_mit(
+        &self,
+        pq_von: impl FnOnce(&MinerId) -> Option<myl_types::pq::MlDsaSchluessel>,
+    ) -> Result<Option<MinerId>, UnterschriftTraegtNicht> {
         let Some(u) = &self.unterschrift else {
             return Ok(None);
         };
-        if !u.traegt(&self.erzeugernachricht()) {
+        let wer = u.erzeuger();
+        let pq = pq_von(&wer);
+        if !u.traegt(&self.erzeugernachricht(), pq.as_ref()) {
             return Err(UnterschriftTraegtNicht);
         }
-        Ok(Some(u.erzeuger()))
+        Ok(Some(wer))
     }
 
     /// Gibt die Gesamtanzahl der Einträge zurück.
@@ -1095,7 +1341,21 @@ mod tests {
         block.unterschreiben(&sk).expect("unterschreiben");
         assert_eq!(block.hash(), vorher, "die Unterschrift ändert den Blockhash");
         let kennung = MinerId::aus_schluessel(&sk.kennschluessel().expect("pk"));
-        assert_eq!(block.erzeuger(), Ok(Some(kennung)));
+        let pq = || Some(sk.pq.oeffentlich().clone());
+        assert_eq!(block.erzeuger_mit(|_| pq()), Ok(Some(kennung)));
+        // ⚑ 9.2: Ohne den Schlüssel aus dem Satz lässt sich nichts prüfen,
+        //   und ein Schlüssel mit anderem Fingerabdruck gilt nicht.
+        assert_eq!(block.erzeuger(), Err(UnterschriftTraegtNicht), "ohne ML-DSA-Schlüssel geprüft");
+        let anderer_pq = myl_types::pq::Schluesselbund::probe(9u8).pq.oeffentlich().clone();
+        assert_eq!(block.erzeuger_mit(|_| Some(anderer_pq)), Err(UnterschriftTraegtNicht), "fremder ML-DSA-Schlüssel trug");
+        let mit = Erzeugerunterschrift::neu_mit(&sk, &block.erzeugernachricht(), true).expect("mit");
+        let mut lernend = block.clone();
+        lernend.unterschrift = Some(mit);
+        assert_eq!(lernend.erzeuger(), Ok(Some(kennung)), "der mitgeführte Schlüssel trägt");
+        assert!(
+            borsh::object_length(&block).expect("l") + 2_592 <= borsh::object_length(&lernend).expect("l"),
+            "ohne Schlüssel ist der Block um den Schlüssel kleiner"
+        );
         // Kanonisch und rundweg: dieselben Bytes zurück.
         let bytes = borsh::to_vec(&block).expect("Borsh");
         let zurueck: Block = borsh::from_slice(&bytes).expect("lesen");
@@ -1107,13 +1367,13 @@ mod tests {
         // ⛔️ Gegenproben: ein veränderter Block, ein fremder Schlüssel.
         let mut veraendert = block.clone();
         veraendert.header.timestamp_ms += 1;
-        assert_eq!(veraendert.erzeuger(), Err(UnterschriftTraegtNicht), "ein veränderter Block trug die Unterschrift");
+        assert_eq!(veraendert.erzeuger_mit(|_| pq()), Err(UnterschriftTraegtNicht), "ein veränderter Block trug die Unterschrift");
         let fremd = myl_types::pq::Schluesselbund::probe(4u8);
         let mut untergeschoben = block.clone();
         if let Some(u) = untergeschoben.unterschrift.as_mut() {
             u.schluessel = fremd.bls.public_key().expect("pk");
         }
-        assert_eq!(untergeschoben.erzeuger(), Err(UnterschriftTraegtNicht), "ein fremder Schlüssel trug die Unterschrift");
+        assert_eq!(untergeschoben.erzeuger_mit(|_| pq()), Err(UnterschriftTraegtNicht), "ein fremder Schlüssel trug die Unterschrift");
     }
     use myl_types::bls::BlsSignature;
     use myl_types::ids::{EpochId, MerkleRoot, PodId, SegmentId};
@@ -1193,6 +1453,53 @@ mod tests {
             .expect("signieren")
     }
 
+    /// ⚑ **H7: Ein gekürzter Block hat denselben Hash wie der volle**, mit
+    /// Transaktionen und Zertifikat, und ist um die ML-DSA-Teile kleiner.
+    /// Jede Unterschrift geht über den Zeugenhash in den Hash ein.
+    #[test]
+    fn ein_gekuerzter_block_hat_denselben_hash() {
+        let stimmen: Vec<crate::pruefpunkt::Pruefpunktstimme> = (1..=3u8)
+            .map(|i| {
+                let k = schluessel(i);
+                let wer = MinerId::aus_schluessel(&k.kennschluessel().expect("pk"));
+                let q = crate::pruefpunkt::Quelle { hoehe: 0, block_hash: test_hash(7) };
+                crate::pruefpunkt::Pruefpunktstimme::unterschreiben(150, test_hash(8), test_hash(9), q, wer, &k).expect("Stimme")
+            })
+            .collect();
+        let mut kopf = test_meta();
+        kopf.pruefpunkt = Some(crate::pruefpunkt::Pruefpunktzertifikat::aus_stimmen(&stimmen).expect("Zertifikat"));
+        let mut voll = Block::new(kopf);
+        voll.add_transaction(burn(1, 5));
+        voll.add_transaction(burn(2, 6));
+        voll.unterschreiben(&schluessel(3)).expect("unterschreiben");
+        let kurz = voll.gekuerzt();
+        assert!(kurz.ist_gekuerzt() && !voll.ist_gekuerzt());
+        assert_eq!(kurz.hash(), voll.hash());
+        assert_eq!(kurz.hashbytes(), voll.hashbytes());
+        assert_eq!(Block::hash_aus_teilen(&voll.header, &voll.rumpfbytes()), voll.hash());
+        assert_eq!(kurz.gekuerzt(), kurz, "zweimal gekürzt ist einmal gekürzt");
+        let (v, k) = (borsh::object_length(&voll).expect("l"), borsh::object_length(&kurz).expect("l"));
+        assert!(k + 2 * 7_000 + 3 * 4_600 < v, "gekürzt {k} Byte, voll {v} Byte");
+        // ⛔️ Gegenproben: Ein gekipptes Byte in einer ML-DSA-Unterschrift
+        //   (Transaktion oder Zertifikat) ändert den Hash.
+        let mut tx_gekippt = voll.clone();
+        if let TxZeuge::Voll { signatur_pq, .. } = &mut tx_gekippt.txs[1].zeuge {
+            let mut b = *signatur_pq.bytes();
+            b[0] ^= 1;
+            *signatur_pq = myl_types::pq::MlDsaSignatur::aus_bytes(&b).expect("l");
+        }
+        assert_ne!(tx_gekippt.hash(), voll.hash(), "der Hash bindet die ML-DSA-Unterschrift der Transaktion nicht");
+        let mut z_gekippt = voll.clone();
+        if let Some(z) = z_gekippt.header.pruefpunkt.as_mut() {
+            let mut l = z.signaturen_pq.voll().expect("voll").to_vec();
+            let mut b = *l[0].bytes();
+            b[4626] ^= 1;
+            l[0] = myl_types::pq::MlDsaSignatur::aus_bytes(&b).expect("l");
+            z.signaturen_pq = myl_types::pq::PqListe::Voll(l);
+        }
+        assert_ne!(z_gekippt.hash(), voll.hash(), "der Hash bindet die ML-DSA-Unterschriften des Zertifikats nicht");
+    }
+
     #[test]
     fn eine_unterschrift_bindet_kette_nummer_und_anweisung() {
         let tx = burn(1, 1_000);
@@ -1216,7 +1523,7 @@ mod tests {
         assert_eq!(erhoeht.pruefe(&netz()), Err(TransaktionsFehler::SignaturStimmtNicht));
         // Fremder Schlüssel davorgesetzt.
         let mut untergeschoben = tx.clone();
-        untergeschoben.absender = schluessel(2).bls.public_key().expect("Schlüssel");
+        untergeschoben.absender = Address::aus_schluessel(&schluessel(2).kennschluessel().expect("Schlüssel"));
         assert_eq!(
             untergeschoben.pruefe(&netz()),
             Err(TransaktionsFehler::SignaturStimmtNicht)
@@ -1231,27 +1538,60 @@ mod tests {
     fn beide_unterschriften_einer_transaktion_sind_pflicht() {
         let tx = burn(1, 1_000);
         let fremd = burn(2, 1_000);
+        let sig = |t: &Transaktion| match &t.zeuge {
+            TxZeuge::Voll { signatur_pq, .. } => signatur_pq.clone(),
+            TxZeuge::Gekuerzt(_) => panic!("voll"),
+        };
+        let schl = |t: &Transaktion| match &t.zeuge {
+            TxZeuge::Voll { pq, .. } => pq.clone(),
+            TxZeuge::Gekuerzt(_) => panic!("voll"),
+        };
+        let setze = |t: &mut Transaktion, k: myl_types::pq::MlDsaSchluessel, s: myl_types::pq::MlDsaSignatur| {
+            if let TxZeuge::Voll { pq, signatur_pq, .. } = &mut t.zeuge {
+                *pq = k;
+                *signatur_pq = s;
+            }
+        };
         let mut pq_fremd = tx.clone();
-        pq_fremd.signatur_pq = fremd.signatur_pq.clone();
+        setze(&mut pq_fremd, schl(&tx), sig(&fremd));
         assert_eq!(pq_fremd.clone().pruefe(&netz()), Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht));
         for stelle in [0usize, 1234, 4626] {
             let mut k = tx.clone();
-            let mut b = *k.signatur_pq.bytes();
+            let mut b = *sig(&k).bytes();
             b[stelle] ^= 0x80;
-            k.signatur_pq = myl_types::pq::MlDsaSignatur::aus_bytes(&b).expect("Laenge");
+            setze(&mut k, schl(&tx), myl_types::pq::MlDsaSignatur::aus_bytes(&b).expect("Laenge"));
             assert_eq!(k.pruefe(&netz()), Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht), "Byte {stelle}");
         }
         // Ein fremder ML-DSA-Schlüssel samt passender Unterschrift über
         // dieselben Bytes: Die Bytes nennen den alten Fingerabdruck, also
         // scheitert schon BLS, und die Adresse wäre eine andere.
         let mut schluessel_fremd = tx.clone();
-        schluessel_fremd.absender_pq = fremd.absender_pq.clone();
+        setze(&mut schluessel_fremd, schl(&fremd), sig(&tx));
         assert!(schluessel_fremd.clone().pruefe(&netz()).is_err());
-        assert_ne!(schluessel_fremd.absender_adresse(), tx.absender_adresse());
+        // Seit H7 steht die Adresse in der Kernform; die aus den Schlüsseln
+        // folgende ist eine andere, und daran scheitert die Prüfung.
+        let abgeleitet = schluessel_fremd.absender_kennschluessel().map(|k| Address::aus_schluessel(&k));
+        assert_ne!(abgeleitet, Some(tx.absender_adresse()));
         // Im Stapel: das BLS-Bein trägt als Stapel, das ML-DSA-Bein nicht.
         let stapel = vec![tx.clone(), pq_fremd, burn(3, 5)];
         let aus = pruefe_alle(&stapel, &netz());
         assert_eq!(aus.iter().map(Option::is_some).collect::<Vec<_>>(), vec![true, false, true]);
+        // ⚑ H7: Die gekürzte Form hat dieselbe Kennung, gilt aber nie, auch
+        //   nicht im Stapel; jeder Teil des Zeugen geht in die Kennung ein.
+        let kurz = tx.gekuerzt();
+        assert_eq!(kurz.kennung(), tx.kennung());
+        assert_eq!(kurz.gebuehrenbytes(), tx.gebuehrenbytes(), "die Gebühr hängt an der Form");
+        assert_eq!(kurz.gebuehreneinheiten(), tx.gebuehreneinheiten());
+        assert_eq!(kurz.absender_adresse(), tx.absender_adresse());
+        assert!(borsh::object_length(&kurz).expect("l") + 7_000 < borsh::object_length(&tx).expect("l"));
+        assert_eq!(kurz.clone().pruefe(&netz()), Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht));
+        let aus = pruefe_alle(&[tx.clone(), kurz, burn(3, 5)], &netz());
+        assert_eq!(aus.iter().map(Option::is_some).collect::<Vec<_>>(), vec![true, false, true]);
+        let mut gekippt = tx.clone();
+        let mut b = *sig(&tx).bytes();
+        b[9] ^= 1;
+        setze(&mut gekippt, schl(&tx), myl_types::pq::MlDsaSignatur::aus_bytes(&b).expect("Laenge"));
+        assert_ne!(gekippt.kennung(), tx.kennung(), "die Kennung bindet die ML-DSA-Unterschrift nicht");
     }
 
     /// ⚑ Die Adresse wird aus dem Schlüssel gerechnet und steht nicht
@@ -1378,7 +1718,9 @@ mod tests {
         let sk = myl_types::pq::Schluesselbund::probe(7u8);
         let gut = Transaktion::signiere(&netz, &sk, 0, Anweisung::Burn { betrag: 1 }).expect("signieren");
         let mut schlecht = Transaktion::signiere(&netz, &sk, 1, Anweisung::Burn { betrag: 1 }).expect("signieren");
-        schlecht.signatur = gut.signatur;
+        if let (TxZeuge::Voll { signatur: s, .. }, TxZeuge::Voll { signatur: g, .. }) = (&mut schlecht.zeuge, &gut.zeuge) {
+            *s = *g;
+        }
         assert_ne!(gut.kennung(), schlecht.kennung());
         let txs = vec![gut.clone(), schlecht.clone()];
         let keins = pruefe_alle_ausser(&txs, &netz, &|_| false);

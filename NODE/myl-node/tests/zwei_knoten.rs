@@ -49,6 +49,7 @@ fn konfig(verzeichnis: &std::path::Path, name: &str, bootstrap: Vec<String>) -> 
         protokoll_mb: myl_node::protokoll::GESAMT_HOECHSTENS / (1024 * 1024),
         kette_mb: 2048,
         archiv_ausfuhr: None,
+        vollarchiv: false,
         // Ephemere Ports: Ein Test darf nicht daran scheitern, dass
         // gerade jemand anders auf 4150 horcht.
         horchadressen: vec![
@@ -812,7 +813,7 @@ async fn ein_zweiter_block_derselben_hoehe_wird_als_doppelbeleg_erkannt() {
     let neu_unterschrieben = |zeit: u64, k: &myl_node::schluessel::Konsensschluessel| {
         let mut b = erster.clone();
         b.header.timestamp_ms = zeit;
-        b.unterschrift = Some(k.erzeugerunterschrift(&b.erzeugernachricht()).expect("unterschreiben"));
+        b.unterschrift = Some(k.erzeugerunterschrift_mit(&b.erzeugernachricht(), true).expect("unterschreiben"));
         b
     };
     let zweiter = neu_unterschrieben(erster.header.timestamp_ms + 1, &erzeuger);

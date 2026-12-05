@@ -106,7 +106,9 @@ fn eine_gefaelschte_unterschrift_bewegt_nichts() {
     let _ = leer.baue_block();
 
     let mut tx = burn(0, 5_000);
-    tx.signatur = myl_types::bls::BlsSignature([7u8; 96]);
+    if let myl_consensus::block::TxZeuge::Voll { signatur, .. } = &mut tx.zeuge {
+        *signatur = myl_types::bls::BlsSignature([7u8; 96]);
+    }
     k.aufnehmen(tx);
     let _ = k.baue_block();
     assert_eq!(k.zustandswurzel(), leer.zustandswurzel(), "eine Fälschung darf nichts bewegen");
@@ -1218,7 +1220,9 @@ fn ein_block_traegt_nur_was_seine_nummer_verbraucht() {
     let mut k = Kette::probestand();
     let mut folger = Kette::probestand();
     let mut gefaelscht = burn(4, 100);
-    gefaelscht.signatur = myl_types::bls::BlsSignature([7u8; 96]);
+    if let myl_consensus::block::TxZeuge::Voll { signatur, .. } = &mut gefaelscht.zeuge {
+        *signatur = myl_types::bls::BlsSignature([7u8; 96]);
+    }
     k.aufnehmen(gefaelscht);
     k.aufnehmen(burn(5, 100));
     k.aufnehmen(burn_nr(6, 100, 5));
@@ -3897,7 +3901,7 @@ fn zeugenstuecke_kommen_auch_von_der_platte() {
 /// Unterschrift.
 fn neu_unterschreiben(block: &mut Block) {
     let k = crate::schluessel::Konsensschluessel::probe(PROBEERZEUGER).expect("Schlüssel");
-    block.unterschrift = Some(k.erzeugerunterschrift(&block.erzeugernachricht()).expect("unterschreiben"));
+    block.unterschrift = Some(k.erzeugerunterschrift_mit(&block.erzeugernachricht(), true).expect("unterschreiben"));
 }
 
 /// ⚑ **Jeder Block braucht die Unterschrift eines Mitglieds** (Stimmsatz
@@ -4081,7 +4085,7 @@ fn eine_doppelunterschrift_kostet_den_einsatz() {
             slot: 0,
         });
         b.unterschreiben(&probeschluessel(wer)).expect("unterschreiben");
-        Belegblock::aus_block(&b).expect("unterschrieben")
+        Belegblock::aus_block(&b, probeschluessel(wer).pq.oeffentlich().clone()).expect("unterschrieben")
     };
     let beleg = |wer: u8| Doppelbeleg::Erzeuger(Box::new(block(1, wer)), Box::new(block(2, wer)));
     let taeter = Address::aus_schluessel(&probeschluessel(1).kennschluessel().expect("pk"));
@@ -5695,7 +5699,9 @@ fn eine_anmeldung_ohne_unterschrift_wirkt_nicht() {
     let mut k = Kette::probestand();
     let mut tx = anmeldung(0, HardwareClass::SmallGpu);
     // Die Unterschrift verfälschen.
-    tx.signatur.0[0] ^= 0xFF;
+    if let myl_consensus::block::TxZeuge::Voll { signatur, .. } = &mut tx.zeuge {
+        signatur.0[0] ^= 0xFF;
+    }
     k.aufnehmen(tx);
     k.baue_block();
     assert!(k.zustand().miner.is_empty(), "eine verfaelschte Anmeldung wirkte");

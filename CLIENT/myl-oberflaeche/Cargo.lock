@@ -2519,7 +2519,7 @@ dependencies = [
 
 [[package]]
 name = "myl-client"
-version = "0.146.0"
+version = "0.146.1"
 dependencies = [
  "aes",
  "borsh",
@@ -2545,7 +2545,7 @@ dependencies = [
 
 [[package]]
 name = "myl-consensus"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "borsh",
  "myl-ledger",
@@ -2578,7 +2578,7 @@ dependencies = [
 
 [[package]]
 name = "myl-ledger"
-version = "0.63.0"
+version = "0.64.0"
 dependencies = [
  "borsh",
  "myl-types",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.78.0"
+version = "0.79.0"
 dependencies = [
  "blst",
  "borsh",

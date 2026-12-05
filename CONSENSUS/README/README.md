@@ -1,7 +1,7 @@
 # CONSENSUS: Abstimmung, Kette und Epochenplan (`myl-consensus`, `myl-ledger`, `myl-scheduler`)
 
-> **Version:** 0.94.0 (`myl-consensus` 0.54.0, `myl-scheduler` 0.19.3,
-> `myl-ledger` 0.63.0)
+> **Version:** 0.95.0 (`myl-consensus` 0.55.0, `myl-scheduler` 0.19.3,
+> `myl-ledger` 0.64.0)
 > **Datum:** 2026-12-04
 > **Status:** In Gebrauch im Knoten: BFT mit Gewicht nach Einsatz,
 > Rundenwechsel mit Sperre und Zertifikat, Beweis für Doppelsignaturen,
@@ -90,6 +90,14 @@ myl-consensus/tests/
 ```
 
 ## Changelog
+
+### v0.95.0 (2026-12-05): Zeugen getrennt, Archivform, Archivpflicht für alle Abschnitte (`myl-consensus` 0.55.0, `myl-ledger` 0.64.0)
+
+- ⚑ **H7 (Festlegung des Projektinhabers):** Die Transaktion nennt in ihrer Kernform die **Adresse** des Absenders; BLS-Schlüssel, BLS-Unterschrift, ML-DSA-Schlüssel und ML-DSA-Unterschrift stehen im `TxZeuge` (voll oder gekürzt auf den Zeugenhash). `pruefe` hält die Adresse gegen beide Schlüssel; Blockhash und Kennung decken den Zeugen nur über seinen Hash. Eine gekürzte Überweisung wiegt 122 Byte (voll 7 421). Eine Anmeldung bleibt voll (sie legt beide Schlüssel im Zustand ab), die Gebühr zählt immer die volle Form. Der Kopf deckt das Zertifikat über `BlockHeader::kern`.
+- ⚑ **9.2:** Die Erzeugerunterschrift trägt vom ML-DSA-Schlüssel nur den Fingerabdruck, der Prüfer reicht den Schlüssel aus dem Satz herein (`erzeuger_mit`); auf einem lernenden Netz führt sie ihn mit. Ein leerer Block mit Stimmsatz wiegt 4 919 statt 7 477 Byte. Gekürzt fällt die Erzeugerunterschrift ganz weg (📌 sie geht nicht in den Zustand ein; ein Block wiegt dann 114 Byte). Der Doppelbeleg eines Erzeugers trägt den Schlüssel. `Pruefpunktzertifikat::verify_bls` nur für gekürzte Blöcke unterhalb eines Ankers.
+- ⚑ **Konzept Archiv B:** neu `archivform`: eine Gruppe von Blöcken kanonisch, dicht und verlustfrei für die Prüfung (Höhe, Epoche, Vorgänger folgen beim Lesen; Slot und Zeit als Differenzen; Absender und Unterzeichner über Verzeichnisse; was nicht passt, roh). Leerer Block 36 Byte, Überweisung 90 Byte. Lesen prüft, dass erneutes Kodieren dieselben Bytes ergibt.
+- ⚑ **Konzept Archiv C2 und D (`myl-ledger`):** Vergangene Abschnitte bleiben mit ihren Splittern im Zustand (`Altabschnitt`); je Epoche acht Proben über alle (`altproben`, aus Epochensaat und Epoche, vorher unbekannt), belegt mit der neuen Anweisung `ArchivAltteilBelegen` (angehängt), Gutschrift aus der Treasury; wer zweimal fehlt, wird ersetzt (Verstoß), wer nicht mehr Miner ist, fällt bei der rotierenden Durchsicht heraus (vier Abschnitte je Epoche). Die Teilwurzel gilt mit der Grösse des Abschnitts (`ArchivTeilwurzel { wurzel, bytes }`); passt das Archiv nicht mehr in Berechtigte mal Budget (vorläufig 20 GiB), verfallen die ältesten Abschnitte, die Untergrenze rückt nach. Kopien bleiben über Perioden.
+- Proben: gekürzter Block gleicher Hash (mit Zertifikat und Transaktionen), gekippte Unterschrift ändert ihn; gekürzte Transaktion gilt nie, auch im Stapel; ein Brecher von BLS bewegt unter der Adresse des Opfers nichts; Archivform hin und zurück, klein, roh wo nötig, jedes gekippte Byte und jedes Abschneiden; alte Abschnitte belegt, ersetzt, durchgesehen; Kapazität.
 
 ### v0.94.0 (2026-12-04): Prüfpunkte, Erzeuger und Transaktionen mit BLS und ML-DSA-87, hybride Saat (`myl-consensus` 0.54.0, `myl-ledger` 0.63.0, `myl-scheduler` 0.19.3)
 

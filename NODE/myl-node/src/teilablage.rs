@@ -87,7 +87,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("myl-teilablage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let a = Teilablage::neben(&d.join("kette.dat"));
-        let teile = kodieren(&[b"eins".to_vec(), b"zwei".to_vec()]);
+        let teile = kodieren(&[b"eins".to_vec(), b"zwei".to_vec()], myl_types::archivteile::Code::fuer(64).expect("Code"));
         let w = vec![gruppenwurzel(&teile).expect("Wurzel")];
         let bw = Teilbeweis::bauen(&teile, 5, &w, 0).expect("Beweis");
         assert!(!a.hat(7, 0));

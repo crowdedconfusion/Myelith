@@ -157,12 +157,17 @@ pub struct Belegblock {
     pub rumpf: Vec<u8>,
     /// Die Unterschrift des Erzeugers.
     pub unterschrift: crate::block::Erzeugerunterschrift,
+    /// ⚑ Der ML-DSA-87-Schlüssel des Erzeugers (2026-12-04, 9.2): Die
+    /// Unterschrift trägt nur seinen Fingerabdruck, und ein Beleg muss ohne
+    /// weiteren Zustand prüfbar bleiben.
+    pub pq_schluessel: myl_types::pq::MlDsaSchluessel,
 }
 
 impl Belegblock {
-    /// Aus einem unterschriebenen Block; `None` ohne Unterschrift.
-    pub fn aus_block(b: &crate::block::Block) -> Option<Self> {
-        Some(Self { kopf: b.header.clone(), rumpf: b.rumpfbytes(), unterschrift: b.unterschrift.clone()? })
+    /// Aus einem unterschriebenen Block und dem ML-DSA-Schlüssel seines
+    /// Erzeugers; `None` ohne Unterschrift.
+    pub fn aus_block(b: &crate::block::Block, pq_schluessel: myl_types::pq::MlDsaSchluessel) -> Option<Self> {
+        Some(Self { kopf: b.header.clone(), rumpf: b.rumpfbytes(), unterschrift: b.unterschrift.clone()?, pq_schluessel })
     }
 
     fn hash(&self) -> Hash {
@@ -170,7 +175,7 @@ impl Belegblock {
     }
 
     fn unterschrift_traegt(&self) -> bool {
-        self.unterschrift.traegt(&crate::block::erzeugernachricht_zum_hash(&self.hash()))
+        self.unterschrift.traegt(&crate::block::erzeugernachricht_zum_hash(&self.hash()), Some(&self.pq_schluessel))
     }
 }
 
@@ -390,7 +395,7 @@ mod belegtests {
             slot,
         });
         b.unterschreiben(&sk(wer)).expect("unterschreiben");
-        Belegblock::aus_block(&b).expect("unterschrieben")
+        Belegblock::aus_block(&b, sk(wer).pq.oeffentlich().clone()).expect("unterschrieben")
     }
 
     /// ⚑ **Zwei Blöcke derselben Höhe vom selben Erzeuger sind ein Beleg**
@@ -412,7 +417,8 @@ mod belegtests {
         assert_eq!(erz(block(10, 1, 7), block(10, 1, 7)).schuldiger(), Err(DoubleSignError::IdenticalBlocks));
         let mut gefaelscht = block(10, 2, 8);
         gefaelscht.unterschrift.schluessel = pk.bls;
-        gefaelscht.unterschrift.pq_schluessel = pq(7);
+        gefaelscht.unterschrift.pq_fingerabdruck = pq(7).fingerabdruck();
+        gefaelscht.pq_schluessel = pq(7);
         assert_eq!(erz(block(10, 1, 7), gefaelscht).schuldiger(), Err(DoubleSignError::InvalidSignature));
         // Ein veränderter Rumpf trägt die Unterschrift nicht mehr.
         let mut anderer_rumpf = block(10, 2, 7);
@@ -423,6 +429,11 @@ mod belegtests {
         let mut halb = block(10, 2, 7);
         halb.unterschrift.signatur_pq = block(10, 3, 7).unterschrift.signatur_pq;
         assert_eq!(erz(block(10, 1, 7), halb).schuldiger(), Err(DoubleSignError::InvalidSignature));
+        // ⚑ 9.2: Ein Beleg mit einem fremden ML-DSA-Schlüssel belegt nichts,
+        //   auch wenn dessen Unterschrift trüge.
+        let mut fremder_schluessel = block(10, 2, 7);
+        fremder_schluessel.pq_schluessel = pq(8);
+        assert_eq!(erz(block(10, 1, 7), fremder_schluessel).schuldiger(), Err(DoubleSignError::InvalidSignature));
     }
 
     /// Zwei Prüfpunktstimmen desselben Wählers für dieselbe Höhe und

@@ -1,6 +1,6 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.253.2 (`myl-client` 0.146.0, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
+> **Version:** 0.253.3 (`myl-client` 0.146.1, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
 > **Datum:** 2026-12-04
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
@@ -210,6 +210,10 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.253.3 (2026-12-04): Das Gebührenmuster in der neuen Form (`myl-client` 0.146.1)
+
+- `bezahlen.rs`: Die Mustertransaktion für die Gebühr trägt ihren PQ-Teil als `PqZeuge::Voll` (H7, CONSENSUS 0.95.0); dieselbe Gebühr wie vorher.
 
 ### v0.253.2 (2026-12-04): Freigeben in einem Befehl (`SYSTEM/install/freigeben.sh`)
 

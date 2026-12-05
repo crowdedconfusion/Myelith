@@ -7,13 +7,13 @@
 //! [`crate::historie::GRUPPENSTUFE`]), dieselbe Einteilung wie im Merkle
 //! Mountain Range; Höhe 0 ist der Startwert und trägt keinen Block. Jede
 //! Gruppe wird für sich codiert: ihre Blöcke als Bytes hintereinander, in
-//! [`DATENTEILE`] Daten- und [`PARITAETSTEILE`] Paritätsteile
+//! `k` Daten- und `n − k` Paritätsteile je [`Code`]
 //! ([`crate::erasure`], Cauchy über GF(2⁸)). Splitter `i` hält Teil `i`
 //! jeder Gruppe einer Periode.
 //!
 //! - **Codieren braucht nur die eine Gruppe**, nie die ganze Periode: Wer die
 //!   Blöcke hat, liefert jeden Teil auf Anfrage, ohne Vorrat auf der Platte.
-//! - **Aus beliebigen 32 der 64 Teile kommt die Gruppe zurück**, und ihre
+//! - **Aus beliebigen `k` der `n` Teile kommt die Gruppe zurück**, und ihre
 //!   Blöcke prüft man wie jede nachgeladene Geschichte gegen die Historie.
 //!
 //! # ⚑ Die Teilwurzel
@@ -29,19 +29,48 @@ use crate::erasure::{ErasureCoder, Fragment};
 use crate::hash::Hash;
 use crate::merkle::{MerkleProof, MerkleTree};
 
-/// Datenteile je Gruppe.
-pub const DATENTEILE: usize = 32;
-/// Paritätsteile je Gruppe.
-pub const PARITAETSTEILE: usize = 32;
-/// Teile je Gruppe, zugleich Splitter je Periode.
-pub const TEILE: usize = DATENTEILE + PARITAETSTEILE;
+/// ⚑ **Der Code einer Periode** (2026-12-05, Konzept Archiv C): `k` aus `n`
+/// Teilen genügen, `n` ist die Zahl der Splitter der Periode.
+///
+/// ⚑ **Die Regel** ([`Code::fuer`]): ab 24 Teilen `k = n/4` (Überhang 4: Ein
+/// böswilliges Drittel, der Ausfall der zwei grössten Zonen und ein Abgang
+/// von 60 % zwischen zwei Reparaturen bleiben tragbar); darunter das kleinere
+/// `k`, mit dem ein Abschnitt bei 10 % Ausfall zwischen zwei Reparaturen
+/// höchstens mit 10⁻¹² verloren geht (gerechnet, Tabelle). Unter
+/// [`TEILE_MINDESTENS`] gibt es keinen Code; dann tragen die Kopien.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Code {
+    /// Wie viele Teile genügen.
+    pub k: usize,
+    /// Wie viele es gibt.
+    pub n: usize,
+}
+
+/// Unter so vielen Splittern gibt es keinen Code.
+pub const TEILE_MINDESTENS: usize = 16;
+/// Höchstens so viele Teile: GF(2⁸) trägt bis 255, und 252 ist durch 4 teilbar.
+pub const TEILE_HOECHSTENS: usize = 252;
+/// `k` für `n` = 16 bis 23 (gerechnet: Verlust ≤ 10⁻¹² bei 10 % Ausfall).
+const KLEINE_K: [usize; 8] = [3, 3, 4, 4, 5, 5, 5, 5];
+
+impl Code {
+    /// Der Code für `n` Teile; `None` ausserhalb von
+    /// [`TEILE_MINDESTENS`] bis [`TEILE_HOECHSTENS`].
+    pub fn fuer(n: usize) -> Option<Self> {
+        if !(TEILE_MINDESTENS..=TEILE_HOECHSTENS).contains(&n) {
+            return None;
+        }
+        let k = if n < 24 { KLEINE_K[n - TEILE_MINDESTENS] } else { n / 4 };
+        Some(Self { k, n })
+    }
+
+    fn coder(&self) -> ErasureCoder {
+        ErasureCoder::new(self.k, self.n - self.k).expect("k und n liegen in den Grenzen von Code::fuer")
+    }
+}
 
 /// Höhen je Gruppe.
 pub const GRUPPE_HOEHEN: u64 = 1 << crate::historie::GRUPPENSTUFE;
-
-fn coder() -> ErasureCoder {
-    ErasureCoder::new(DATENTEILE, PARITAETSTEILE).expect("32 + 32 liegt unter 255")
-}
 
 /// Die Höhen der Gruppe `g` mit Block: ohne Höhe 0.
 pub fn gruppenhoehen(g: u64) -> std::ops::RangeInclusive<u64> {
@@ -88,9 +117,9 @@ fn aus_gruppenbytes(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     bytes[at..].iter().all(|&b| b == 0).then_some(aus)
 }
 
-/// **Codiert eine Gruppe** in [`TEILE`] Teile gleicher Länge.
-pub fn kodieren(bloecke: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    coder()
+/// **Codiert eine Gruppe** in `code.n` Teile gleicher Länge.
+pub fn kodieren(bloecke: &[Vec<u8>], code: Code) -> Vec<Vec<u8>> {
+    code.coder()
         .encode(&gruppenbytes(bloecke))
         .expect("die Gruppenbytes sind nie leer")
         .into_iter()
@@ -98,17 +127,17 @@ pub fn kodieren(bloecke: &[Vec<u8>]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// **Setzt eine Gruppe zusammen** aus mindestens [`DATENTEILE`] Teilen,
+/// **Setzt eine Gruppe zusammen** aus mindestens `code.k` Teilen,
 /// `(Index, Teil)`. `None`, wenn es zu wenige sind oder sie nicht
 /// zusammenpassen.
-pub fn dekodieren(teile: &[(usize, Vec<u8>)]) -> Option<Vec<Vec<u8>>> {
+pub fn dekodieren(teile: &[(usize, Vec<u8>)], code: Code) -> Option<Vec<Vec<u8>>> {
     let laenge = teile.first()?.1.len();
-    if teile.iter().any(|(i, t)| t.len() != laenge || *i >= TEILE) {
+    if teile.iter().any(|(i, t)| t.len() != laenge || *i >= code.n) {
         return None;
     }
     let fragmente: Vec<Fragment> =
-        teile.iter().take(DATENTEILE).map(|(i, t)| Fragment { index: *i, data: t.clone() }).collect();
-    aus_gruppenbytes(&coder().decode(&fragmente).ok()?)
+        teile.iter().take(code.k).map(|(i, t)| Fragment { index: *i, data: t.clone() }).collect();
+    aus_gruppenbytes(&code.coder().decode(&fragmente).ok()?)
 }
 
 /// Die Wurzel über die Teile einer Gruppe.
@@ -129,7 +158,7 @@ pub fn teilwurzel(gruppenwurzeln: &[Hash]) -> Option<Hash> {
 pub struct Teilbeweis {
     /// Die Stelle der Gruppe im Abschnitt, ab null.
     pub stelle: u64,
-    /// Welcher der 64 Teile.
+    /// Welcher der Teile.
     pub teil: u64,
     /// Die Wurzel der Gruppe.
     pub gruppenwurzel: Hash,
@@ -160,9 +189,9 @@ impl Teilbeweis {
     }
 
     /// Ist `stueck` Teil `teil` der Gruppe an Stelle `stelle` unter
-    /// `teilwurzel`?
-    pub fn pruefen(&self, teilwurzel: &Hash, stueck: &[u8]) -> bool {
-        self.teilpfad.leaf_count == TEILE as u64
+    /// `teilwurzel`, bei `n` Teilen je Gruppe?
+    pub fn pruefen(&self, teilwurzel: &Hash, stueck: &[u8], n: usize) -> bool {
+        self.teilpfad.leaf_count == n as u64
             && self.teilpfad.verify(&self.gruppenwurzel, stueck, self.teil)
             && self.gruppenpfad.verify(teilwurzel, self.gruppenwurzel.as_bytes(), self.stelle)
     }
@@ -176,50 +205,76 @@ mod tests {
         (0..n).map(|i| (0..(i * 7 + saat as usize) % 300 + 1).map(|j| (i ^ j) as u8 ^ saat).collect()).collect()
     }
 
-    /// ⚑ **Aus beliebigen 32 der 64 Teile kommt die Gruppe zurück**: die
-    /// ersten 32, die letzten 32, jeder zweite, und 200 Mischungen.
+    /// ⚑ **Die Regel des Codes**: Grenzen, Tabelle, Überhang 4 ab 24.
     #[test]
-    fn aus_beliebigen_32_von_64_kommt_die_gruppe_zurueck() {
+    fn die_regel_des_codes() {
+        assert_eq!(Code::fuer(15), None);
+        assert_eq!(Code::fuer(253), None);
+        assert_eq!(Code::fuer(16), Some(Code { k: 3, n: 16 }));
+        assert_eq!(Code::fuer(23), Some(Code { k: 5, n: 23 }));
+        assert_eq!(Code::fuer(24), Some(Code { k: 6, n: 24 }));
+        assert_eq!(Code::fuer(64), Some(Code { k: 16, n: 64 }));
+        assert_eq!(Code::fuer(252), Some(Code { k: 63, n: 252 }));
+        for n in TEILE_MINDESTENS..=TEILE_HOECHSTENS {
+            let c = Code::fuer(n).expect("Code");
+            assert!(c.k >= 3 && c.k * 4 <= n, "n = {n}: k = {}", c.k);
+        }
+    }
+
+    /// ⚑ **Aus beliebigen `k` der `n` Teile kommt die Gruppe zurück**, für
+    /// kleine, mittlere und die grössten Codes: die ersten `k`, die letzten,
+    /// jeder vierte und 100 Mischungen; mit `k − 1` nicht.
+    #[test]
+    fn aus_beliebigen_k_von_n_kommt_die_gruppe_zurueck() {
         let g = gruppe(1023, 3);
-        let teile = kodieren(&g);
-        assert_eq!(teile.len(), TEILE);
-        let mut auswahlen: Vec<Vec<usize>> =
-            vec![(0..32).collect(), (32..64).collect(), (0..64).step_by(2).collect(), (1..64).step_by(2).collect()];
         let mut x = 0x9e37_79b9_u64;
-        for _ in 0..200 {
-            let mut alle: Vec<usize> = (0..64).collect();
-            for i in (1..alle.len()).rev() {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                alle.swap(i, (x % (i as u64 + 1)) as usize);
+        for n in [16, 23, 24, 64, 157, 252] {
+            let code = Code::fuer(n).expect("Code");
+            let teile = kodieren(&g, code);
+            assert_eq!(teile.len(), n);
+            let mut auswahlen: Vec<Vec<usize>> =
+                vec![(0..code.k).collect(), (n - code.k..n).collect(), (0..n).step_by(4).take(code.k).collect()];
+            for _ in 0..100 {
+                let mut alle: Vec<usize> = (0..n).collect();
+                for i in (1..alle.len()).rev() {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    alle.swap(i, (x % (i as u64 + 1)) as usize);
+                }
+                auswahlen.push(alle[..code.k].to_vec());
             }
-            auswahlen.push(alle[..32].to_vec());
+            for a in auswahlen {
+                let wahl: Vec<(usize, Vec<u8>)> = a.iter().map(|&i| (i, teile[i].clone())).collect();
+                assert_eq!(dekodieren(&wahl, code).as_ref(), Some(&g), "n = {n}, Auswahl {a:?}");
+            }
+            let zu_wenig: Vec<(usize, Vec<u8>)> = (0..code.k - 1).map(|i| (i, teile[i].clone())).collect();
+            assert_eq!(dekodieren(&zu_wenig, code), None, "n = {n}");
+            // ⛔️ Ein Index ausserhalb des Codes gilt nicht.
+            let mut fremd: Vec<(usize, Vec<u8>)> = (0..code.k).map(|i| (i, teile[i].clone())).collect();
+            fremd[0].0 = n;
+            assert_eq!(dekodieren(&fremd, code), None, "n = {n}");
         }
-        for a in auswahlen {
-            let wahl: Vec<(usize, Vec<u8>)> = a.iter().map(|&i| (i, teile[i].clone())).collect();
-            assert_eq!(dekodieren(&wahl).as_ref(), Some(&g), "Auswahl {a:?}");
-        }
-        let zu_wenig: Vec<(usize, Vec<u8>)> = (0..31).map(|i| (i, teile[i].clone())).collect();
-        assert_eq!(dekodieren(&zu_wenig), None);
     }
 
     /// ⚑ **Ein Teil belegt sich gegen die Teilwurzel**, ein verfälschter
-    /// oder vertauschter nicht.
+    /// oder vertauschter nicht, und nicht unter einer anderen Zahl der Teile.
     #[test]
     fn ein_teil_belegt_sich_gegen_die_teilwurzel() {
+        let code = Code::fuer(64).expect("Code");
         let gruppen: Vec<Vec<Vec<u8>>> = (0..5).map(|s| gruppe(1024, s)).collect();
-        let teile: Vec<Vec<Vec<u8>>> = gruppen.iter().map(|g| kodieren(g)).collect();
+        let teile: Vec<Vec<Vec<u8>>> = gruppen.iter().map(|g| kodieren(g, code)).collect();
         let wurzeln: Vec<Hash> = teile.iter().map(|t| gruppenwurzel(t).expect("Wurzel")).collect();
         let tw = teilwurzel(&wurzeln).expect("Teilwurzel");
         let bw = Teilbeweis::bauen(&teile[3], 17, &wurzeln, 3).expect("Beweis");
-        assert!(bw.pruefen(&tw, &teile[3][17]));
-        assert!(!bw.pruefen(&tw, &teile[3][18]), "anderer Teil");
-        assert!(!bw.pruefen(&tw, &teile[2][17]), "andere Gruppe");
+        assert!(bw.pruefen(&tw, &teile[3][17], 64));
+        assert!(!bw.pruefen(&tw, &teile[3][17], 63), "andere Zahl der Teile");
+        assert!(!bw.pruefen(&tw, &teile[3][18], 64), "anderer Teil");
+        assert!(!bw.pruefen(&tw, &teile[2][17], 64), "andere Gruppe");
         let mut x = bw.clone();
         x.teil = 18;
-        assert!(!x.pruefen(&tw, &teile[3][17]), "andere Stelle im Teil");
-        assert!(!bw.pruefen(&Hash::sha256(b"x"), &teile[3][17]), "fremde Teilwurzel");
+        assert!(!x.pruefen(&tw, &teile[3][17], 64), "andere Stelle im Teil");
+        assert!(!bw.pruefen(&Hash::sha256(b"x"), &teile[3][17], 64), "fremde Teilwurzel");
         assert!(Teilbeweis::bauen(&teile[3], 17, &wurzeln, 2).is_none(), "Gruppe an falscher Stelle");
     }
 
@@ -227,14 +282,15 @@ mod tests {
     /// allein kommt sonst eine Gruppe mit Anhang zurück.
     #[test]
     fn eine_verfaelschte_auffuellung_faellt_auf() {
+        let code = Code::fuer(64).expect("Code");
         let g = gruppe(10, 1);
-        let mut teile = kodieren(&g);
+        let mut teile = kodieren(&g, code);
         let laenge: usize = 4 + g.iter().map(|b| b.len() + 4).sum::<usize>();
-        assert!(teile[0].len() * DATENTEILE > laenge, "die Probe braucht Auffüllung");
-        let letzter = teile[DATENTEILE - 1].len() - 1;
-        teile[DATENTEILE - 1][letzter] ^= 1;
-        let wahl: Vec<(usize, Vec<u8>)> = (0..DATENTEILE).map(|i| (i, teile[i].clone())).collect();
-        assert_eq!(dekodieren(&wahl), None);
+        assert!(teile[0].len() * code.k > laenge, "die Probe braucht Auffüllung");
+        let letzter = teile[code.k - 1].len() - 1;
+        teile[code.k - 1][letzter] ^= 1;
+        let wahl: Vec<(usize, Vec<u8>)> = (0..code.k).map(|i| (i, teile[i].clone())).collect();
+        assert_eq!(dekodieren(&wahl, code), None);
     }
 
     #[test]

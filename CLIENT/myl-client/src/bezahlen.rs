@@ -94,13 +94,16 @@ pub const GEBUEHR_SPIELRAUM: u64 = 2;
 /// Nonce oder Unterschrift, die alle feste Breite haben.
 pub fn gebuehr(stand: &Kontostand, anweisung: &Anweisung) -> u64 {
     let muster = Transaktion {
-        absender: myl_types::bls::BlsPublicKey([0; myl_types::bls::BLS_PK_LEN]),
+        absender: myl_types::ids::Address::new([0; 32]),
         nonce: 0,
         max_gebuehr: 0,
         anweisung: anweisung.clone(),
-        signatur: myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]),
-        absender_pq: myl_types::pq::MlDsaSchluessel::aus_bytes(&[0; myl_types::pq::ML_DSA_87_PK_LEN]).expect("feste Laenge"),
-        signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("feste Laenge"),
+        zeuge: myl_consensus::block::TxZeuge::Voll {
+            bls: myl_types::bls::BlsPublicKey([0; myl_types::bls::BLS_PK_LEN]),
+            signatur: myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]),
+            pq: myl_types::pq::MlDsaSchluessel::aus_bytes(&[0; myl_types::pq::ML_DSA_87_PK_LEN]).expect("feste Laenge"),
+            signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("feste Laenge"),
+        },
     };
     stand.grundpreis_je_byte.saturating_mul(muster.gebuehreneinheiten())
 }

@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "myl-ledger"
-version = "0.63.0"
+version = "0.64.0"
 dependencies = [
  "borsh",
  "myl-types",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.78.0"
+version = "0.79.0"
 dependencies = [
  "blst",
  "borsh",

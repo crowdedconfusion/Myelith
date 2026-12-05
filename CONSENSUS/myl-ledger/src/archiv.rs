@@ -120,6 +120,50 @@ pub const TEIL_GUTSCHRIFT_BPS: u64 = 200;
 /// geht: ein Zehntel.
 pub const ABZUG_NENNER: u64 = 10;
 
+/// ⚑ **Proben je Epoche über alle vergangenen Abschnitte** (2026-12-05,
+/// Konzept Archiv C2). Wenige genügen: Über Monate trifft jede Probe einen
+/// anderen Halter, und wer fehlt, wird ersetzt.
+pub const ALTPROBEN: usize = 8;
+
+/// ⚑ **So viele vergangene Abschnitte sieht der Zustand je Epoche ganz
+/// durch** und ersetzt jeden Halter, der nicht mehr Miner ist (C2). Reihum:
+/// Bei 137 Abschnitten im Jahr ist jeder nach rund anderthalb Tagen wieder
+/// dran; eine Probe allein träfe einen Teil nur alle paar Monate.
+pub const ALT_DURCHSICHT_JE_EPOCHE: usize = 4;
+
+/// ⚑ **Das Archivbudget je Teilnehmer** (2026-12-05, Konzept Archiv D): so
+/// viel trägt jeder Berechtigte höchstens an Teilen vergangener Abschnitte.
+/// Die Kapazität des Netzes ist Berechtigte mal Budget; was der Löschcode
+/// darüber hinaus belegen würde, verfällt, die ältesten Abschnitte zuerst.
+/// Vorläufig fest, später ein Parameter der Governance.
+pub const ARCHIV_BUDGET_BYTES: u64 = 20 << 30;
+
+/// Anteil am Treasury-Eingang für die Halter alter Teile, die belegt haben.
+pub const ALT_GUTSCHRIFT_BPS: u64 = 100;
+
+/// ⚑ **Ein vergangener Abschnitt** (2026-12-05, Konzept Archiv C2): Seine
+/// Splitter halten ihre Teile weiter, belegt per Stichprobe, ersetzt, wenn sie
+/// fehlen. 📌 Bis dahin wurde nur der laufende Abschnitt belegt; über Jahre
+/// hätte der Abgang von Minern die Teile alter Abschnitte still aufgezehrt.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Altabschnitt {
+    /// Die Grenze, an der er endete.
+    pub grenze: u64,
+    /// Seine Gruppen, halboffen.
+    pub teil_ab: u64,
+    pub teil_bis: u64,
+    /// Seine Teilwurzel.
+    pub wurzel: Hash,
+    /// Die Halter je Teil; der Index ist der Teil, die Zahl bestimmt den Code.
+    pub splitter: Vec<MinerId>,
+    /// Seine Grösse in der Archivform (D).
+    pub bytes: u64,
+    /// Ab welcher Epoche ein Nachrücker belegen muss, je Teil.
+    pub eintritt: BTreeMap<u16, u64>,
+    /// Verfehlte Proben in Folge, je Teil.
+    pub verfehlt: BTreeMap<u16, u8>,
+}
+
 /// **Der Stand der Archivpflicht** im Zustand.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Archivstand {
@@ -158,15 +202,29 @@ pub struct Archivstand {
     pub teilwurzel: Option<Hash>,
     /// Die Epoche, in der sie galt: ab da läuft die Frist der Splitter.
     pub teilwurzel_epoche: u64,
-    /// Was die Kopien genannt haben.
-    pub teilstimmen: BTreeMap<MinerId, Hash>,
-    /// Die Teilwurzeln aller Abschnitte, mit der Grenze: für die
+    /// Was die Kopien genannt haben: Wurzel und Grösse (D).
+    pub teilstimmen: BTreeMap<MinerId, (Hash, u64)>,
+    /// Die Grösse des laufenden Abschnitts, sobald seine Teilwurzel gilt.
+    pub teil_bytes: u64,
+    /// ⚑ **Unter dieser Grenze ist die Geschichte verfallen** (D): Kein
+    /// Halter muss sie mehr tragen, Kopien dürfen bis hierher verdichten. Für
+    /// immer bleiben die Teilwurzeln und die Historie im Zustand.
+    pub untergrenze: u64,
+    /// Die Teilwurzeln aller Abschnitte, mit der Grenze und der Zahl der
+    /// Teile (sie bestimmt den Code, `archivteile::Code::fuer`): für die
     /// Wiederherstellung aus Teilen.
-    pub teilwurzeln: Vec<(u64, Hash)>,
+    pub teilwurzeln: Vec<(u64, Hash, u16)>,
     /// Splitter, die in der laufenden Epoche belegt haben.
     pub teil_belegt: BTreeSet<MinerId>,
     /// Ihre Epochen in Folge ohne Beleg.
     pub teil_verfehlt: BTreeMap<MinerId, u8>,
+    /// ⚑ Die vergangenen Abschnitte mit ihren Haltern (Konzept Archiv C2).
+    pub alte: Vec<Altabschnitt>,
+    /// Welche Proben alter Teile in der laufenden Epoche belegt sind
+    /// (Grenze, Teil).
+    pub alt_belegt: BTreeSet<(u64, u16)>,
+    /// Wo die Durchsicht der alten Abschnitte weitermacht.
+    pub alt_zeiger: u64,
 }
 
 impl Default for Archivstand {
@@ -191,9 +249,14 @@ impl Default for Archivstand {
             teilwurzel: None,
             teilwurzel_epoche: 0,
             teilstimmen: BTreeMap::new(),
+            teil_bytes: 0,
+            untergrenze: 0,
             teilwurzeln: Vec::new(),
             teil_belegt: BTreeSet::new(),
             teil_verfehlt: BTreeMap::new(),
+            alte: Vec::new(),
+            alt_belegt: BTreeSet::new(),
+            alt_zeiger: 0,
         }
     }
 }
@@ -276,10 +339,90 @@ pub fn teilprobe(a: &Archivstand, epochensaat: &Hash, epoche: u64, wer: &MinerId
     Some(u64::from_le_bytes(acht) % n)
 }
 
+/// ⚑ **Die Proben alter Teile einer Epoche**: (Grenze, Teil, Stelle), aus
+/// Epochensaat und Epoche, ohne Doppelte. Vor der Epoche kennt sie niemand;
+/// beim Abschluss der Epoche ist die Saat noch dieselbe, also auch die Proben.
+pub fn altproben(a: &Archivstand, epochensaat: &Hash, epoche: u64) -> Vec<(u64, u16, u64)> {
+    let mut aus: Vec<(u64, u16, u64)> = Vec::new();
+    if a.alte.is_empty() {
+        return aus;
+    }
+    for j in 0..ALTPROBEN as u64 {
+        let mut e = Vec::with_capacity(16 + 32 + 8 + 8);
+        e.extend_from_slice(b"myl-archiv-alt");
+        e.extend_from_slice(epochensaat.as_bytes());
+        e.extend_from_slice(&epoche.to_le_bytes());
+        e.extend_from_slice(&j.to_le_bytes());
+        let h = Hash::sha256(&e);
+        let zahl = |i: usize| {
+            let mut acht = [0u8; 8];
+            acht.copy_from_slice(&h.as_bytes()[i * 8..i * 8 + 8]);
+            u64::from_le_bytes(acht)
+        };
+        let ab = &a.alte[(zahl(0) % a.alte.len() as u64) as usize];
+        let (n, g) = (ab.splitter.len() as u64, ab.teil_bis.saturating_sub(ab.teil_ab));
+        if n == 0 || g == 0 {
+            continue;
+        }
+        let teil = (zahl(1) % n) as u16;
+        if !aus.iter().any(|p| p.0 == ab.grenze && p.1 == teil) {
+            aus.push((ab.grenze, teil, zahl(2) % g));
+        }
+    }
+    aus
+}
+
+/// **Ein Beleg eines alten Teils**: der gezogene Teil des Abschnitts an
+/// `grenze`, an der gezogenen Stelle, vom Halter dieses Teils.
+pub fn altteil_belegen(
+    state: &mut LedgerState,
+    absender: &Address,
+    grenze: u64,
+    stueck: &[u8],
+    beweis: &myl_types::archivteile::Teilbeweis,
+) -> Result<(), TransitionError> {
+    let wer = MinerId::new(*absender.as_bytes());
+    let proben = altproben(&state.archiv, &state.epochensaat, state.epoch.0);
+    let Some(&(g, teil, stelle)) = proben.iter().find(|p| p.0 == grenze && u64::from(p.1) == beweis.teil) else {
+        return Err(TransitionError::ArchivbelegUngueltig);
+    };
+    let Some(ab) = state.archiv.alte.iter().find(|x| x.grenze == g) else {
+        return Err(TransitionError::ArchivbelegUngueltig);
+    };
+    if ab.splitter.get(usize::from(teil)) != Some(&wer) {
+        return Err(TransitionError::NichtArchivkopie);
+    }
+    if state.archiv.alt_belegt.contains(&(g, teil)) {
+        return Err(TransitionError::ArchivBereitsBelegt);
+    }
+    if beweis.stelle != stelle || !beweis.pruefen(&ab.wurzel, stueck, ab.splitter.len()) {
+        return Err(TransitionError::ArchivbelegUngueltig);
+    }
+    state.archiv.alt_belegt.insert((g, teil));
+    Ok(())
+}
+
 /// **Die Ziehung an einer Langzeitgrenze**, beim Anwenden des Blocks
 /// `hoehe`, nachdem dessen Vorgänger in der Historie steht. Vorher wird
 /// über die Übergabe der endenden Periode entschieden.
 pub fn grenze_ziehen(state: &mut LedgerState, hoehe: u64, grenze_epoche: u64, warte_epochen: u64) {
+    let a = &mut state.archiv;
+    // ⚑ Der endende Abschnitt bleibt mit seinen Splittern (C2), sobald seine
+    //   Teilwurzel galt; ohne sie gäbe es nichts, wogegen sie belegen.
+    if let (true, false, Some(wurzel)) = (a.gezogen, a.splitter.is_empty(), a.teilwurzel) {
+        let alt = Altabschnitt {
+            grenze: a.grenze,
+            teil_ab: a.teil_ab,
+            teil_bis: a.teil_bis,
+            wurzel,
+            splitter: a.splitter.clone(),
+            bytes: a.teil_bytes,
+            eintritt: BTreeMap::new(),
+            verfehlt: BTreeMap::new(),
+        };
+        a.alte.push(alt);
+    }
+    kapazitaet_einhalten(state, grenze_epoche, warte_epochen);
     let a = &mut state.archiv;
     if a.uebergabe_bestaetigt() {
         a.halter = a.kopien.clone();
@@ -293,10 +436,15 @@ pub fn grenze_ziehen(state: &mut LedgerState, hoehe: u64, grenze_epoche: u64, wa
             }
         }
     }
-    let ziehung = archivwahl::ziehen(&state.epochensaat, state.miner.als_map(), grenze_epoche, warte_epochen);
+    // ⚑ Die Kopien bleiben, solange sie berechtigt sind (2026-12-05); wer
+    //   wegen eines Verstosses ersetzt wurde, steht schon nicht mehr darin.
+    let bleibend = if state.archiv.gezogen { state.archiv.kopien.clone() } else { Vec::new() };
+    let ziehung =
+        archivwahl::ziehen(&state.epochensaat, state.miner.als_map(), grenze_epoche, warte_epochen, &bleibend);
     let a = &mut state.archiv;
     (a.teil_ab, a.teil_bis) = myl_types::archivteile::abschnitt(a.grenze, hoehe);
     a.teilwurzel = None;
+    a.teil_bytes = 0;
     a.teilwurzel_epoche = 0;
     a.teilstimmen.clear();
     a.teil_belegt.clear();
@@ -324,6 +472,34 @@ pub fn grenze_ziehen(state: &mut LedgerState, hoehe: u64, grenze_epoche: u64, wa
             a.kopien = kopien;
             a.splitter = splitter;
         }
+    }
+}
+
+/// ⚑ **Die Kapazität einhalten** (D): Was der Löschcode über alle
+/// vergangenen Abschnitte belegt (je Abschnitt Grösse mal `n/k`), passt in
+/// Berechtigte mal Budget; sonst verfallen die ältesten Abschnitte. So wächst
+/// die Aufbewahrung mit dem Netz: mehr Teilnehmer, längere Geschichte.
+fn kapazitaet_einhalten(state: &mut LedgerState, grenze_epoche: u64, warte_epochen: u64) {
+    let berechtigt = state
+        .miner
+        .als_map()
+        .values()
+        .filter(|m| m.registration_epoch.saturating_add(warte_epochen) <= grenze_epoche)
+        .count() as u128;
+    let kapazitaet = berechtigt * u128::from(ARCHIV_BUDGET_BYTES);
+    let belegt = |alte: &[Altabschnitt]| -> u128 {
+        alte.iter()
+            .map(|ab| {
+                let code = myl_types::archivteile::Code::fuer(ab.splitter.len());
+                code.map_or(0, |c| u128::from(ab.bytes) * c.n as u128 / c.k as u128)
+            })
+            .sum()
+    };
+    let a = &mut state.archiv;
+    while !a.alte.is_empty() && belegt(&a.alte) > kapazitaet {
+        let weg = a.alte.remove(0);
+        a.untergrenze = a.untergrenze.max(weg.grenze);
+        a.alt_zeiger = 0;
     }
 }
 
@@ -365,7 +541,7 @@ pub fn archiv_belegen(
 /// **Eine Kopie nennt die Teilwurzel** des Abschnitts. Sie gilt, sobald
 /// [`UEBERGABE_MINDESTENS`] Kopien (bei weniger alle) dieselbe genannt
 /// haben; danach ist nichts mehr zu nennen.
-pub fn teilwurzel_nennen(state: &mut LedgerState, absender: &Address, wurzel: Hash) -> Result<(), TransitionError> {
+pub fn teilwurzel_nennen(state: &mut LedgerState, absender: &Address, wurzel: Hash, bytes: u64) -> Result<(), TransitionError> {
     let wer = MinerId::new(*absender.as_bytes());
     let a = &mut state.archiv;
     if !a.ist_kopie(&wer) {
@@ -374,12 +550,13 @@ pub fn teilwurzel_nennen(state: &mut LedgerState, absender: &Address, wurzel: Ha
     if a.teilwurzel.is_some() || a.teil_ab == a.teil_bis || a.teilstimmen.contains_key(&wer) {
         return Err(TransitionError::ArchivBereitsBelegt);
     }
-    a.teilstimmen.insert(wer, wurzel);
-    let gleich = a.teilstimmen.iter().filter(|(m, w)| **w == wurzel && a.kopien.contains(m)).count();
+    a.teilstimmen.insert(wer, (wurzel, bytes));
+    let gleich = a.teilstimmen.iter().filter(|(m, w)| **w == (wurzel, bytes) && a.kopien.contains(m)).count();
     if gleich >= UEBERGABE_MINDESTENS.min(a.kopien.len()) {
         a.teilwurzel = Some(wurzel);
+        a.teil_bytes = bytes;
         a.teilwurzel_epoche = state.epoch.0;
-        a.teilwurzeln.push((a.grenze, wurzel));
+        a.teilwurzeln.push((a.grenze, wurzel, a.splitter.len() as u16));
     }
     Ok(())
 }
@@ -404,7 +581,7 @@ pub fn teil_belegen(
         return Err(TransitionError::ArchivBereitsBelegt);
     }
     let stelle = teilprobe(a, &state.epochensaat, state.epoch.0, &wer);
-    if Some(beweis.stelle) != stelle || beweis.teil != index as u64 || !beweis.pruefen(&wurzel, stueck) {
+    if Some(beweis.stelle) != stelle || beweis.teil != index as u64 || !beweis.pruefen(&wurzel, stueck, a.splitter.len()) {
         return Err(TransitionError::ArchivbelegUngueltig);
     }
     state.archiv.teil_belegt.insert(wer);
@@ -423,6 +600,10 @@ pub struct Archivabschluss {
     pub je_splitter: u64,
     /// Splitter mit Verstoß (sie bleiben, ihr Index ist ihr Teil).
     pub splitter_verstoesse: Vec<MinerId>,
+    /// Je belegtem alten Teil.
+    pub je_altteil: u64,
+    /// Ersetzte Halter alter Teile: Grenze, Teil, alt, neu.
+    pub alt_ersetzt: Vec<(u64, u16, MinerId, MinerId)>,
 }
 
 /// Bucht `bps` des Treasury-Eingangs gleich verteilt an `wer` um; gibt den
@@ -455,6 +636,7 @@ pub fn epoche_abschliessen(
     warte_epochen: u64,
 ) -> Archivabschluss {
     let mut aus = Archivabschluss::default();
+    alte_abschliessen(state, alte_epoche, treasury_eingang, warte_epochen, &mut aus);
     if !state.archiv.gezogen {
         state.archiv.belegt.clear();
         return aus;
@@ -527,6 +709,84 @@ pub fn epoche_abschliessen(
     aus
 }
 
+/// ⚑ **Die Proben alter Teile einer Epoche abschliessen** (C2): Gutschrift
+/// für die Belegenden; wer fehlt, zählt, nach einer Frist für Nachrücker;
+/// beim zweiten Fehlen oder wer nicht mehr Miner ist, wird ersetzt, bevorzugt
+/// aus einer Zone, die unter den Haltern des Abschnitts fehlt, nie durch
+/// einen, der dort schon hält.
+fn alte_abschliessen(
+    state: &mut LedgerState,
+    alte_epoche: u64,
+    treasury_eingang: u64,
+    warte_epochen: u64,
+    aus: &mut Archivabschluss,
+) {
+    let proben = altproben(&state.archiv, &state.epochensaat, alte_epoche);
+    let mut belohnt = Vec::new();
+    for (g, teil, _) in proben {
+        let Some(i) = state.archiv.alte.iter().position(|x| x.grenze == g) else {
+            continue;
+        };
+        let wer = state.archiv.alte[i].splitter[usize::from(teil)];
+        if state.archiv.alt_belegt.contains(&(g, teil)) {
+            state.archiv.alte[i].verfehlt.remove(&teil);
+            belohnt.push(wer);
+            continue;
+        }
+        let registriert = state.miner.als_map().contains_key(&wer);
+        let eintritt = state.archiv.alte[i].eintritt.get(&teil).copied().unwrap_or(0);
+        if registriert && (alte_epoche + 1).saturating_sub(eintritt) < FRIST_TEILE_EPOCHEN {
+            continue;
+        }
+        let n = {
+            let v = state.archiv.alte[i].verfehlt.entry(teil).or_insert(0);
+            *v = v.saturating_add(1);
+            *v
+        };
+        if registriert && n < VERFEHLT_HOECHSTENS {
+            continue;
+        }
+        if registriert {
+            verstoss(state, &wer);
+        }
+        let besetzt = state.archiv.alte[i].splitter.clone();
+        let neu = archivwahl::nachruecken(&state.epochensaat, state.miner.als_map(), alte_epoche, warte_epochen, &besetzt, &[]);
+        if let Some(m) = neu {
+            let ab = &mut state.archiv.alte[i];
+            ab.splitter[usize::from(teil)] = m;
+            ab.eintritt.insert(teil, alte_epoche + 1);
+            ab.verfehlt.remove(&teil);
+            aus.alt_ersetzt.push((g, teil, wer, m));
+        }
+    }
+    aus.je_altteil = gutschreiben(state, &belohnt, treasury_eingang, ALT_GUTSCHRIFT_BPS, &mut aus.gutgeschrieben);
+    state.archiv.alt_belegt.clear();
+    // Die Durchsicht: Wer nicht mehr Miner ist, wird ersetzt, ohne Verstoß.
+    let zahl = state.archiv.alte.len();
+    for j in 0..ALT_DURCHSICHT_JE_EPOCHE.min(zahl) {
+        let i = ((state.archiv.alt_zeiger as usize) + j) % zahl;
+        for teil in 0..state.archiv.alte[i].splitter.len() {
+            let wer = state.archiv.alte[i].splitter[teil];
+            if state.miner.als_map().contains_key(&wer) {
+                continue;
+            }
+            let besetzt = state.archiv.alte[i].splitter.clone();
+            let neu = archivwahl::nachruecken(&state.epochensaat, state.miner.als_map(), alte_epoche, warte_epochen, &besetzt, &[]);
+            if let Some(m) = neu {
+                let g = state.archiv.alte[i].grenze;
+                let ab = &mut state.archiv.alte[i];
+                ab.splitter[teil] = m;
+                ab.eintritt.insert(teil as u16, alte_epoche + 1);
+                ab.verfehlt.remove(&(teil as u16));
+                aus.alt_ersetzt.push((g, teil as u16, wer, m));
+            }
+        }
+    }
+    if zahl > 0 {
+        state.archiv.alt_zeiger = (state.archiv.alt_zeiger + ALT_DURCHSICHT_JE_EPOCHE as u64) % zahl as u64;
+    }
+}
+
 /// Abzug eines Zehntels des haftenden Einsatzes an die Treasury, dazu der
 /// Vermerk in der Verstoßhistorie, der die Staffel künftiger Urteile hebt.
 fn verstoss(state: &mut LedgerState, wer: &MinerId) {
@@ -594,7 +854,7 @@ mod tests {
     /// an der nächsten Grenze die alten Halter ab.
     #[test]
     fn belegen_macht_vollstaendig_und_die_uebergabe_folgt() {
-        let (mut z, bloecke) = zustand(10, 500);
+        let (mut z, bloecke) = zustand(30, 500);
         grenze_ziehen(&mut z, 500, 64, 64);
         assert!(z.archiv.gezogen && z.archiv.halter_alle, "vor der ersten Übergabe hält jeder");
         let kopien = z.archiv.kopien.clone();
@@ -617,7 +877,8 @@ mod tests {
         grenze_ziehen(&mut z, 500, 128, 64);
         assert!(!z.archiv.halter_alle);
         assert_eq!(z.archiv.halter, kopien, "die belegten Kopien halten jetzt");
-        let fremd = (1..=10).map(id).find(|m| !kopien.contains(m) && !z.archiv.kopien.contains(m));
+        assert_eq!(z.archiv.kopien, kopien, "die Kopien bleiben über die Grenze (2026-12-05)");
+        let fremd = (1..=30).map(id).find(|m| !kopien.contains(m) && !z.archiv.kopien.contains(m));
         if let Some(f) = fremd {
             assert!(!z.archiv.behaelt(Some(&f)), "ein Unbeteiligter muss nichts halten");
         }
@@ -627,7 +888,7 @@ mod tests {
     /// Grenze.
     #[test]
     fn ohne_uebergabe_halten_alle_weiter() {
-        let (mut z, _) = zustand(10, 500);
+        let (mut z, _) = zustand(30, 500);
         grenze_ziehen(&mut z, 500, 64, 64);
         grenze_ziehen(&mut z, 500, 128, 64);
         assert!(z.archiv.halter_alle, "ohne bestätigte Übergabe durfte jemand loslassen");
@@ -637,11 +898,11 @@ mod tests {
     /// fremder Beweis, zu wenige Stichproben.
     #[test]
     fn falsche_belege_fallen_durch() {
-        let (mut z, bloecke) = zustand(10, 500);
+        let (mut z, bloecke) = zustand(30, 500);
         grenze_ziehen(&mut z, 500, 64, 64);
         let k = z.archiv.kopien[0];
         let adr = Address::new(*k.as_bytes());
-        let fremd = (1..=10).map(id).find(|m| !z.archiv.kopien.contains(m)).expect("eine Nicht-Kopie");
+        let fremd = (1..=30).map(id).find(|m| !z.archiv.kopien.contains(m)).expect("eine Nicht-Kopie");
         let (roh, bw) = beleg(&z, &bloecke, &k);
         assert_eq!(
             archiv_belegen(&mut z, &Address::new(*fremd.as_bytes()), &roh, &bw),
@@ -669,7 +930,7 @@ mod tests {
     /// bekommt seinen Anteil des Treasury-Eingangs.
     #[test]
     fn verfehlen_kostet_und_belegen_bringt() {
-        let (mut z, bloecke) = zustand(20, 500);
+        let (mut z, bloecke) = zustand(30, 500);
         grenze_ziehen(&mut z, 500, 64, 64);
         let treasury = myl_types::treasury::treasury_adresse();
         z.account_mut(&treasury).balance = 1_000_000;
@@ -708,7 +969,7 @@ mod tests {
     /// kürzt, und das tat er in der ersten Fassung.
     #[test]
     fn eine_kopie_hat_zum_nachladen_eine_knappe_halbe_periode() {
-        let (mut z, bloecke) = zustand(20, 500);
+        let (mut z, bloecke) = zustand(30, 500);
         grenze_ziehen(&mut z, 500, 64, 64);
         let langsam = z.archiv.kopien[2];
         let adr = Address::new(*langsam.as_bytes());
@@ -737,15 +998,17 @@ mod tests {
     /// fehlt, verstößt, ohne ersetzt zu werden.
     #[test]
     fn splitter_belegen_ihre_teile_gegen_die_gewaehlte_teilwurzel() {
-        use myl_types::archivteile::{gruppenwurzel, kodieren, teilwurzel, Teilbeweis};
+        use myl_types::archivteile::{gruppenwurzel, kodieren, teilwurzel, Code, Teilbeweis};
         let (mut z, _) = zustand(80, 3 * 1024 + 10);
         grenze_ziehen(&mut z, 3 * 1024 + 10, 64, 64);
         assert_eq!((z.archiv.teil_ab, z.archiv.teil_bis), (0, 3));
-        assert_eq!(z.archiv.splitter.len(), 64);
+        // 80 Berechtigte: sieben Kopien, 73 Splitter, ein Code 18 aus 73.
+        assert_eq!(z.archiv.splitter.len(), 73);
+        let code = Code::fuer(73).expect("Code");
         // Drei Gruppen erfundener Blöcke, ihre Teile und Wurzeln.
         let gruppen: Vec<Vec<Vec<u8>>> =
             (0..3u8).map(|g| (0..1024u32).map(|i| format!("g{g} b{i}").into_bytes()).collect()).collect();
-        let teile: Vec<Vec<Vec<u8>>> = gruppen.iter().map(|g| kodieren(g)).collect();
+        let teile: Vec<Vec<Vec<u8>>> = gruppen.iter().map(|g| kodieren(g, code)).collect();
         let wurzeln: Vec<Hash> = teile.iter().map(|t| gruppenwurzel(t).expect("Wurzel")).collect();
         let tw = teilwurzel(&wurzeln).expect("Teilwurzel");
         let kopien = z.archiv.kopien.clone();
@@ -753,14 +1016,19 @@ mod tests {
         // Splitter, und sie muss kürzer sein als die der Kopien.
         z.epoch = myl_types::ids::EpochId(64);
         // Eine abweichende Stimme und vier richtige: noch nicht.
-        teilwurzel_nennen(&mut z, &Address::new(*kopien[0].as_bytes()), Hash::sha256(b"falsch")).expect("Stimme");
-        for k in &kopien[1..5] {
-            teilwurzel_nennen(&mut z, &Address::new(*k.as_bytes()), tw).expect("Stimme");
+        teilwurzel_nennen(&mut z, &Address::new(*kopien[0].as_bytes()), Hash::sha256(b"falsch"), 1_000).expect("Stimme");
+        for k in &kopien[1..4] {
+            teilwurzel_nennen(&mut z, &Address::new(*k.as_bytes()), tw, 1_000).expect("Stimme");
         }
+        // ⛔️ Dieselbe Wurzel mit anderer Grösse zählt nicht mit (D).
+        teilwurzel_nennen(&mut z, &Address::new(*kopien[4].as_bytes()), tw, 999).expect("Stimme");
         assert_eq!(z.archiv.teilwurzel, None, "vier gleiche Stimmen reichen nicht");
-        teilwurzel_nennen(&mut z, &Address::new(*kopien[5].as_bytes()), tw).expect("Stimme");
+        teilwurzel_nennen(&mut z, &Address::new(*kopien[5].as_bytes()), tw, 1_000).expect("Stimme");
+        assert_eq!(z.archiv.teilwurzel, None, "die abweichende Grösse zählte mit");
+        teilwurzel_nennen(&mut z, &Address::new(*kopien[6].as_bytes()), tw, 1_000).expect("Stimme");
+        assert_eq!(z.archiv.teil_bytes, 1_000);
         assert_eq!(z.archiv.teilwurzel, Some(tw));
-        assert_eq!(z.archiv.teilwurzeln, vec![(3 * 1024 + 10, tw)]);
+        assert_eq!(z.archiv.teilwurzeln, vec![(3 * 1024 + 10, tw, 73)]);
 
         let s = z.archiv.splitter[9];
         let adr = Address::new(*s.as_bytes());
@@ -787,4 +1055,115 @@ mod tests {
         assert!(z.archiv.splitter.contains(&saeumig), "ein Splitter wird nicht ersetzt");
         assert!(z.verstoesse_im_fenster(&Address::new(*saeumig.as_bytes()), crate::state::VERSTOSS_FENSTER) >= 1);
     }
+
+    /// ⚑ **C2: Vergangene Abschnitte bleiben belegt und werden repariert.**
+    /// Nach der zweiten Grenze steht der erste Abschnitt mit seinen Splittern
+    /// im Zustand; der Halter einer gezogenen Probe belegt sie (ein zweites
+    /// Mal, ein Fremder, eine falsche Stelle nicht), bekommt die Gutschrift;
+    /// wer zweimal fehlt, wird ersetzt, und wer nicht mehr Miner ist, fällt
+    /// bei der Durchsicht heraus.
+    #[test]
+    fn alte_abschnitte_bleiben_belegt_und_werden_repariert() {
+        use myl_types::archivteile::{gruppenwurzel, kodieren, teilwurzel, Code, Teilbeweis};
+        let g1 = 3 * 1024 + 10;
+        let (mut z, _) = zustand(40, g1);
+        grenze_ziehen(&mut z, g1, 64, 64);
+        let n = z.archiv.splitter.len();
+        assert_eq!(n, 33);
+        let code = Code::fuer(n).expect("Code");
+        let gruppen: Vec<Vec<Vec<u8>>> =
+            (0..3u8).map(|g| (0..1024u32).map(|i| format!("g{g} b{i}").into_bytes()).collect()).collect();
+        let teile: Vec<Vec<Vec<u8>>> = gruppen.iter().map(|g| kodieren(g, code)).collect();
+        let wurzeln: Vec<Hash> = teile.iter().map(|t| gruppenwurzel(t).expect("Wurzel")).collect();
+        let tw = teilwurzel(&wurzeln).expect("Teilwurzel");
+        z.archiv.teilwurzel = Some(tw);
+        grenze_ziehen(&mut z, 2 * g1, 128, 64);
+        assert_eq!(z.archiv.alte.len(), 1);
+        assert_eq!((z.archiv.alte[0].grenze, z.archiv.alte[0].wurzel, z.archiv.alte[0].splitter.len()), (g1, tw, n));
+
+        z.epoch = myl_types::ids::EpochId(200);
+        let proben = altproben(&z.archiv, &z.epochensaat, 200);
+        assert!(!proben.is_empty() && proben.len() <= ALTPROBEN);
+        let (g, teil, stelle) = proben[0];
+        let halter = z.archiv.alte[0].splitter[usize::from(teil)];
+        let bw = Teilbeweis::bauen(&teile[stelle as usize], usize::from(teil), &wurzeln, stelle as usize).expect("Beweis");
+        let stueck = &teile[stelle as usize][usize::from(teil)];
+        let fremd = z.archiv.alte[0].splitter[(usize::from(teil) + 1) % n];
+        assert_eq!(altteil_belegen(&mut z, &Address::new(*fremd.as_bytes()), g, stueck, &bw), Err(TransitionError::NichtArchivkopie));
+        let andere_stelle = (stelle as usize + 1) % 3;
+        let bw_falsch = Teilbeweis::bauen(&teile[andere_stelle], usize::from(teil), &wurzeln, andere_stelle).expect("Beweis");
+        assert_eq!(
+            altteil_belegen(&mut z, &Address::new(*halter.as_bytes()), g, &teile[andere_stelle][usize::from(teil)], &bw_falsch),
+            Err(TransitionError::ArchivbelegUngueltig),
+            "eine andere als die gezogene Stelle"
+        );
+        altteil_belegen(&mut z, &Address::new(*halter.as_bytes()), g, stueck, &bw).expect("Beleg");
+        assert_eq!(altteil_belegen(&mut z, &Address::new(*halter.as_bytes()), g, stueck, &bw), Err(TransitionError::ArchivBereitsBelegt));
+        z.account_mut(&myl_types::treasury::treasury_adresse()).balance = 10_000_000;
+        let abschluss = epoche_abschliessen(&mut z, 200, 1_000_000, 64);
+        assert!(abschluss.gutgeschrieben.contains(&halter) && abschluss.je_altteil > 0, "keine Gutschrift");
+
+        // Zweimal ungebelegt: Der Halter einer Probe wird ersetzt.
+        let mut ersetzt = Vec::new();
+        for e in 201..400u64 {
+            z.epoch = myl_types::ids::EpochId(e);
+            ersetzt.extend(epoche_abschliessen(&mut z, e, 0, 64).alt_ersetzt);
+            if !ersetzt.is_empty() {
+                break;
+            }
+        }
+        let (_, t2, alt, neu) = *ersetzt.first().expect("niemand ersetzt");
+        assert_ne!(alt, neu);
+        assert_eq!(z.archiv.alte[0].splitter[usize::from(t2)], neu);
+        assert!(z.verstoesse_im_fenster(&Address::new(*alt.as_bytes()), crate::state::VERSTOSS_FENSTER) >= 1);
+
+        // Durchsicht: Ein Halter, der nicht mehr Miner ist, fällt heraus.
+        let weg = z.archiv.alte[0].splitter[0];
+        z.miner.remove(&weg);
+        z.epoch = myl_types::ids::EpochId(500);
+        let ab = epoche_abschliessen(&mut z, 500, 0, 64);
+        assert!(ab.alt_ersetzt.iter().any(|x| x.2 == weg), "die Durchsicht liess einen Abgemeldeten stehen");
+        assert!(!z.archiv.alte[0].splitter.contains(&weg));
+        let alle: std::collections::BTreeSet<MinerId> = z.archiv.alte[0].splitter.iter().copied().collect();
+        assert_eq!(alle.len(), n, "ein Halter hält zwei Teile desselben Abschnitts");
+    }
+
+
+    /// ⚑ **D: Die Aufbewahrung folgt der Kapazität.** Passt das Archiv nicht
+    /// mehr in Berechtigte mal Budget, verfallen die ältesten Abschnitte, und
+    /// die Untergrenze rückt nach; mit mehr Berechtigten bleibt mehr.
+    #[test]
+    fn die_aufbewahrung_folgt_der_kapazitaet() {
+        let (mut z, _) = zustand(40, 1024);
+        grenze_ziehen(&mut z, 1024, 64, 64);
+        let splitter = z.archiv.splitter.clone();
+        let code = myl_types::archivteile::Code::fuer(splitter.len()).expect("Code");
+        // Drei vergangene Abschnitte, jeder so gross, dass zwei passen.
+        let kapazitaet = 40u128 * u128::from(ARCHIV_BUDGET_BYTES);
+        let je = (kapazitaet * code.k as u128 / code.n as u128 / 2) as u64;
+        for g in 1..=3u64 {
+            z.archiv.alte.push(Altabschnitt {
+                grenze: g * 1024,
+                teil_ab: 0,
+                teil_bis: 1,
+                wurzel: Hash::sha256(&g.to_le_bytes()),
+                splitter: splitter.clone(),
+                bytes: je,
+                eintritt: BTreeMap::new(),
+                verfehlt: BTreeMap::new(),
+            });
+        }
+        kapazitaet_einhalten(&mut z, 64, 64);
+        assert_eq!(z.archiv.alte.iter().map(|a| a.grenze).collect::<Vec<_>>(), vec![2 * 1024, 3 * 1024]);
+        assert_eq!(z.archiv.untergrenze, 1024);
+        // Fast alle melden sich ab: Dann passt nur noch wenig.
+        let ids: Vec<MinerId> = z.miner.als_map().keys().copied().collect();
+        for m in ids.iter().skip(25) {
+            z.miner.remove(m);
+        }
+        kapazitaet_einhalten(&mut z, 64, 64);
+        assert_eq!(z.archiv.alte.len(), 1);
+        assert_eq!(z.archiv.untergrenze, 2 * 1024);
+    }
+
 }

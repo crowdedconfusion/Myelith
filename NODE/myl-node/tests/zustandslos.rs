@@ -31,6 +31,7 @@ fn konfig(verzeichnis: &std::path::Path, name: &str, bootstrap: Vec<String>) -> 
         protokoll_mb: myl_node::protokoll::GESAMT_HOECHSTENS / (1024 * 1024),
         kette_mb: 2048,
         archiv_ausfuhr: None,
+        vollarchiv: false,
         // Ephemere Ports: Ein Test darf nicht daran scheitern, dass
         // gerade jemand anders auf 4150 horcht.
         horchadressen: vec![

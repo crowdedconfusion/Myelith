@@ -1298,6 +1298,23 @@ pub struct Kette {
     /// Projektinhabers vom 2026-10-23); null heißt ohne Grenze. Siehe
     /// [`Kette::verdichten_wenn_noetig`].
     budget: u64,
+    /// ⚑ **H7 (2026-12-04): Wie alt ein Block wenigstens sein muss, bevor
+    /// seine ML-DSA-Teile gekürzt werden dürfen**, in Blöcken: die
+    /// Sperrfrist, in der ein Doppelbeleg sie noch braucht. Proben setzen
+    /// sie kleiner ([`Self::kuerzfrist_setzen`]).
+    kuerzfrist: u64,
+    /// Behält alles voll (`--vollarchiv`), statt zu kürzen.
+    vollarchiv: bool,
+    /// Bis wohin die eigene Datei schon gekürzt ist (nach einem Neustart 0;
+    /// dann kürzt der nächste Langzeitabzug noch einmal, was schon kurz
+    /// ist, ändert sich nicht).
+    gekuerzt_bis: u64,
+    /// ⚑ **Bis zu welcher Höhe ein gekürzter Block angenommen wird**: nur
+    /// unterhalb dessen, was die Hashkette schon an einen Anker bindet (der
+    /// eigene Langzeitabzug beim Nachrechnen der eigenen Datei, ein Anker
+    /// des Netzes bei einer Einfuhr). Darüber verlangt jeder Block seine
+    /// vollen ML-DSA-Teile. 0: nie.
+    zeugenlos_bis: u64,
     /// Die letzte Verdichtung (neue Basis, Bytes vorher, nachher), bis
     /// der Knoten sie ins Protokoll geschrieben hat.
     verdichtet: Option<(u64, u64, u64)>,
@@ -1314,6 +1331,11 @@ pub struct Kette {
     /// weniger sind als Gruppen im Abschnitt, ist die Rechnung unterwegs
     /// ([`Kette::gruppenwurzeln_vorarbeiten`]).
     teilcache: Option<(u64, Vec<Hash>)>,
+    /// Die Gruppenwurzeln eines vergangenen Abschnitts, zuletzt gerechnet
+    /// (C2): für Nachrücker, die ihren Teil holen.
+    altcache: Option<(u64, Vec<Hash>)>,
+    /// Die Grösse des laufenden Abschnitts in Archivform (D), einmal gerechnet.
+    teilbytes: Option<(u64, u64)>,
     /// Die zuletzt codierten Gruppen, höchstens [`TEILGRUPPEN_BEHALTEN`]:
     /// Splitter fragen dieselben, aber nicht alle zugleich dieselbe
     /// (Fund 632).
@@ -1507,10 +1529,16 @@ impl Kette {
             basis: 0,
             letzter_abzug: None,
             budget: 0,
+            kuerzfrist: myl_ledger::einsatz::SPERRFRIST_EPOCHEN * BLOECKE_JE_EPOCHE,
+            vollarchiv: false,
+            gekuerzt_bis: 0,
+            zeugenlos_bis: 0,
             verdichtet: None,
             archivkennung: None,
             baum: Some(Default::default()),
             teilcache: None,
+            altcache: None,
+            teilbytes: None,
             teilgruppe: std::collections::VecDeque::new(),
             rueckwege: std::collections::VecDeque::new(),
             schranke: None,
@@ -1667,35 +1695,46 @@ impl Kette {
         ok.then_some(Anweisung::ArchivBelegen { bloecke, beweise })
     }
 
-    /// Die Blöcke der Gruppe `g` als Bytes; `None`, wenn diese Kette sie
-    /// nicht ganz hat.
+    /// Die Gruppe `g` in der Archivform ([`myl_consensus::archivform`]), als
+    /// ein Eintrag für [`myl_types::archivteile::kodieren`]; `None`, wenn
+    /// diese Kette sie nicht ganz hat.
     pub fn gruppenbloecke(&mut self, g: u64) -> Option<Vec<Vec<u8>>> {
         let hoehen = myl_types::archivteile::gruppenhoehen(g);
         let (ab, bis) = (*hoehen.start(), *hoehen.end());
         if bis > self.hoehe {
             return None;
         }
-        let mut aus = Vec::with_capacity((bis - ab + 1) as usize);
+        let mut bloecke = Vec::with_capacity((bis - ab + 1) as usize);
         let mut h = ab;
         while h <= bis {
             let teil = self.bloecke_von_bis(h, bis);
             if teil.first()?.header.height != h {
                 return None;
             }
-            for b in &teil {
-                aus.push(borsh::to_vec(b).ok()?);
-            }
             h += teil.len() as u64;
+            bloecke.extend(teil);
         }
-        Some(aus)
+        // ⚑ **Die Archivform, kanonisch** (2026-12-05, Konzept Archiv B):
+        //   gekürzt und dicht, gleich ob dieser Knoten die Blöcke voll oder
+        //   gekürzt hält. 📌 Bis dahin gingen die rohen Bytes ein; seit H7
+        //   hielten zwei Knoten dieselbe Gruppe in verschiedener Form und
+        //   rechneten verschiedene Teilwurzeln.
+        Some(vec![myl_consensus::archivform::kodieren(&bloecke)])
     }
 
-    /// Die 64 Teile der Gruppe `g`, aus dem Zwischenspeicher oder frisch.
-    fn gruppenteile(&mut self, g: u64) -> Option<Vec<Vec<u8>>> {
+    /// ⚑ **Der Code der laufenden Periode** (2026-12-05, Konzept Archiv C):
+    /// aus der Zahl ihrer Splitter; ohne Splitter keiner.
+    pub fn archivcode(&self) -> Option<myl_types::archivteile::Code> {
+        myl_types::archivteile::Code::fuer(self.zustand.archiv.splitter.len())
+    }
+
+    /// Die Teile der Gruppe `g` im Code ihres Abschnitts, aus dem
+    /// Zwischenspeicher oder frisch.
+    fn gruppenteile(&mut self, g: u64, code: myl_types::archivteile::Code) -> Option<Vec<Vec<u8>>> {
         if let Some((_, t)) = self.teilgruppe.iter().find(|(x, _)| *x == g) {
             return Some(t.clone());
         }
-        let teile = myl_types::archivteile::kodieren(&self.gruppenbloecke(g)?);
+        let teile = myl_types::archivteile::kodieren(&self.gruppenbloecke(g)?, code);
         if self.teilgruppe.len() >= TEILGRUPPEN_BEHALTEN {
             self.teilgruppe.pop_front();
         }
@@ -1742,11 +1781,12 @@ impl Kette {
             _ => Vec::with_capacity(anzahl as usize),
         };
         let start = std::time::Instant::now();
+        let code = self.archivcode()?;
         while (wurzeln.len() as u64) < anzahl {
             let g = ab + wurzeln.len() as u64;
             let wurzel = self
                 .gruppenbloecke(g)
-                .and_then(|b| myl_types::archivteile::gruppenwurzel(&myl_types::archivteile::kodieren(&b)));
+                .and_then(|b| myl_types::archivteile::gruppenwurzel(&myl_types::archivteile::kodieren(&b, code)));
             let Some(wurzel) = wurzel else {
                 self.teilcache = Some((grenze, wurzeln));
                 return None;
@@ -1774,7 +1814,23 @@ impl Kette {
             return None;
         }
         let w = self.gruppenwurzeln()?;
-        Some(Anweisung::ArchivTeilwurzel { wurzel: myl_types::archivteile::teilwurzel(&w)? })
+        // ⚑ Mit der Grösse in Archivform (D): Sie bestimmt, wie viel Kapazität
+        //   der Abschnitt belegt, und gilt nur, wenn genug Kopien dieselbe
+        //   nennen.
+        let grenze = self.zustand.archiv.grenze;
+        let bytes = match self.teilbytes {
+            Some((g, b)) if g == grenze => b,
+            _ => {
+                let (ab, bis) = (self.zustand.archiv.teil_ab, self.zustand.archiv.teil_bis);
+                let mut summe = 0u64;
+                for g in ab..bis {
+                    summe = summe.saturating_add(self.gruppenbloecke(g)?.iter().map(|b| b.len() as u64).sum::<u64>());
+                }
+                self.teilbytes = Some((grenze, summe));
+                summe
+            }
+        };
+        Some(Anweisung::ArchivTeilwurzel { wurzel: myl_types::archivteile::teilwurzel(&w)?, bytes })
     }
 
     /// **Teil `teil` der Gruppe an Stelle `stelle`** des laufenden
@@ -1788,16 +1844,49 @@ impl Kette {
         teil: u64,
     ) -> Option<(Vec<u8>, myl_types::archivteile::Teilbeweis)> {
         let a = &self.zustand.archiv;
+        if a.grenze != grenze {
+            return self.altteilstueck(grenze, stelle, teil);
+        }
         let geltend = a.teilwurzel?;
-        if a.grenze != grenze || stelle >= a.teil_bis - a.teil_ab || teil >= myl_types::archivteile::TEILE as u64 {
+        if stelle >= a.teil_bis - a.teil_ab || teil >= a.splitter.len() as u64 {
             return None;
         }
         let g = a.teil_ab + stelle;
+        let code = self.archivcode()?;
         let wurzeln = self.gruppenwurzeln()?;
         if myl_types::archivteile::teilwurzel(&wurzeln)? != geltend {
             return None;
         }
-        let teile = self.gruppenteile(g)?;
+        let teile = self.gruppenteile(g, code)?;
+        let bw = myl_types::archivteile::Teilbeweis::bauen(&teile, teil as usize, &wurzeln, stelle as usize)?;
+        Some((teile[teil as usize].clone(), bw))
+    }
+
+    /// ⚑ **Ein Teil eines vergangenen Abschnitts** (2026-12-05, C2), aus den
+    /// eigenen Blöcken: Kopien und wer die Geschichte hält, bedienen so die
+    /// Nachrücker. Geprüft gegen die Teilwurzel des Abschnitts im Zustand.
+    fn altteilstueck(&mut self, grenze: u64, stelle: u64, teil: u64) -> Option<(Vec<u8>, myl_types::archivteile::Teilbeweis)> {
+        let ab = self.zustand.archiv.alte.iter().find(|x| x.grenze == grenze)?.clone();
+        let code = myl_types::archivteile::Code::fuer(ab.splitter.len())?;
+        if stelle >= ab.teil_bis.saturating_sub(ab.teil_ab) || teil >= code.n as u64 {
+            return None;
+        }
+        let wurzeln = match &self.altcache {
+            Some((g, w)) if *g == grenze => w.clone(),
+            _ => {
+                let mut w = Vec::with_capacity((ab.teil_bis - ab.teil_ab) as usize);
+                for g in ab.teil_ab..ab.teil_bis {
+                    let teile = self.gruppenteile(g, code)?;
+                    w.push(myl_types::archivteile::gruppenwurzel(&teile)?);
+                }
+                self.altcache = Some((grenze, w.clone()));
+                w
+            }
+        };
+        if myl_types::archivteile::teilwurzel(&wurzeln)? != ab.wurzel {
+            return None;
+        }
+        let teile = self.gruppenteile(ab.teil_ab + stelle, code)?;
         let bw = myl_types::archivteile::Teilbeweis::bauen(&teile, teil as usize, &wurzeln, stelle as usize)?;
         Some((teile[teil as usize].clone(), bw))
     }
@@ -2072,7 +2161,65 @@ impl Kette {
         }
         if crate::abzug::ist_langzeit(hoehe) {
             self.verdichten_wenn_noetig();
+            self.kuerzen_wenn_noetig(hoehe);
         }
+    }
+
+    /// ⚑ **Die ML-DSA-Teile alter Blöcke kürzen** (2026-12-04, H7).
+    ///
+    /// An jedem Langzeitabzug: alles bis zur letzten Langzeitgrenze, die
+    /// mindestens [`Self::kuerzfrist`] zurückliegt und nicht über dem
+    /// endgültigen Prüfpunkt steht, in gekürzter Form; ganz bleiben die
+    /// Zertifikate der Langzeitgrenzen (die Anker). Derselbe Hash je Block.
+    /// Ein Fehler zählt als Schreibfehler und lässt die alte Datei stehen.
+    fn kuerzen_wenn_noetig(&mut self, hoehe: u64) {
+        if self.vollarchiv {
+            return;
+        }
+        let periode = crate::abzug::LANGZEIT_EPOCHEN * BLOECKE_JE_EPOCHE;
+        let Some(grenze) = hoehe.checked_sub(self.kuerzfrist) else {
+            return;
+        };
+        let bis = ((grenze / periode) * periode).min(self.zustand.pruefpunkt_bestaetigt);
+        if bis <= self.gekuerzt_bis.max(self.basis) {
+            return;
+        }
+        let Some(speicher) = self.speicher.as_mut() else {
+            return;
+        };
+        let ergebnis = speicher.kuerzen_vorbereiten(bis, |h| h % periode == 0).and_then(|n| {
+            if n > 0 {
+                speicher.verdichten_abschliessen()
+            } else {
+                Ok(())
+            }
+        });
+        match ergebnis {
+            Ok(()) => self.gekuerzt_bis = bis,
+            Err(_) => self.schreibfehler += 1,
+        }
+    }
+
+    /// Kürzt nie (`--vollarchiv`, H7).
+    pub fn vollarchiv_setzen(&mut self, voll: bool) {
+        self.vollarchiv = voll;
+    }
+
+    /// Die Frist vor dem Kürzen in Blöcken; nur für Proben kleiner als die
+    /// Sperrfrist.
+    pub fn kuerzfrist_setzen(&mut self, bloecke: u64) {
+        self.kuerzfrist = bloecke;
+    }
+
+    /// Bis wohin die eigene Datei gekürzt ist.
+    pub fn gekuerzt_bis(&self) -> u64 {
+        self.gekuerzt_bis
+    }
+
+    /// ⚑ **Gekürzte Blöcke bis zu dieser Höhe annehmen** (H7): nur, was die
+    /// Hashkette schon an einen geprüften Anker bindet.
+    pub fn zeugenlos_bis_setzen(&mut self, hoehe: u64) {
+        self.zeugenlos_bis = hoehe;
     }
 
     /// **Die Kettendatei unter ihr Budget bringen** (Funde 624 und 625,
@@ -2099,14 +2246,17 @@ impl Kette {
             return;
         }
         // ⚑ Wer laut Zustand hält (Kopie, Halter, jeder vor der ersten
-        //   Übergabe), verdichtet nicht.
-        if self.zustand.archiv.behaelt(self.archivkennung.as_ref()) {
+        //   Übergabe), verdichtet nicht, ausser unter der Untergrenze des
+        //   Archivs: Dort ist die Geschichte verfallen (D, 2026-12-05).
+        let haelt = self.zustand.archiv.behaelt(self.archivkennung.as_ref());
+        let untergrenze = self.zustand.archiv.untergrenze;
+        if haelt && untergrenze == 0 {
             return;
         }
         let langzeit: Vec<u64> = ablage
             .hoehen()
             .into_iter()
-            .filter(|&h| crate::abzug::ist_langzeit(h) && h > self.basis)
+            .filter(|&h| crate::abzug::ist_langzeit(h) && h > self.basis && (!haelt || h <= untergrenze))
             .collect();
         let Some(&spaetestens) = langzeit.len().checked_sub(2).and_then(|i| langzeit.get(i)) else {
             return;
@@ -2931,18 +3081,20 @@ impl Kette {
     /// laufenden. Geholt und übernommen wird dann Block für Block, jeder mit
     /// dem vollen Plan.
     fn erzeuger_traegt(&self, block: &Block) -> bool {
-        let (Ok(Some(kennung)), Some(u)) = (block.erzeuger(), &block.unterschrift) else {
+        let Some(u) = &block.unterschrift else {
             return false;
         };
+        let kennung = u.erzeuger();
         let hoehe = block.header.height;
         let e = epoche_fuer_hoehe(hoehe);
         let satz = self.erzeugersatz(e).or_else(|| self.erzeugersatz(self.zustand.epoch.0));
         let Some(satz) = satz else {
-            return self.stimmsatz.is_none() && self.lernt_erzeuger;
+            // Ohne Satz nur mit mitgeführtem ML-DSA-Schlüssel (lernendes Netz).
+            return self.stimmsatz.is_none() && self.lernt_erzeuger && block.erzeuger() == Ok(Some(kennung));
         };
-        // ⚑ Beide Schlüssel des Satzes (2026-12-04); die Kennung bindet sie
-        //   ohnehin, der Vergleich macht es ausdrücklich.
-        if satz.pubkey(&kennung) != Some(&u.schluessel) || satz.pq_schluessel(&kennung) != Some(&u.pq_schluessel) {
+        // ⚑ Beide Schlüssel aus dem Satz (2026-12-04, seit 9.2 der
+        //   ML-DSA-Schlüssel nur dort); die Kennung bindet sie ohnehin.
+        if satz.pubkey(&kennung) != Some(&u.schluessel) || block.erzeuger_mit(|k| satz.pq_schluessel(k).cloned()) != Ok(Some(kennung)) {
             return false;
         }
         // 📌 Der Plan gilt nur für einen Block auf der eigenen Spitze: Ein
@@ -3073,9 +3225,21 @@ impl Kette {
         let (Ok(Some(kennung)), Some(u)) = (block.erzeuger(), &block.unterschrift) else {
             return None;
         };
+        // Gelernt wird nur mit mitgeführtem ML-DSA-Schlüssel (9.2).
+        let pq = u.pq_schluessel.clone()?;
         let mut mitglieder = std::collections::BTreeMap::new();
-        mitglieder.insert(kennung, myl_consensus::validator::VotingMember { pubkey: u.schluessel, weight: 1, pq_schluessel: u.pq_schluessel.clone() });
+        mitglieder.insert(kennung, myl_consensus::validator::VotingMember { pubkey: u.schluessel, weight: 1, pq_schluessel: pq });
         Some(myl_consensus::validator::VotingSet::from_members(mitglieder))
+    }
+
+    /// ⚑ **Der ML-DSA-Schlüssel des Erzeugers `wer` für einen Block der Höhe
+    /// `hoehe`** (2026-12-04, 9.2): aus dem Satz seiner Epoche, sonst der
+    /// laufenden.
+    pub fn erzeuger_pq(&self, wer: &myl_types::ids::MinerId, hoehe: u64) -> Option<myl_types::pq::MlDsaSchluessel> {
+        let e = epoche_fuer_hoehe(hoehe);
+        self.erzeugersatz(e)
+            .and_then(|s| s.pq_schluessel(wer).cloned())
+            .or_else(|| self.erzeugersatz(self.zustand.epoch.0).and_then(|s| s.pq_schluessel(wer).cloned()))
     }
 
     /// Der Hash des eigenen Blocks an `hoehe`, solange er im Fenster liegt.
@@ -3117,7 +3281,13 @@ impl Kette {
             && self.hash_an(z.hoehe) == Some(z.block_hash)
             && self.quelle_an(z.hoehe) == Some(z.quelle)
             && z.bindung == myl_ledger::stimmsatz::bindung(&self.zustand, epoche_fuer_hoehe(z.hoehe))
-            && z.verify(satz).is_ok()
+            && (z.verify(satz).is_ok()
+                // ⚑ H7: gekürzt nur unterhalb des Ankers, und dann das BLS-Bein;
+                //   nie an einer Langzeitgrenze, deren Zertifikat ganz bleibt.
+                || (hoehe <= self.zeugenlos_bis
+                    && !crate::abzug::ist_langzeit(z.hoehe)
+                    && z.signaturen_pq.voll().is_none()
+                    && z.verify_bls(satz).is_ok()))
     }
 
     /// ⚑ **Die Quelle, die jede Stimme für den Prüfpunkt `hoehe` nennt**
@@ -4530,20 +4700,12 @@ impl Kette {
                     //   Angaben ändert, hat schon hinterlegt.
                     let neu = !zustand.miner.contains_key(&kennung);
                     let h = if neu { gebuehren.hinterlegung_anmeldung } else { 0 };
+                    // Eine Anmeldung bleibt immer voll (H7); ohne Schlüssel gilt sie nicht.
+                    let schluessel = geprueft.inhalt().zeuge.schluessel();
                     if zustand.account(&absender).balance >= h
-                        && miner_anmelden(
-                            zustand,
-                            &absender,
-                            &kennung,
-                            *hardware,
-                            *zone,
-                            myl_types::pq::Doppelschluessel {
-                                bls: geprueft.inhalt().absender,
-                                pq: geprueft.inhalt().absender_pq.clone(),
-                            },
-                            *netzadresse,
-                        )
-                        .is_ok()
+                        && schluessel.is_some_and(|s| {
+                            miner_anmelden(zustand, &absender, &kennung, *hardware, *zone, s, *netzadresse).is_ok()
+                        })
                         && h > 0
                     {
                         Self::hinterlegen(zustand, &absender, HINTERLEGT_ANMELDUNG, *kennung.as_bytes(), h);
@@ -4600,11 +4762,15 @@ impl Kette {
                 }
                 // ⚑ **Splitter** (Stufe A7): Kopien nennen die Teilwurzel,
                 //   Splitter belegen ihre Teile dagegen.
-                Anweisung::ArchivTeilwurzel { wurzel } => {
-                    let _ = myl_ledger::archiv::teilwurzel_nennen(zustand, &absender, *wurzel);
+                Anweisung::ArchivTeilwurzel { wurzel, bytes } => {
+                    let _ = myl_ledger::archiv::teilwurzel_nennen(zustand, &absender, *wurzel, *bytes);
                 }
                 Anweisung::ArchivTeilBelegen { stueck, beweis } => {
                     let _ = myl_ledger::archiv::teil_belegen(zustand, &absender, stueck, beweis);
+                }
+                // ⚑ Der Beleg eines alten Teils (C2, 2026-12-05).
+                Anweisung::ArchivAltteilBelegen { grenze, stueck, beweis } => {
+                    let _ = myl_ledger::archiv::altteil_belegen(zustand, &absender, *grenze, stueck, beweis);
                 }
                 Anweisung::EinsatzKuendigen { betrag } => {
                     let _ = einsatz_kuendigen(zustand, &absender, *betrag);
@@ -5617,7 +5783,11 @@ impl Kette {
         // verbreitet wird; die Unterschrift ändert den Blockhash nicht.
         if let Some(k) = &self.erzeugerschluessel {
             // ⚑ Mit beiden Schlüsseln (E8a C2, 2026-12-04).
-            if let Ok(u) = k.erzeugerunterschrift(&block.erzeugernachricht()) {
+            // ⚑ Den ganzen ML-DSA-Schlüssel nur auf einem Netz, das seinen
+            //   Erzeuger lernt (9.2). 📌 Immer dort, nicht nur bis zum
+            //   Lernen: Wer aus einem Abzug neu anläuft, hat den gelernten Satz
+            //   nicht (Probe `der_wiederanlauf_setzt_beim_juengsten_abzug_an`).
+            if let Ok(u) = k.erzeugerunterschrift_mit(&block.erzeugernachricht(), self.lernt_erzeuger) {
                 block.unterschrift = Some(u);
             }
         }
@@ -6058,7 +6228,11 @@ impl Kette {
         // ⚑ **Wer ihn erzeugt hat**, vor jeder Rechnung: Ein Block, den
         // niemand Berechtigtes unterschrieben hat, kostet keinen
         // Zustandsübergang.
-        if !self.erzeuger_traegt(block) {
+        // ⚑ H7: Ein gekürzter Block unterhalb des Ankers trägt keine
+        //   Erzeugerunterschrift mehr; die Hashkette bindet ihn, und wer
+        //   erzeugt hat, geht nicht in den Zustand ein.
+        let zeugenlos = block.header.height <= self.zeugenlos_bis && block.unterschrift.is_none();
+        if !zeugenlos && !self.erzeuger_traegt(block) {
             return Err(KettenFehler::ErzeugerUnbelegt);
         }
         if block.header.prev_block_hash != self.letzter_hash {
@@ -6129,6 +6303,7 @@ impl Kette {
         let sicherung = self.zustand.sichern();
         let davor = self.letzter_hash;
         let unterschriften = &self.unterschriften;
+        let zeugenlos_bis = block.header.height <= self.zeugenlos_bis;
         let mut gezogen = None;
         let ablaufend = self.ablaufende_zuteilung(block.header.epoch);
         let mut ausgaben = Pruefausgaben::default();
@@ -6144,7 +6319,10 @@ impl Kette {
             &mut gezogen,
             self.stimmsatz.as_ref(),
             &mut ausgaben,
-            &|t: &Transaktion| unterschriften.kennt(&t.kennung()),
+            // ⚑ H7: Eine gekürzte Transaktion unterhalb des Ankers gilt als
+            //   geprüft; ihre Unterschriften lassen sich nicht mehr prüfen,
+            //   und die Hashkette bindet sie.
+            &|t: &Transaktion| unterschriften.kennt(&t.kennung()) || (zeugenlos_bis && t.zeuge.ist_gekuerzt()),
             kapazitaet,
         );
         self.zustand.letzter_slot = block.header.slot;

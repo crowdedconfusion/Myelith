@@ -57,7 +57,7 @@ fn ein_schuldspruch_ohne_beleg_wird_abgewiesen() {
     // 2026-10-27): Gefangen werden muss der Schuldspruch, nicht die
     // Unterschrift.
     let k = myl_node::schluessel::Konsensschluessel::probe(myl_node::kette::PROBEERZEUGER).expect("Schlüssel");
-    boese.unterschrift = Some(k.erzeugerunterschrift(&boese.erzeugernachricht()).expect("unterschreiben"));
+    boese.unterschrift = Some(k.erzeugerunterschrift_mit(&boese.erzeugernachricht(), true).expect("unterschreiben"));
 
     let mut zweiter = Kette::probestand();
     match zweiter.uebernimm(&boese) {

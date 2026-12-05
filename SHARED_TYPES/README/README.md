@@ -1,6 +1,6 @@
 # SHARED_TYPES: die gemeinsamen Typen (`myl-types`)
 
-> **Version:** 0.78.0
+> **Version:** 0.79.0
 > **Datum:** 2026-12-04
 > **Status:** In Gebrauch bei jeder Kiste des Protokolls: Hash,
 > Merkle-Baum, VRF (bitgenau gegen die Vektoren aus RFC 9381), BLS12-381
@@ -48,6 +48,13 @@ SHARED_TYPES/
 ```
 
 ## Changelog
+
+### v0.79.0 (2026-12-05): Zeugenhash, ein Code je Periode, bleibende Kopien (`myl-types` 0.79.0)
+
+- ⚑ **H7, Speicher auf das Maß vor PQ** (Festlegung des Projektinhabers): `pq::zeugenhash` (SHA3-256 mit eigener Domäne `DST_ZEUGE`, je Teil mit Länge): Über ihn decken Blockhash und Kennung die Schlüssel und Unterschriften, die ein Archiv nach der Sperrfrist kürzt. `PqListe` für die ML-DSA-Unterschriften eines Zertifikats, voll oder gekürzt.
+- ⚑ **Konzept Archiv C** (Auftrag des Projektinhabers, Vorlage und Konzept vom 2026-12-05): `archivteile::Code` ersetzt die festen 32 aus 64. `Code::fuer(n)` für 16 bis 252 Teile: ab 24 `k = n/4` (Überhang 4: ein böswilliges Drittel, zwei verlorene Zonen und 60 % Abgang zwischen zwei Reparaturen bleiben tragbar), darunter eine Tabelle, gerechnet für Verlust ≤ 10⁻¹² bei 10 % Ausfall; 252, weil GF(2⁸) höchstens 255 Teile trägt. `kodieren`, `dekodieren` und `Teilbeweis::pruefen` nehmen den Code.
+- `archivwahl`: Gezogen wird erst ab 23 Berechtigten, den sieben Kopien und mindestens 16 Splittern (darunter behält jeder alles; 📌 die Simulation zeigte, dass bei 16 bis 22 sonst gar kein Code entstand und die Geschichte an den Kopien allein hing), Splitter so viele wie berechtigt bis 252. ⚑ **Kopien bleiben über Perioden**, solange sie berechtigt sind; nur freie Plätze werden gelost. 📌 Bis dahin zog jede Periode sieben neue Kopien, und jede lud die ganze Geschichte (bei 50 GB rund 48 TB Übertragung im Jahr).
+- Proben: Zeugenhash bindet jedes Byte und die Grenzen der Teile; Regel des Codes; Wiederherstellung aus beliebigen `k` von `n` für sechs Codes; Kopien bleiben, ein abgemeldeter Platz wird neu besetzt.
 
 ### v0.78.0 (2026-12-04): ML-DSA-87 prüft und unterschreibt, die Kennung bindet beide Schlüssel (`myl-types` 0.78.0)
 

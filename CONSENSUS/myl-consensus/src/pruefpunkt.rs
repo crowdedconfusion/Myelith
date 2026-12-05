@@ -222,7 +222,11 @@ pub struct Pruefpunktzertifikat {
     /// Unterzeichnern sind es 97 167 Byte je Prüfpunkt, also rund 650 Byte
     /// je Block. Das Zertifikat wird voll gespeichert; ohne diese Liste
     /// wäre die Endgültigkeit so stark wie BLS allein. Angehängt.
-    pub signaturen_pq: Vec<MlDsaSignatur>,
+    ///
+    /// ⚑ **Voll oder gekürzt** (H7): Der Blockhash deckt nur den Hash der
+    /// Liste; ein Archiv darf sie nach der Sperrfrist kürzen, ausser am
+    /// Langzeitabzug. Prüfen lässt sich nur die volle.
+    pub signaturen_pq: myl_types::pq::PqListe,
 }
 
 impl Pruefpunktzertifikat {
@@ -252,7 +256,7 @@ impl Pruefpunktzertifikat {
             quelle: erste.quelle,
             unterzeichner: paare.iter().map(|(m, _, _)| *m).collect(),
             aggregat,
-            signaturen_pq: paare.into_iter().map(|(_, _, q)| q).collect(),
+            signaturen_pq: myl_types::pq::PqListe::Voll(paare.into_iter().map(|(_, _, q)| q).collect()),
         })
     }
 
@@ -261,18 +265,18 @@ impl Pruefpunktzertifikat {
     /// die Sammelsignatur über die Prüfpunktbotschaft. Derselbe Kern wie bei
     /// den Zertifikaten der Runden.
     pub fn verify(&self, satz: &VotingSet) -> Result<(), RoundError> {
-        if !ist_pruefpunkt(self.hoehe) || !self.quelle.passt_zu(self.hoehe) {
-            return Err(RoundError::InconsistentCertificate);
-        }
-        let nachricht = pruefpunktnachricht(self.hoehe, &self.block_hash, &self.bindung, &self.quelle);
-        crate::round_change::pruefe_aggregat(&self.unterzeichner, satz, &nachricht, &self.aggregat)?;
+        let nachricht = self.verify_bls(satz)?;
         // ⚑ **Und jedes ML-DSA-Bein** (UND): eine Unterschrift je
         //   Unterzeichner, unter dem Schlüssel, den der Satz für ihn führt.
         //   Gewicht und Kanonik hat `pruefe_aggregat` schon geprüft.
-        if self.signaturen_pq.len() != self.unterzeichner.len() {
+        // Gekürzt ist nichts zu prüfen, und ungeprüft gilt nichts (H7).
+        let Some(liste) = self.signaturen_pq.voll() else {
+            return Err(RoundError::InconsistentCertificate);
+        };
+        if liste.len() != self.unterzeichner.len() {
             return Err(RoundError::InconsistentCertificate);
         }
-        for (m, s) in self.unterzeichner.iter().zip(&self.signaturen_pq) {
+        for (m, s) in self.unterzeichner.iter().zip(liste) {
             let Some(pq) = satz.pq_schluessel(m) else {
                 return Err(RoundError::InvalidSignature);
             };
@@ -281,6 +285,19 @@ impl Pruefpunktzertifikat {
             }
         }
         Ok(())
+    }
+
+    /// ⚑ **Nur das BLS-Bein** (2026-12-04, H7): Form, Gewicht und Aggregat,
+    /// ohne die ML-DSA-Liste. ⛔️ Allein nie genug für ein frisches
+    /// Zertifikat; nur für einen gekürzten Block unterhalb eines Ankers, den
+    /// die Hashkette schon bindet. Gibt die unterschriebene Botschaft zurück.
+    pub fn verify_bls(&self, satz: &VotingSet) -> Result<Vec<u8>, RoundError> {
+        if !ist_pruefpunkt(self.hoehe) || !self.quelle.passt_zu(self.hoehe) {
+            return Err(RoundError::InconsistentCertificate);
+        }
+        let nachricht = pruefpunktnachricht(self.hoehe, &self.block_hash, &self.bindung, &self.quelle);
+        crate::round_change::pruefe_aggregat(&self.unterzeichner, satz, &nachricht, &self.aggregat)?;
+        Ok(nachricht)
     }
 
     /// ⚑ **Macht dieses Zertifikat seine Quelle endgueltig?** Genau dann,
@@ -487,23 +504,29 @@ mod tests {
 
         let drei: Vec<_> = (1..=3).map(|b| stimme(b, 150, h)).collect();
         let z = Pruefpunktzertifikat::aus_stimmen(&drei).expect("Zertifikat");
-        assert_eq!(z.signaturen_pq.len(), 3);
+        let liste = z.signaturen_pq.voll().expect("voll").to_vec();
+        assert_eq!(liste.len(), 3);
         assert_eq!(z.verify(&satz()), Ok(()));
-        let mut ohne = z.clone();
-        ohne.signaturen_pq.clear();
-        assert_eq!(ohne.verify(&satz()), Err(RoundError::InconsistentCertificate));
-        let mut kurz = z.clone();
-        kurz.signaturen_pq.pop();
-        assert_eq!(kurz.verify(&satz()), Err(RoundError::InconsistentCertificate));
-        let mut vertauscht = z.clone();
-        vertauscht.signaturen_pq.swap(0, 1);
-        assert_eq!(vertauscht.verify(&satz()), Err(RoundError::InvalidSignature));
-        for stelle in [0usize, 2000, 4626] {
+        let mit = |l: Vec<MlDsaSignatur>| {
             let mut x = z.clone();
-            let mut b = *x.signaturen_pq[2].bytes();
+            x.signaturen_pq = myl_types::pq::PqListe::Voll(l);
+            x
+        };
+        assert_eq!(mit(vec![]).verify(&satz()), Err(RoundError::InconsistentCertificate));
+        assert_eq!(mit(liste[..2].to_vec()).verify(&satz()), Err(RoundError::InconsistentCertificate));
+        let mut vertauscht = liste.clone();
+        vertauscht.swap(0, 1);
+        assert_eq!(mit(vertauscht).verify(&satz()), Err(RoundError::InvalidSignature));
+        for stelle in [0usize, 2000, 4626] {
+            let mut l = liste.clone();
+            let mut b = *l[2].bytes();
             b[stelle] ^= 1;
-            x.signaturen_pq[2] = MlDsaSignatur::aus_bytes(&b).expect("Laenge");
-            assert_eq!(x.verify(&satz()), Err(RoundError::InvalidSignature), "Byte {stelle}");
+            l[2] = MlDsaSignatur::aus_bytes(&b).expect("Laenge");
+            assert_eq!(mit(l).verify(&satz()), Err(RoundError::InvalidSignature), "Byte {stelle}");
         }
+        // ⚑ H7: Ein gekürztes Zertifikat gilt nie als geprüft.
+        let mut gekuerzt = z.clone();
+        gekuerzt.signaturen_pq = z.signaturen_pq.gekuerzt();
+        assert_eq!(gekuerzt.verify(&satz()), Err(RoundError::InconsistentCertificate));
     }
 }

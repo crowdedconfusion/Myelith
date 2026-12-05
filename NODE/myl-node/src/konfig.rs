@@ -96,6 +96,9 @@ pub struct KnotenKonfig {
     /// ⚑ **Kalte Ausfuhr** (Archivknoten, Stufe A8): Jede fertige Periode
     /// geht in diesen Ordner, solange der Knoten die Geschichte ganz hat.
     pub archiv_ausfuhr: Option<PathBuf>,
+    /// ⚑ **Vollarchiv** (2026-12-04, H7): nie kürzen; die ML-DSA-Teile jedes
+    /// Blocks bleiben, auch nach der Sperrfrist.
+    pub vollarchiv: bool,
     /// Stimmsatzdatei mit dem Validator-Satz.
     ///
     /// Ohne sie stimmt der Knoten nicht mit: Er nimmt am Netz teil,
@@ -450,6 +453,7 @@ impl Default for KnotenKonfig {
             kettendatei: Some(PathBuf::from("kette.dat")),
             kette_mb: 2048,
             archiv_ausfuhr: None,
+            vollarchiv: false,
             stimmsatzdatei_pfad: None,
             konsensschluesseldatei: None,
             nat: NatKonfig::default(),

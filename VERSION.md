@@ -1,4 +1,4 @@
-0.13.2
+0.14.0
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,7 +12,7 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.13.2 (2026-12-04)
+## 0.14.0 (2026-12-04)
 
 - **Updates nur mit drei Signaturen.** Ein neuer Stand wird nur noch
   eingespielt, wenn er neben der bisherigen Signatur (Ed25519) zwei
@@ -45,3 +45,15 @@ hier nicht. Das Programm zeigt ihn vor dem Update.
   Blöcke mit den neuen Signaturen kommen so auch über verlustreiche
   Leitungen an. Liegt ein Knoten auf einem kürzeren Zweig, holt er den
   längeren jetzt ganz, statt nach dem ersten Stück aufzugeben.
+- **Weniger Speicher.** Ein leerer Block wiegt 4,9 statt 7,5 KB: Die
+  Unterschrift des Erzeugers trägt den ML-DSA-Schlüssel nicht mehr mit.
+  Nach sieben Tagen kürzt ein Knoten Schlüssel und Unterschriften alter
+  Blöcke auf ihren Hash; Blockhash, Zustand und die Zertifikate der
+  Langzeitgrenzen bleiben. Wer alles behalten will, startet den Knoten mit
+  `--vollarchiv`.
+- **Die Geschichte bleibt, verteilt und klein.** Das Archiv der Kette liegt
+  in einer dichten Form (ein leerer Block 36 Byte, eine Überweisung 90 Byte)
+  und in Teilen über alle Miner verteilt, so viele, wie mitmachen, bis 252
+  je Abschnitt; ein Viertel genügt, um alles wiederherzustellen. Fehlt ein
+  Halter, rückt ein anderer nach. Mit mehr Teilnehmern bleibt mehr
+  Geschichte erhalten.

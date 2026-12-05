@@ -80,3 +80,40 @@ fn ein_fremder_abzug_wird_verworfen() {
     assert!(n.verworfen.as_deref().is_some_and(|g| g.contains("endet vor")), "{:?}", n.verworfen);
     let _ = std::fs::remove_dir_all(&o);
 }
+
+/// ⚑ **H7: Eine gekürzte Datei rechnet ab Genesis zum selben Stand nach**
+/// (2026-12-04), solange die Kürzung unter dem jüngsten eigenen Abzug liegt;
+/// sie ist viel kleiner, und ein zweites Kürzen ändert nichts. ⛔️
+/// Gegenprobe: über den Abzug hinaus gekürzt wird die Datei verworfen.
+#[test]
+fn eine_gekuerzte_datei_rechnet_zum_selben_stand_nach() {
+    let o = ordner("gekuerzt");
+    let pfad = o.join("kette.dat");
+    let vorher = gefuellt(&pfad, 3700, 0);
+    let gross = std::fs::metadata(&pfad).expect("Datei").len();
+    let (mut s, _) = Kettenspeicher::oeffnen(&pfad, Kette::startwert()).expect("Speicher");
+    assert_eq!(s.kuerzen_vorbereiten(3600, |_| false).expect("kürzen"), 3599, "alle bis 3600 ausser Block 1");
+    s.verdichten_abschliessen().expect("abschliessen");
+    let klein = std::fs::metadata(&pfad).expect("Datei").len();
+    assert!(klein * 5 < gross, "gekürzt {klein} Byte, vorher {gross} Byte");
+    let (mut s, _) = Kettenspeicher::oeffnen(&pfad, Kette::startwert()).expect("Speicher");
+    assert_eq!(s.kuerzen_vorbereiten(3600, |_| false).expect("kürzen"), 0, "zweimal gekürzt ist einmal gekürzt");
+    let (k, n) = neu_geladen(&pfad, None, &pfad);
+    assert_eq!(n.verworfen, None, "{n:?}");
+    assert_eq!((n.uebernommen, n.abgelehnt), (3700, 0), "{n:?}");
+    assert_eq!((k.hoehe(), k.letzter_hash(), k.zustandswurzel()), (vorher.hoehe(), vorher.letzter_hash(), vorher.zustandswurzel()));
+    let (k, n) = neu_geladen(&pfad, Some(3600), &pfad);
+    assert_eq!((n.verworfen, n.vorgespult, n.uebernommen), (None, 3600, 100));
+    assert_eq!(k.zustandswurzel(), vorher.zustandswurzel());
+    // ⛔️ Über den jüngsten eigenen Abzug (3600) hinaus gekürzt.
+    let o2 = ordner("zu-weit");
+    let pfad2 = o2.join("kette.dat");
+    let _ = gefuellt(&pfad2, 3700, 0);
+    let (mut s, _) = Kettenspeicher::oeffnen(&pfad2, Kette::startwert()).expect("Speicher");
+    s.kuerzen_vorbereiten(3700, |_| false).expect("kürzen");
+    s.verdichten_abschliessen().expect("abschliessen");
+    let (_, n) = neu_geladen(&pfad2, None, &pfad2);
+    assert!(n.verworfen.as_deref().is_some_and(|v| v.contains("gekürzt über dem Anker")), "{n:?}");
+    let _ = std::fs::remove_dir_all(&o);
+    let _ = std::fs::remove_dir_all(&o2);
+}

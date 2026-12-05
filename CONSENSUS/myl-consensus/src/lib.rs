@@ -17,6 +17,7 @@
 pub mod validator;
 pub mod bft;
 pub mod block;
+pub mod archivform;
 pub mod signing;
 pub mod voting_weight;
 pub mod double_signing;

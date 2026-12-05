@@ -204,13 +204,16 @@ async fn eine_flut_von_transaktionen_bleibt_gedeckelt() {
     };
     let mut k = Knoten::starten(konfig, false).await.expect("Knoten");
     let tx = myl_consensus::block::Transaktion {
-        absender: myl_types::bls::BlsPublicKey([0; myl_types::bls::BLS_PK_LEN]),
+        absender: myl_types::ids::Address::new([0; 32]),
         nonce: 0,
         max_gebuehr: 0,
         anweisung: myl_consensus::block::Anweisung::Burn { betrag: 1 },
-        signatur: myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]),
-        absender_pq: myl_types::pq::MlDsaSchluessel::aus_bytes(&[0; myl_types::pq::ML_DSA_87_PK_LEN]).expect("Laenge"),
-        signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("Laenge"),
+        zeuge: myl_consensus::block::TxZeuge::Voll {
+            bls: myl_types::bls::BlsPublicKey([0; myl_types::bls::BLS_PK_LEN]),
+            signatur: myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]),
+            pq: myl_types::pq::MlDsaSchluessel::aus_bytes(&[0; myl_types::pq::ML_DSA_87_PK_LEN]).expect("Laenge"),
+            signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("Laenge"),
+        },
     };
     for _ in 0..TX_PUFFER_HOECHSTENS + 10 {
         k.tx_annehmen(tx.clone(), None);
@@ -321,10 +324,12 @@ async fn eine_getrennte_gegenstelle_hinterlaesst_nichts() {
     let peer = libp2p::PeerId::random();
     k.latenz_je_peer.insert(peer, 5);
     k.leer_geantwortet.insert(peer, (1, std::time::Instant::now()));
+    k.ueberfaellig.insert(peer, std::time::Instant::now());
     k.zweig_gesperrt.insert(peer, std::time::Instant::now());
     k.vermerke(NodeEvent::Getrennt { peer, grund: "probe".to_string() });
     assert!(!k.latenz_je_peer.contains_key(&peer));
     assert!(!k.leer_geantwortet.contains_key(&peer));
+    assert!(!k.ueberfaellig.contains_key(&peer));
     assert!(!k.zweig_gesperrt.contains_key(&peer));
     let _ = std::fs::remove_dir_all(&d);
 }

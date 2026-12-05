@@ -518,6 +518,62 @@ impl MlDsaGeheimnis {
 }
 
 /// Trennzeichen der Kennung (Version 2: aus beiden Schluesseln).
+/// ⚑ **Die Domäne des Zeugenhashes** (2026-12-04, H7).
+pub const DST_ZEUGE: &[u8] = b"myelith-zeuge-v1\0";
+
+/// ⚑ **Der Zeugenhash** (2026-12-04, H7): SHA3-256 über Domäne und die
+/// Teile eines Zeugen (Schlüssel und Unterschriften), je mit Länge. Der
+/// Blockhash deckt einen Zeugen nur über diesen Hash (wie die `txid` bei
+/// BIP 141 die Zeugen nicht deckt, die `wtxid` sie aber bindet); ein Archiv
+/// darf den Zeugen nach der Sperrfrist durch ihn ersetzen.
+pub fn zeugenhash(teile: &[&[u8]]) -> [u8; 32] {
+    use sha3::Digest;
+    let mut h = sha3::Sha3_256::new();
+    h.update(DST_ZEUGE);
+    for t in teile {
+        h.update((t.len() as u64).to_le_bytes());
+        h.update(t);
+    }
+    h.finalize().into()
+}
+
+/// ⚑ **Die ML-DSA-Unterschriften eines Zertifikats, voll oder gekürzt**
+/// (2026-12-04, H7): der Blockhash deckt die Liste nur über [`zeugenhash`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum PqListe {
+    /// Je Unterzeichner eine Unterschrift, in dessen Reihenfolge.
+    Voll(Vec<MlDsaSignatur>),
+    /// Der Hash über die volle Liste.
+    Gekuerzt([u8; 32]),
+}
+
+impl PqListe {
+    /// SHA3-256 über Domäne, Länge und jede Unterschrift; in beiden Formen
+    /// derselbe.
+    pub fn zeugenhash(&self) -> [u8; 32] {
+        match self {
+            Self::Voll(liste) => {
+                let teile: Vec<&[u8]> = liste.iter().map(|s| &s.bytes()[..]).collect();
+                zeugenhash(&teile)
+            }
+            Self::Gekuerzt(z) => *z,
+        }
+    }
+
+    /// Die Unterschriften, nur in der vollen Form.
+    pub fn voll(&self) -> Option<&[MlDsaSignatur]> {
+        match self {
+            Self::Voll(l) => Some(l),
+            Self::Gekuerzt(_) => None,
+        }
+    }
+
+    /// Die gekürzte Form.
+    pub fn gekuerzt(&self) -> Self {
+        Self::Gekuerzt(self.zeugenhash())
+    }
+}
+
 pub const DST_KENNUNG: &[u8] = b"myelith-kennung-v2\0";
 
 /// ⚑ **Der Kennschluessel: woraus eine Kennung (`Address`, `MinerId`)
@@ -905,4 +961,20 @@ mod tests {
         let skalar = a.bls.geheime_bytes();
         assert_ne!(ml_dsa_saat_aus_ausgangsmaterial(&skalar), *a.pq.saat());
     }
+    /// ⚑ **H7: Der Zeugenhash bindet jedes Byte und die Grenzen der Teile.**
+    #[test]
+    fn der_zeugenhash_bindet_jedes_byte_und_die_grenzen() {
+        let b = Schluesselbund::probe(3);
+        let sig = b.pq.signiere(kontext::TRANSAKTION, b"tx");
+        let h = zeugenhash(&[&b.pq.oeffentlich().bytes()[..], &sig.bytes()[..]]);
+        let mut bytes = *sig.bytes();
+        bytes[100] ^= 1;
+        assert_ne!(zeugenhash(&[&b.pq.oeffentlich().bytes()[..], &bytes[..]]), h);
+        // ⛔️ Dieselben Bytes anders geteilt geben einen anderen Hash.
+        assert_ne!(zeugenhash(&[b"ab", b"c"]), zeugenhash(&[b"a", b"bc"]));
+        let liste = PqListe::Voll(vec![sig.clone(), sig]);
+        assert_eq!(liste.gekuerzt().zeugenhash(), liste.zeugenhash());
+        assert_ne!(PqListe::Voll(vec![]).zeugenhash(), liste.zeugenhash());
+    }
+
 }

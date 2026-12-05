@@ -24,6 +24,8 @@ use myl_consensus::pruefpunkt::{Pruefpunktstimme, Pruefpunktzertifikat, Quelle};
 use myl_consensus::validator::{VotingMember, VotingSet};
 use myl_types::hash::Hash;
 use myl_types::ids::MinerId;
+use myl_consensus::block::TxZeuge;
+use myl_types::ids::Address;
 use myl_types::pq::{kontext, Kennschluessel, MlDsaSignatur, Schluesselbund, ML_DSA_87_SIG_LEN};
 
 fn voll() -> bool {
@@ -140,25 +142,33 @@ fn pruefpunkte_tragen_nur_mit_beiden_beinen() {
     // vertauscht, ersetzt.
     let z5 = Pruefpunktzertifikat::aus_stimmen(&stimmen[..5]).expect("Zertifikat");
     assert_eq!(z5.verify(&s), Ok(()));
-    for j in 0..z5.signaturen_pq.len() {
+    let liste = z5.signaturen_pq.voll().expect("voll").to_vec();
+    let mit = |l: Vec<MlDsaSignatur>| {
+        let mut c = z5.clone();
+        c.signaturen_pq = myl_types::pq::PqListe::Voll(l);
+        c
+    };
+    for j in 0..liste.len() {
         for i in [0usize, 1, ML_DSA_87_SIG_LEN / 2, ML_DSA_87_SIG_LEN - 1] {
-            let mut c = z5.clone();
-            c.signaturen_pq[j] = gekippt(&c.signaturen_pq[j], i, 0x40);
+            let mut l = liste.clone();
+            l[j] = gekippt(&l[j], i, 0x40);
+            let c = mit(l);
             assert!(c.verify(&s).is_err(), "Zertifikat, Unterzeichner {j}, Byte {i}");
             abgewiesen += 1;
         }
         for k in FREMDE_KONTEXTE {
-            let mut c = z5.clone();
-            let wer = m.iter().find(|x| x.id == c.unterzeichner[j]).expect("Mitglied");
-            c.signaturen_pq[j] = wer.bund.pq.signiere(k, &stimmen[0].nachricht());
+            let wer = m.iter().find(|x| x.id == z5.unterzeichner[j]).expect("Mitglied");
+            let mut l = liste.clone();
+            l[j] = wer.bund.pq.signiere(k, &stimmen[0].nachricht());
+            let c = mit(l);
             assert!(c.verify(&s).is_err(), "Zertifikat mit fremdem Kontext an {j}");
             abgewiesen += 1;
         }
     }
     for (a, b) in [(0usize, 1usize), (1, 4), (2, 3)] {
-        let mut c = z5.clone();
-        c.signaturen_pq.swap(a, b);
-        assert!(c.verify(&s).is_err());
+        let mut l = liste.clone();
+        l.swap(a, b);
+        assert!(mit(l).verify(&s).is_err());
         abgewiesen += 1;
     }
     eprintln!("[simulation] Pruefpunkte: {abgewiesen} Faelschungen abgewiesen (voll: {})", voll());
@@ -178,34 +188,38 @@ fn erzeugerunterschriften_tragen_nur_mit_beiden_beinen() {
         slot: 0,
     });
     block.unterschreiben(&m[0].bund).expect("unterschreiben");
-    assert_eq!(block.erzeuger(), Ok(Some(m[0].id)));
+    let opfer_pq = m[0].bund.pq.oeffentlich().clone();
+    assert_eq!(block.erzeuger_mit(|_| Some(opfer_pq.clone())), Ok(Some(m[0].id)));
     let echt = block.unterschrift.clone().expect("unterschrieben");
     let nachricht = block.erzeugernachricht();
     let mut abgewiesen = 0usize;
     for i in stellen(&mut z) {
         let mut u = echt.clone();
-        u.signatur_pq = gekippt(&u.signatur_pq, i, 0x01);
-        assert!(!u.traegt(&nachricht), "Byte {i}");
+        u.signatur_pq = gekippt(&echt.signatur_pq, i, 0x01);
+        assert!(!u.traegt(&nachricht, Some(&opfer_pq)), "Byte {i}");
         abgewiesen += 1;
     }
     for k in [kontext::PRUEFPUNKT, kontext::TRANSAKTION, kontext::ANKUENDIGUNG, kontext::SAAT] {
         let mut u = echt.clone();
         u.signatur_pq = m[0].bund.pq.signiere(k, &nachricht);
-        assert!(!u.traegt(&nachricht));
+        assert!(!u.traegt(&nachricht, Some(&opfer_pq)));
         abgewiesen += 1;
     }
     // Untergeschobene Schluessel samt passender eigener Unterschrift: Die
     // Kennung ist dann eine andere, nie die des Opfers.
     let boese = &m[2].bund;
     let mut nur_pq = echt.clone();
-    nur_pq.pq_schluessel = boese.pq.oeffentlich().clone();
+    nur_pq.pq_fingerabdruck = boese.pq.oeffentlich().fingerabdruck();
     nur_pq.signatur_pq = boese.pq.signiere(kontext::ERZEUGER, &nachricht);
-    assert!(nur_pq.traegt(&nachricht), "Die Unterschriften selbst tragen");
+    assert!(nur_pq.traegt(&nachricht, Some(boese.pq.oeffentlich())), "Die Unterschriften selbst tragen");
+    // ⚑ 9.2: Unter dem Schlüssel des Opfers aus dem Satz trägt sie nicht.
+    assert!(!nur_pq.traegt(&nachricht, Some(&opfer_pq)), "fremder Fingerabdruck unter dem Schluessel des Opfers");
+    abgewiesen += 1;
     assert_ne!(nur_pq.erzeuger(), m[0].id, "ein fremder ML-DSA-Schluessel gab die Kennung des Opfers");
     let mut nur_bls = echt.clone();
     nur_bls.schluessel = boese.bls.public_key().expect("pk");
     nur_bls.signatur = boese.bls.sign(&nachricht).expect("BLS");
-    assert!(nur_bls.traegt(&nachricht));
+    assert!(nur_bls.traegt(&nachricht, Some(&opfer_pq)));
     assert_ne!(nur_bls.erzeuger(), m[0].id, "ein fremder BLS-Schluessel gab die Kennung des Opfers");
     // Eine Unterschrift ueber einen anderen Block traegt nicht.
     let mut anderer = block.clone();
@@ -213,7 +227,7 @@ fn erzeugerunterschriften_tragen_nur_mit_beiden_beinen() {
     let u2 = Erzeugerunterschrift::neu(&m[0].bund, &anderer.erzeugernachricht()).expect("u");
     let mut v = echt.clone();
     v.signatur_pq = u2.signatur_pq;
-    assert!(!v.traegt(&nachricht));
+    assert!(!v.traegt(&nachricht, Some(&opfer_pq)));
     abgewiesen += 3;
     eprintln!("[simulation] Erzeuger: {abgewiesen} Faelschungen abgewiesen (voll: {})", voll());
 }
@@ -225,12 +239,22 @@ fn transaktionen_tragen_nur_mit_beiden_beinen() {
     let m = mitglieder(4);
     let tx = Transaktion::signiere(&netz, &m[0].bund, 3, Anweisung::Burn { betrag: 9 }).expect("signieren");
     assert!(tx.clone().pruefe(&netz).is_ok());
-    let bytes = tx.bytes_zum_signieren(&netz);
+    let sig = |t: &Transaktion| match &t.zeuge {
+        TxZeuge::Voll { signatur_pq, .. } => signatur_pq.clone(),
+        TxZeuge::Gekuerzt(_) => panic!("voll"),
+    };
+    let mit_pq = |t: &Transaktion, s: MlDsaSignatur| {
+        let mut t = t.clone();
+        if let TxZeuge::Voll { signatur_pq, .. } = &mut t.zeuge {
+            *signatur_pq = s;
+        }
+        t
+    };
+    let bytes = tx.bytes_zum_signieren(&netz).expect("voll");
     let mut abgewiesen = 0usize;
     let mut stapel = vec![tx.clone()];
     for i in stellen(&mut z) {
-        let mut t = tx.clone();
-        t.signatur_pq = gekippt(&t.signatur_pq, i, 0x02);
+        let t = mit_pq(&tx, gekippt(&sig(&tx), i, 0x02));
         assert!(t.clone().pruefe(&netz).is_err(), "Byte {i}");
         if stapel.len() < 16 {
             stapel.push(t);
@@ -238,8 +262,7 @@ fn transaktionen_tragen_nur_mit_beiden_beinen() {
         abgewiesen += 1;
     }
     for k in [kontext::PRUEFPUNKT, kontext::ERZEUGER, kontext::ANKUENDIGUNG, kontext::SAAT] {
-        let mut t = tx.clone();
-        t.signatur_pq = m[0].bund.pq.signiere(k, &bytes);
+        let t = mit_pq(&tx, m[0].bund.pq.signiere(k, &bytes));
         assert!(t.clone().pruefe(&netz).is_err());
         stapel.push(t);
         abgewiesen += 1;
@@ -251,13 +274,22 @@ fn transaktionen_tragen_nur_mit_beiden_beinen() {
     assert!(aus[1..].iter().all(Option::is_none), "eine Faelschung kam im Stapel durch");
     // Ein Brecher von BLS, der ein fremdes Konto bewegen will: eigener
     // ML-DSA-Schluessel, BLS des Opfers. Die Bytes nennen den Fingerabdruck,
-    // die Adresse folgt daraus: Er bewegt nur ein Konto, das ihm gehoert.
+    // die Adresse folgt aus beiden Schluesseln: Unter der Adresse des Opfers
+    // gilt die Transaktion nicht, unter der eigenen bewegt sie nur ein Konto,
+    // das ihm gehoert.
     let boese = &m[3].bund;
+    let opfer_bls = m[0].bund.bls.public_key().expect("pk");
+    let kenn = Kennschluessel::neu(opfer_bls, boese.pq.oeffentlich());
+    let b2 = myl_consensus::block::transaktionsbytes(&netz, &kenn, tx.nonce, tx.max_gebuehr, &tx.anweisung);
     let mut t = tx.clone();
-    t.absender_pq = boese.pq.oeffentlich().clone();
-    let b2 = t.bytes_zum_signieren(&netz);
-    t.signatur = m[0].bund.bls.sign(&b2).expect("BLS, wie nach einem Bruch");
-    t.signatur_pq = boese.pq.signiere(kontext::TRANSAKTION, &b2);
+    t.zeuge = TxZeuge::Voll {
+        bls: opfer_bls,
+        signatur: m[0].bund.bls.sign(&b2).expect("BLS, wie nach einem Bruch"),
+        pq: boese.pq.oeffentlich().clone(),
+        signatur_pq: boese.pq.signiere(kontext::TRANSAKTION, &b2),
+    };
+    assert!(t.clone().pruefe(&netz).is_err(), "unter der Adresse des Opfers trug sie");
+    t.absender = Address::aus_schluessel(&kenn);
     assert!(t.clone().pruefe(&netz).is_ok(), "seine Unterschriften selbst tragen");
     assert_ne!(t.absender_adresse(), tx.absender_adresse(), "er bewegte das Konto des Opfers");
     abgewiesen += 1;

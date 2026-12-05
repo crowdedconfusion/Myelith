@@ -386,6 +386,9 @@ pub struct Knoten {
     /// wann. Eine solche Gegenstelle wird für Bereiche ab dieser Höhe
     /// [`LEER_SPERRE`] lang nicht gefragt.
     leer_geantwortet: std::collections::HashMap<libp2p::PeerId, (u64, std::time::Instant)>,
+    /// Gegenstellen, deren Nachforderung als verloren gilt, deren Antwort
+    /// aber noch kommen kann (bis [`myl_net::anfrage::ANFRAGEFRIST`]).
+    ueberfaellig: std::collections::HashMap<libp2p::PeerId, std::time::Instant>,
     /// Die eigene Höhe und seit wann sie steht, für die Nachfrage bei Stille
     /// (Fund 618).
     zuletzt_gewachsen: (u64, std::time::Instant),
@@ -994,12 +997,25 @@ fn nachspielen(
 ) -> Nachgespielt {
     let mut n = Nachgespielt::default();
     let ziel = einsatz.as_ref().map(|(a, _)| a.hoehe());
+    // ⚑ H7: Gekürzte Blöcke nur unterhalb eines Ankers, den die Hashkette
+    //   bindet: des jüngsten eigenen Abzugs (der Knoten hat jeden Block bis
+    //   dort voll geprüft, bevor er kürzte, und gekürzt wird nur bis zu einer
+    //   Langzeitgrenze darunter) oder des jüngsten Ankers des Netzes (an dem
+    //   der Hash unten trifft, sonst ist die Datei verworfen).
+    let eigener = kette.ablage().and_then(|a| a.hoehen().into_iter().max()).unwrap_or(0);
+    let netz = kette.netz();
+    let des_netzes = netz.juengster_anker().map_or(0, |a| a.hoehe);
+    kette.zeugenlos_bis_setzen(eigener.max(des_netzes));
     let lesefehler = speicher
         .fuer_jeden_satz(|b| {
             if n.verworfen.is_some() {
                 return;
             }
             let h = b.header.height;
+            if b.ist_gekuerzt() && h > eigener.max(des_netzes) {
+                n.verworfen = Some(format!("bei {h}: gekürzt über dem Anker"));
+                return;
+            }
             if let Some(z) = ziel.filter(|&z| einsatz.is_some() && h > kette.hoehe() && h <= z) {
                 if let Err(e) = kette.vorspulen(&b) {
                     n.verworfen = Some(format!("bei {h}: {e}"));
@@ -1016,6 +1032,9 @@ fn nachspielen(
                 return;
             }
             match kette.uebernimm(&b) {
+                Ok(()) if netz.abzuege.iter().any(|(ah, _)| *ah == h) && !netz.ist_anker(h, &kette.letzter_hash()) => {
+                    n.verworfen = Some(format!("bei {h}: trifft den Anker des Netzes nicht"));
+                }
                 Ok(()) => n.uebernommen += 1,
                 Err(e) => {
                     n.abgelehnt += 1;
@@ -1027,6 +1046,7 @@ fn nachspielen(
         })
         .err();
     n.lesefehler = lesefehler.map(|e| e.to_string());
+    kette.zeugenlos_bis_setzen(0);
     if let (Some(z), Some(_), None) = (ziel, &einsatz, &n.verworfen) {
         n.verworfen = Some(format!("die Datei endet vor dem Abzug bei {z}"));
     }
@@ -1336,6 +1356,7 @@ impl Knoten {
                     // Mal in dieselbe Datei.
                     kette.speicher_setzen(speicher);
                     kette.budget_setzen(konfig.kette_mb.saturating_mul(1024 * 1024));
+                    kette.vollarchiv_setzen(konfig.vollarchiv);
                     let mut eintrag = Eintrag::neu("kette_geladen")
                         .text("datei", pfad.display().to_string())
                         .wahr("neu", anlauf.neu)
@@ -1676,6 +1697,7 @@ impl Knoten {
             kette,
             nachforderungen: Vec::new(),
             leer_geantwortet: std::collections::HashMap::new(),
+            ueberfaellig: std::collections::HashMap::new(),
             zuletzt_gewachsen: (0, std::time::Instant::now()),
             stille_bei: None,
             fristsperre_gemeldet: None,
@@ -2637,7 +2659,7 @@ impl Knoten {
             let Some(k) = self.kette.erzeugerschluessel().cloned() else {
                 return;
             };
-            let Ok(u) = k.erzeugerunterschrift(&zweiter.erzeugernachricht()) else {
+            let Ok(u) = k.erzeugerunterschrift_mit(&zweiter.erzeugernachricht(), self.konfig.netz.lernt_erzeuger) else {
                 return;
             };
             zweiter.unterschrift = Some(u);
@@ -2665,7 +2687,7 @@ impl Knoten {
             let Some(k) = self.kette.erzeugerschluessel().cloned() else {
                 return;
             };
-            let Ok(u) = k.erzeugerunterschrift(&erfunden.erzeugernachricht()) else {
+            let Ok(u) = k.erzeugerunterschrift_mit(&erfunden.erzeugernachricht(), self.konfig.netz.lernt_erzeuger) else {
                 return;
             };
             erfunden.unterschrift = Some(u);
@@ -3226,15 +3248,26 @@ impl Knoten {
         if eigener.hash() == block.hash() {
             return;
         }
-        let (Ok(Some(a)), Ok(Some(b))) = (eigener.erzeuger(), block.erzeuger()) else {
+        // ⚑ Den ML-DSA-Schlüssel aus dem Satz, sonst den mitgeführten (9.2).
+        let Some(wer) = block.unterschrift.as_ref().map(|u| u.erzeuger()) else {
+            return;
+        };
+        let Some(pq) = self
+            .kette
+            .erzeuger_pq(&wer, block.header.height)
+            .or_else(|| block.unterschrift.as_ref().and_then(|u| u.pq_schluessel.clone()))
+        else {
+            return;
+        };
+        let (Ok(Some(a)), Ok(Some(b))) = (eigener.erzeuger_mit(|_| Some(pq.clone())), block.erzeuger_mit(|_| Some(pq.clone()))) else {
             return;
         };
         if a != b {
             return;
         }
         let (Some(x), Some(y)) = (
-            myl_consensus::double_signing::Belegblock::aus_block(eigener),
-            myl_consensus::double_signing::Belegblock::aus_block(block),
+            myl_consensus::double_signing::Belegblock::aus_block(eigener, pq.clone()),
+            myl_consensus::double_signing::Belegblock::aus_block(block, pq),
         ) else {
             return;
         };
@@ -3581,6 +3614,20 @@ impl Knoten {
     pub async fn aufnahme(&mut self) {
         // ⚑ Eine Nachforderung, die nach zehn Sekunden nicht zurück ist,
         //   gilt als verloren (Fund 588); dann die nächste Gegenstelle.
+        //
+        // 📌 **Verloren heisst nicht frei** (voller Netzlauf, 2026-12-05). Über
+        //    die langsamste Leitung (200 ms, 5 % Verlust) braucht eine
+        //    Lieferung von 128 KiB länger als zehn Sekunden. Der Bereich ging
+        //    dann erneut hinaus, oft an dieselbe Gegenstelle, deren Leitung
+        //    so doppelt lud, bis die Anfrage nach 30 s scheiterte; der Neuling
+        //    hielt Hunderte Blöcke im Voraus und wartete auf die Lücke davor.
+        //    Jetzt geht der Bereich an eine andere, und die überfällige
+        //    Gegenstelle bekommt nichts Neues, bis sie antwortet oder die
+        //    Frist des Netzes abläuft.
+        for n in self.nachforderungen.iter().filter(|n| n.seit.elapsed() > Duration::from_secs(10)) {
+            self.ueberfaellig.insert(n.an, std::time::Instant::now());
+        }
+        self.ueberfaellig.retain(|_, seit| seit.elapsed() < myl_net::anfrage::ANFRAGEFRIST);
         self.nachforderungen.retain(|n| n.seit.elapsed() <= Duration::from_secs(10));
         self.weiter_nachfordern(None);
         self.stille_pruefen();
@@ -3857,6 +3904,7 @@ impl Knoten {
             let belegt = |p: &libp2p::PeerId, k: &Self| {
                 k.nachforderungen.iter().any(|n| n.an == *p)
                     || k.leer_geantwortet.get(p).is_some_and(|(h, t)| *h <= ab && t.elapsed() < LEER_SPERRE)
+                    || k.ueberfaellig.get(p).is_some_and(|t| t.elapsed() < myl_net::anfrage::ANFRAGEFRIST)
                     || k.hintergrund_bei(p)
                     || k.abzug_bei(p)
                     || k.abruf_bei(p)
@@ -5045,6 +5093,7 @@ impl Knoten {
                     }
                 }
                 self.nachforderungen.retain(|n| n.an != von);
+                self.ueberfaellig.remove(&von);
                 if let Some(b) = gabel {
                     self.zweig_gesehen(von, &b);
                 }
@@ -5101,6 +5150,7 @@ impl Knoten {
                     self.zweig_aufgeben("gescheitert");
                 }
                 self.nachforderungen.retain(|n| n.an != an);
+                self.ueberfaellig.remove(&an);
                 // 📌 **Fund 715: Ein Stau ist sofort wieder ein Stau.** Ohne
                 //    Sperre fragte der Knoten gleich die nächste Gegenstelle
                 //    mit voller Verbindung, und die gleich die nächste: im
@@ -5159,6 +5209,7 @@ impl Knoten {
                 //   geht mit ihr, sonst wächst es mit jeder neuen (A48).
                 self.latenz_je_peer.remove(&peer);
                 self.leer_geantwortet.remove(&peer);
+                self.ueberfaellig.remove(&peer);
                 self.zweig_gesperrt.remove(&peer);
                 self.gehoert.getrennt(&peer);
                 self.hoechste_gehoerte = self.gehoert.hoechste();
@@ -5499,7 +5550,8 @@ impl Knoten {
                     && !self.fertige_zeugen.iter().any(|(h, _, _, _)| *h == block.hash())
             })
             .map(|(block, _, von)| {
-                let erzeuger = block.erzeuger().ok().flatten().and_then(|m| {
+                // Nur zur Wahl der Gegenstelle; geprüft ist der Block schon.
+                let erzeuger = block.unterschrift.as_ref().map(|u| u.erzeuger()).and_then(|m| {
                     self.kette.zustand().miner.get(&m).and_then(|r| myl_net::peer_id_aus_bytes(&r.netzadresse).ok())
                 });
                 (block.hash(), [Some(*von), erzeuger].into_iter().flatten().collect::<Vec<_>>())
@@ -5918,6 +5970,7 @@ impl Knoten {
         self.gruppenwurzeln_vorarbeiten(&ich);
         self.teilwurzel_nennen(&ich);
         self.teil_belegen(&ich);
+        self.altteile_belegen(&ich);
         self.teile_holen(&ich);
         self.shard_abgleichen(&ich);
         self.fristen_messen(&ich);
@@ -6095,25 +6148,62 @@ impl Knoten {
         }
     }
 
+    /// ⚑ **Gezogene alte Teile belegen** (2026-12-05, C2): je Probe der
+    /// laufenden Epoche, deren Teil dieser Knoten hält, einmal.
+    fn altteile_belegen(&mut self, ich: &myl_types::ids::MinerId) {
+        let z = self.kette.zustand();
+        let proben = myl_ledger::archiv::altproben(&z.archiv, &z.epochensaat, z.epoch.0);
+        let meine: Vec<(u64, u16, u64)> = proben
+            .into_iter()
+            .filter(|(g, teil, _)| {
+                !z.archiv.alt_belegt.contains(&(*g, *teil))
+                    && z.archiv.alte.iter().any(|ab| ab.grenze == *g && ab.splitter.get(usize::from(*teil)) == Some(ich))
+            })
+            .collect();
+        let Some(&(grenze, teil, stelle)) = meine.first() else {
+            return;
+        };
+        let Some((stueck, beweis)) = self.kette.teilablage().and_then(|t| t.lesen(grenze, stelle)) else {
+            return;
+        };
+        if beweis.teil != u64::from(teil) || self.schon_gesendet("altteilbeleg") {
+            return;
+        }
+        if let Some(tx) = self.netz_tx(myl_consensus::block::Anweisung::ArchivAltteilBelegen { grenze, stueck, beweis }) {
+            self.protokoll.schreibe(Eintrag::neu("archiv_altteilbeleg").zahl("grenze", grenze as i64).zahl("stelle", stelle as i64));
+            self.tx_verbreiten(tx);
+        }
+    }
+
     /// ⚑ **Die eigenen Teile holen** (Stufe A7): Wer Splitter ist und die
     /// Teilwurzel gilt, holt die Teile, die noch nicht auf der Platte liegen,
     /// bei Kopien und Haltern zuerst.
     fn teile_holen(&mut self, ich: &myl_types::ids::MinerId) {
         let a = &self.kette.zustand().archiv;
-        let (Some(index), Some(_)) = (a.teilindex(ich), a.teilwurzel) else {
+        let Some(ablage) = self.kette.teilablage() else {
+            return;
+        };
+        // ⚑ Zuerst der laufende Abschnitt, dann vergangene, in denen dieser
+        //   Knoten nachgerückt ist (C2): je Abschnitt (Grenze, Teil, Wurzel,
+        //   Teile, Gruppen).
+        let mut auftraege: Vec<(u64, u64, myl_types::hash::Hash, usize, u64)> = Vec::new();
+        if let (Some(index), Some(w)) = (a.teilindex(ich), a.teilwurzel) {
+            auftraege.push((a.grenze, index as u64, w, a.splitter.len(), a.teil_bis - a.teil_ab));
+        }
+        for ab in &a.alte {
+            if let Some(i) = ab.splitter.iter().position(|m| m == ich) {
+                auftraege.push((ab.grenze, i as u64, ab.wurzel, ab.splitter.len(), ab.teil_bis - ab.teil_ab));
+            }
+        }
+        let offen = auftraege.into_iter().find_map(|(g, i, w, n, anzahl)| {
+            let fehlend: Vec<u64> = (0..anzahl).filter(|s| !ablage.hat(g, *s)).collect();
+            (!fehlend.is_empty()).then_some((g, i, w, n, fehlend))
+        });
+        let Some((grenze, index, wurzel, teile, fehlend)) = offen else {
             self.teilabruf = None;
             return;
         };
-        let grenze = a.grenze;
-        let anzahl = a.teil_bis - a.teil_ab;
         if self.teilabruf.as_ref().is_none_or(|t| t.grenze != grenze) {
-            let Some(ablage) = self.kette.teilablage() else {
-                return;
-            };
-            let fehlend: Vec<u64> = (0..anzahl).filter(|s| !ablage.hat(grenze, *s)).collect();
-            if fehlend.is_empty() {
-                return;
-            }
             let vorgaenger = self
                 .kette
                 .archivkopien()
@@ -6125,7 +6215,9 @@ impl Knoten {
             );
             self.teilabruf = Some(Teilabruf {
                 grenze,
-                teil: index as u64,
+                teil: index,
+                wurzel,
+                teile,
                 fehlend,
                 laufend: Vec::new(),
                 gesperrt: Default::default(),
@@ -6201,7 +6293,6 @@ impl Knoten {
         stueck: Vec<u8>,
         beweis: myl_types::archivteile::Teilbeweis,
     ) {
-        let geltend = self.kette.zustand().archiv.teilwurzel;
         let ablage = self.kette.teilablage();
         let Some(t) = self.teilabruf.as_mut() else {
             return;
@@ -6212,7 +6303,7 @@ impl Knoten {
         t.laufend.remove(i);
         let gut = grenze == t.grenze
             && beweis.teil == t.teil
-            && geltend.is_some_and(|w| beweis.pruefen(&w, &stueck))
+            && beweis.pruefen(&t.wurzel, &stueck, t.teile)
             && ablage.as_ref().is_some_and(|a| a.ablegen(grenze, beweis.stelle, &stueck, &beweis).is_ok());
         if !gut {
             t.gesperrt.insert(von);
@@ -8649,6 +8740,12 @@ impl Hintergrund {
         if let Some(satz) = satz {
             kette.stimmsatz_setzen(satz);
         }
+        // ⚑ H7: Gegenstellen haben Blöcke vor der Sperrfrist womöglich
+        //   gekürzt; die nimmt sie bis dorthin an (Hashkette zum Ziel, BLS,
+        //   Zustand, volle Zertifikate an jeder Langzeitgrenze), darüber nur
+        //   volle.
+        let frist = myl_ledger::einsatz::SPERRFRIST_EPOCHEN * myl_consensus::block::BLOECKE_JE_EPOCHE;
+        kette.zeugenlos_bis_setzen(basis.header.height.saturating_sub(frist));
         Self {
             kette,
             ziel: basis.header.height,
@@ -8682,6 +8779,10 @@ struct Abruf {
 struct Teilabruf {
     grenze: u64,
     teil: u64,
+    /// Die Teilwurzel des Abschnitts und die Zahl seiner Teile (C2: auch
+    /// für vergangene Abschnitte, nicht nur den laufenden).
+    wurzel: myl_types::hash::Hash,
+    teile: usize,
     fehlend: Vec<u64>,
     laufend: Vec<(libp2p::PeerId, u64, std::time::Instant)>,
     gesperrt: std::collections::HashSet<libp2p::PeerId>,

@@ -70,6 +70,11 @@ const UNTERZEICHNER_BYTES: u64 = 32;
 /// ⚑ Was die ML-DSA-Unterschriften eines Zertifikats wiegen (2026-12-04):
 /// nach ihrer Zahl, nicht nach der der Unterzeichner; sie kommen so aus der
 /// Antwort, wie sie entfaltet werden.
+/// Wie viele ML-DSA-Unterschriften ein Zertifikat voll trägt (H7).
+fn pq_zahl(z: &Pruefpunktzertifikat) -> usize {
+    z.signaturen_pq.voll().map_or(0, <[_]>::len)
+}
+
 fn pq_bytes(n: usize) -> u64 {
     (n as u64).saturating_mul(myl_types::pq::ML_DSA_87_SIG_LEN as u64)
 }
@@ -288,7 +293,9 @@ fn zertifikat_falten(z: &Pruefpunktzertifikat, vorn: &BTreeMap<u64, Option<Satz>
         quelle: z.quelle,
         unterzeichner,
         aggregat: z.aggregat,
-        signaturen_pq: z.signaturen_pq.clone(),
+        // Gefaltet wird nur ein volles Zertifikat; ein gekürztes (H7) kommt
+        // ohne Liste an und trägt beim Empfänger nicht.
+        signaturen_pq: z.signaturen_pq.voll().map(<[_]>::to_vec).unwrap_or_default(),
     }
 }
 
@@ -324,7 +331,7 @@ pub fn falten_bis<'a>(belege: impl IntoIterator<Item = &'a Wechselbeleg>, bytes:
         let groesse = |s: &Option<Satz>| s.as_ref().map_or(0, |s| s.len() as u64);
         let zusatz = (groesse(&b.naechster) + groesse(&b.uebernaechster)) * MITGLIED_BYTES
             + (b.zertifikat.unterzeichner.len() + b.abschluss.unterzeichner.len()) as u64 * UNTERZEICHNER_BYTES
-            + pq_bytes(b.zertifikat.signaturen_pq.len() + b.abschluss.signaturen_pq.len())
+            + pq_bytes(pq_zahl(&b.zertifikat) + pq_zahl(&b.abschluss))
             + 2 * ZERTIFIKAT_BYTES;
         let zu_viel = (!aus.is_empty() && gefaltet.saturating_add(n) > bytes) || entfaltet.saturating_add(zusatz) > ENTFALTET_HOECHSTENS;
         if zu_viel {
@@ -429,7 +436,7 @@ fn zertifikat_entfalten(z: &Kompaktzertifikat, vorn: &BTreeMap<u64, Option<Satz>
         quelle: z.quelle,
         unterzeichner,
         aggregat: z.aggregat,
-        signaturen_pq: z.signaturen_pq.clone(),
+        signaturen_pq: myl_types::pq::PqListe::Voll(z.signaturen_pq.clone()),
     })
 }
 

@@ -34,6 +34,7 @@ fn konfig(o: &Path, name: &str, bootstrap: Vec<String>, abzug: Option<Anker>) ->
         protokoll_mb: myl_node::protokoll::GESAMT_HOECHSTENS / (1024 * 1024),
         kette_mb: 2048,
         archiv_ausfuhr: None,
+        vollarchiv: false,
         horchadressen: vec!["/ip4/127.0.0.1/tcp/0".to_string()],
         bootstrap,
         rolle: Rolle::Teilnehmer,

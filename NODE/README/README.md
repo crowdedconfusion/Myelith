@@ -1,6 +1,6 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.142.2
+> **Version:** 0.143.0
 > **Datum:** 2026-12-04
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
@@ -360,6 +360,13 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.143.0 (2026-12-05): Gekürzte Geschichte, Archivform und Archivpflicht über alle Abschnitte, `--vollarchiv` (`myl-node` 0.143.0)
+
+- ⚑ **H7, Speicher auf das Maß vor PQ:** An jedem Langzeitabzug kürzt die Kette ihre Datei bis zur letzten Langzeitgrenze, die mindestens die Sperrfrist zurückliegt und nicht über dem endgültigen Prüfpunkt steht; ganz bleiben die Zertifikate der Langzeitgrenzen, Anmeldungen und Block 1 (eine lernende Kette lernt aus ihm). `--vollarchiv` kürzt nie. Gekürzte Blöcke nur unterhalb eines Ankers (`zeugenlos_bis`: eigener Abzug, Anker des Netzes, in der Hintergrundprüfung die Sperrfrist vor dem Ziel; ein Zertifikat an einer Langzeitgrenze muss voll sein). **9.2:** Erzeuger ohne mitgeführten ML-DSA-Schlüssel, ausser auf lernenden Netzen.
+- ⚑ **Konzept Archiv:** Die Splitter kodieren jede Gruppe in der kanonischen Archivform (📌 seit H7 hielten Knoten dieselbe Gruppe voll oder gekürzt und hätten verschiedene Teilwurzeln gerechnet), mit dem Code der Periode (`archivcode`). Teile vergangener Abschnitte liefert, wer die Blöcke hat (`teilstueck`), belegt gegen deren Teilwurzel; Nachrücker holen ihr Teil, gezogene alte Teile werden belegt (`ArchivAltteilBelegen`). Die Stimme der Kopien nennt die Grösse des Abschnitts. Unter der Untergrenze verfallener Geschichte dürfen auch Halter verdichten.
+- 📌 **Verloren heisst nicht frei** (voller Netzlauf): Eine Nachforderung gilt nach zehn Sekunden als verloren, über die langsamste Leitung braucht eine Lieferung von 128 KiB aber länger. Der Bereich ging erneut hinaus, oft an dieselbe Gegenstelle, deren Leitung doppelt lud, bis die Anfrage nach 30 s scheiterte; der Neuling hielt Hunderte Blöcke im Voraus und wartete auf die Lücke davor (nach 600 s 80 Blöcke zurück). Jetzt geht der Bereich an eine andere Gegenstelle, und die überfällige bekommt nichts Neues, bis sie antwortet, scheitert oder die Frist des Netzes abläuft.
+- Gemessen in den Proben: gekürzte Datei von 3 700 Blöcken über fünfmal kleiner, ab Genesis zum selben Zustand, über den Abzug hinaus gekürzt verworfen; an der zweiten Langzeitgrenze 1,73 auf 0,90 GB; Splitter 5 aus 23 bei 30 Berechtigten, Wiederherstellung aus 5 Teilen, Teile eines vergangenen Abschnitts aus den Blöcken. 📌 Befunde beim Bau: Die Gebühr hing an der vorliegenden Form; Block 1 einer lernenden Kette; die Probe-Konten laufen nach zwölf um (die Verdichtungsproben haben eigene Schlüssel).
 
 ### v0.142.2 (2026-12-04): Die Zweigsuche liest eine nach Bytes gekürzte Lieferung richtig (`myl-node` 0.142.2)
 

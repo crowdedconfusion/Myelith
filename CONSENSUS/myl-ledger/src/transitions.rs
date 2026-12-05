@@ -1010,7 +1010,7 @@ pub fn miner_anmelden(
     // einen Satz kämen.
     // ⚑ **Seit 2026-12-04 mit dem ML-DSA-Schlüssel** (E8a): Die Kennung
     // folgt aus beiden, und der zweite kommt aus der Transaktion selbst
-    // (`Transaktion::absender_pq`), die auch mit ihm unterschrieben ist.
+    // (`Transaktion::pq`, bei einer Anmeldung immer voll), die auch mit ihm unterschrieben ist.
     // Damit trägt dieselbe Überlegung für beide Schlüssel.
     if MinerId::aus_schluessel(&schluessel.kennschluessel()) != *miner {
         return Err(TransitionError::SchluesselPasstNicht);

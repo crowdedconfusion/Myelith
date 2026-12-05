@@ -1,6 +1,6 @@
 # TESTCLIENT: das Messgerät (`myl-testclient`, Programm `myl-test`)
 
-> **Version:** 0.79.3
+> **Version:** 0.79.4
 > **Datum:** 2026-12-04
 > **Status:** `myl-test` fährt Hardware-, Determinismus- und
 > Konformitätsläufe mit einem Protokoll, das zwischen Maschinen und
@@ -537,6 +537,10 @@ COMPUTE_PIPELINE Phase 1: erstmals über einen aufrufbaren Befehl statt
 über einen Integrationstest.
 
 ## Changelog
+
+### v0.79.4 (2026-12-04): Die Konfiguration des Knotens mit `vollarchiv` (`myl-testclient` 0.79.4)
+
+- Die Knoten des Prüfstands laufen ohne `--vollarchiv` wie jeder Knoten (NODE 0.143.0, H7).
 
 ### v0.79.3 (2026-12-04): Der Netzlauf unter `tc netem` im Takt großer Blöcke (`myl-testclient` 0.79.3)
 

@@ -76,6 +76,10 @@ myl-node — ein Myelith-Netzknoten
                          Jede fertige Periode der Geschichte kalt in diesen
                          Ordner schreiben, solange der Knoten sie ganz hat
                          (Datei je Periode, Verzeichnis mit Summen).
+  --vollarchiv           Die ML-DSA-Unterschriften alter Blöcke behalten.
+                         Ohne den Schalter kürzt der Knoten sie nach der
+                         Sperrfrist (sieben Tage); Hash und Zustand bleiben,
+                         die Zertifikate an Langzeitgrenzen bleiben ganz.
   --ohne-kette           Nichts auf die Platte schreiben, JEDER START
                          BEGINNT DANN BEI NULL. Bis zum 2026-09-02 war das
                          die Vorgabe; die sichere Vorgabe ist die
@@ -520,6 +524,10 @@ fn lies_argumente() -> Result<Option<Argumente>, String> {
             }
             "--zustandslos" => {
                 konfig.zustandslos = true;
+                i += 1;
+            }
+            "--vollarchiv" => {
+                konfig.vollarchiv = true;
                 i += 1;
             }
             "--anker" => {
