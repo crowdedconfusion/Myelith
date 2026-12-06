@@ -140,6 +140,25 @@ pub fn dekodieren(teile: &[(usize, Vec<u8>)], code: Code) -> Option<Vec<Vec<u8>>
     aus_gruppenbytes(&code.coder().decode(&fragmente).ok()?)
 }
 
+/// Alle `n` Teile einer Gruppe und ihre Blöcke.
+pub type Wiederhergestellt = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+
+/// ⚑ **Eine Gruppe aus `k` geprüften Teilen zurückholen** (2026-12-05,
+/// Konzept Archiv, offener Punkt 1): setzt zusammen, kodiert neu und gibt
+/// alle `n` Teile samt den Blöcken der Gruppe zurück, nur wenn die neu
+/// kodierten Teile `gruppenwurzel` treffen.
+///
+/// ⛔️ **Ohne die Gegenprobe** hinge das Ergebnis an der Auswahl der Teile:
+/// Hätten die Kopien eine Teilwurzel über Teile genannt, die kein Codewort
+/// bilden, gäbe jede Auswahl von `k` belegten Teilen eine andere Gruppe,
+/// und zwei Nachrücker hielten Verschiedenes. Mit ihr gilt eine Gruppe nur,
+/// wenn sie genau die genannten Teile ergibt.
+pub fn wiederherstellen(teile: &[(usize, Vec<u8>)], code: Code, gruppenwurzel_soll: &Hash) -> Option<Wiederhergestellt> {
+    let bloecke = dekodieren(teile, code)?;
+    let alle = kodieren(&bloecke, code);
+    (gruppenwurzel(&alle)? == *gruppenwurzel_soll).then_some((alle, bloecke))
+}
+
 /// Die Wurzel über die Teile einer Gruppe.
 pub fn gruppenwurzel(teile: &[Vec<u8>]) -> Option<Hash> {
     let blaetter: Vec<&[u8]> = teile.iter().map(Vec::as_slice).collect();
@@ -186,6 +205,21 @@ impl Teilbeweis {
             teilpfad: baum.proof(teil).ok()?,
             gruppenpfad: gbaum.proof(stelle).ok()?,
         })
+    }
+
+    /// ⚑ **Der Beweis für einen anderen Teil derselben Gruppe** (2026-12-05):
+    /// Der Pfad der Gruppe zur Teilwurzel ist für alle ihre Teile derselbe;
+    /// neu ist nur der Pfad im Baum der Gruppe, aus allen ihren Teilen. Wer
+    /// seinen Teil aus `k` fremden zusammensetzt, belegt ihn so, ohne die
+    /// übrigen Gruppen des Abschnitts zu kennen. `None`, wenn `alle` nicht
+    /// die Gruppenwurzel dieses Beweises treffen.
+    pub fn fuer_teil(&self, alle: &[Vec<u8>], teil: usize) -> Option<Self> {
+        let blaetter: Vec<&[u8]> = alle.iter().map(Vec::as_slice).collect();
+        let baum = MerkleTree::new(&blaetter).ok()?;
+        if baum.root() != self.gruppenwurzel {
+            return None;
+        }
+        Some(Self { teil: teil as u64, teilpfad: baum.proof(teil).ok()?, ..self.clone() })
     }
 
     /// Ist `stueck` Teil `teil` der Gruppe an Stelle `stelle` unter
@@ -291,6 +325,44 @@ mod tests {
         teile[code.k - 1][letzter] ^= 1;
         let wahl: Vec<(usize, Vec<u8>)> = (0..code.k).map(|i| (i, teile[i].clone())).collect();
         assert_eq!(dekodieren(&wahl, code), None);
+    }
+
+    /// ⚑ **Ein Teil aus `k` fremden** (offener Punkt 1): Aus beliebigen `k`
+    /// belegten Teilen kommt der eigene zurück, mit einem Beweis, der gegen
+    /// die Teilwurzel hält, und gleich dem, den ein Halter der Blöcke baut.
+    #[test]
+    fn ein_teil_kommt_aus_k_fremden_zurueck() {
+        let code = Code::fuer(40).expect("Code");
+        let gruppen: Vec<Vec<Vec<u8>>> = (0..4).map(|s| gruppe(300, s)).collect();
+        let teile: Vec<Vec<Vec<u8>>> = gruppen.iter().map(|g| kodieren(g, code)).collect();
+        let wurzeln: Vec<Hash> = teile.iter().map(|t| gruppenwurzel(t).expect("Wurzel")).collect();
+        let tw = teilwurzel(&wurzeln).expect("Teilwurzel");
+        let fremde: Vec<usize> = (20..20 + code.k).collect();
+        let wahl: Vec<(usize, Vec<u8>)> = fremde.iter().map(|&i| (i, teile[2][i].clone())).collect();
+        let (alle, bloecke) = wiederherstellen(&wahl, code, &wurzeln[2]).expect("zurück");
+        assert_eq!(bloecke, gruppen[2]);
+        let fremder_beweis = Teilbeweis::bauen(&teile[2], 21, &wurzeln, 2).expect("Beweis");
+        let eigener = fremder_beweis.fuer_teil(&alle, 3).expect("eigener Beweis");
+        assert!(eigener.pruefen(&tw, &alle[3], code.n));
+        assert_eq!(eigener, Teilbeweis::bauen(&teile[2], 3, &wurzeln, 2).expect("Beweis"));
+        assert!(fremder_beweis.fuer_teil(&teile[1], 3).is_none(), "Teile einer anderen Gruppe");
+        assert!(wiederherstellen(&wahl, code, &wurzeln[1]).is_none(), "andere Gruppenwurzel");
+    }
+
+    /// ⛔️ **Teile, die kein Codewort bilden, ergeben nichts**: Nennt die
+    /// Teilwurzel Teile, von denen einer nicht zum Code passt, belegt sich
+    /// jeder einzeln, aber zusammengesetzt trifft keine Auswahl die
+    /// Gruppenwurzel, auch nicht eine ohne den falschen.
+    #[test]
+    fn teile_ohne_codewort_ergeben_nichts() {
+        let code = Code::fuer(24).expect("Code");
+        let mut teile = kodieren(&gruppe(50, 9), code);
+        teile[code.n - 1][0] ^= 1;
+        let gw = gruppenwurzel(&teile).expect("Wurzel");
+        let mit: Vec<(usize, Vec<u8>)> = (code.n - code.k..code.n).map(|i| (i, teile[i].clone())).collect();
+        let ohne: Vec<(usize, Vec<u8>)> = (0..code.k).map(|i| (i, teile[i].clone())).collect();
+        assert!(wiederherstellen(&mit, code, &gw).is_none());
+        assert!(wiederherstellen(&ohne, code, &gw).is_none());
     }
 
     #[test]

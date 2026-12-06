@@ -507,16 +507,29 @@ impl Coordinator {
     /// gehören nicht hierher: Sie teilten sich auf jedem Shard einen
     /// KV-Cache; die Tür vergibt je Anfrage eine neue Sitzung.
     pub fn rechne(&self, session_id: u64, prompt_tokens: &[u32], max_new_tokens: u64) -> Lauf {
-        let lauf = self.rechne_innen(session_id, prompt_tokens, max_new_tokens);
+        let lauf = self.rechne_innen(session_id, prompt_tokens, max_new_tokens, None);
         self.abgebrochen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&session_id);
         lauf
     }
 
-    fn rechne_innen(&self, session_id: u64, prompt_tokens: &[u32], max_new_tokens: u64) -> Lauf {
+    /// ⚑ **Wie [`Self::rechne`], mit Flusssteuerung** (getrennte Kenntnis,
+    /// 2026-12-05): Nach jedem erzeugten Token sieht `fluss` alle bisher
+    /// erzeugten; er darf warten (bis eine Freigabe kommt) und mit `false`
+    /// anhalten. So rechnet ein Pod höchstens so weit voraus, wie bezahlt
+    /// ist, statt die ganze Antwort, auf die vielleicht niemand mehr zahlt.
+    /// Nach einer Wiederholung (Fund 654) sieht `fluss` dieselben Token
+    /// noch einmal von vorn; er muss das vertragen.
+    pub fn rechne_mit_fluss(&self, session_id: u64, prompt_tokens: &[u32], max_new_tokens: u64, fluss: &Fluss<'_>) -> Lauf {
+        let lauf = self.rechne_innen(session_id, prompt_tokens, max_new_tokens, Some(fluss));
+        self.abgebrochen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&session_id);
+        lauf
+    }
+
+    fn rechne_innen(&self, session_id: u64, prompt_tokens: &[u32], max_new_tokens: u64, fluss: Option<&Fluss<'_>>) -> Lauf {
         let _platz = self.tor.eintreten();
         let mut ablage = Vec::new();
         let mut wiederholt = false;
-        let token = match self.ein_durchlauf(session_id, prompt_tokens, max_new_tokens, true, &mut ablage) {
+        let token = match self.ein_durchlauf(session_id, prompt_tokens, max_new_tokens, true, &mut ablage, fluss) {
             Some(t) => t,
             // Fund 726: Die Epoche ist vorbei; der Pod der neuen rechnet.
             None if self.ist_angehalten() => {
@@ -545,7 +558,7 @@ impl Coordinator {
                 //   verlorene Runde mit 4 693 Token 20 bis 37 Minuten über den
                 //   alten Pod weiter, neben dem Pod der neuen Epoche, bevor das
                 //   Podwerk den Auftrag weitergeben konnte.
-                match self.ein_durchlauf(session_id, prompt_tokens, max_new_tokens, true, &mut ablage) {
+                match self.ein_durchlauf(session_id, prompt_tokens, max_new_tokens, true, &mut ablage, fluss) {
                     Some(t) => t,
                     None => return Lauf { token: Vec::new(), letztes_segment: None, wiederholt },
                 }
@@ -602,6 +615,7 @@ impl Coordinator {
         max_new_tokens: u64,
         stapel: bool,
         ablage: &mut Vec<CompletedSegment>,
+        fluss: Option<&Fluss<'_>>,
     ) -> Option<Vec<u32>> {
         let mut generated = Vec::new();
 
@@ -663,6 +677,9 @@ impl Coordinator {
         if generated.last().is_some_and(|t| self.haltemarken.contains(t)) {
             pending_feedback = None;
         }
+        if !generated.is_empty() && fluss.is_some_and(|f| !f(&generated)) {
+            pending_feedback = None;
+        }
 
         // 2) Autoregressive Feedback-Schleife: das vom End-Shard
         //    erzeugte Feedback wird durch die Pipeline geschickt, bis das
@@ -685,6 +702,9 @@ impl Coordinator {
                 None => break,
             }
             if generated.last().is_some_and(|t| self.haltemarken.contains(t)) {
+                break;
+            }
+            if fluss.is_some_and(|f| !f(&generated)) {
                 break;
             }
             pending_feedback = feedback_opt;
@@ -1394,6 +1414,10 @@ impl Coordinator {
         }
     }
 }
+
+/// ⚑ **Die Flusssteuerung eines Laufs** (getrennte Kenntnis): sieht nach
+/// jedem Token alle bisher erzeugten, darf warten, `false` hält an.
+pub type Fluss<'a> = dyn Fn(&[u32]) -> bool + Send + Sync + 'a;
 
 #[cfg(test)]
 mod tests {

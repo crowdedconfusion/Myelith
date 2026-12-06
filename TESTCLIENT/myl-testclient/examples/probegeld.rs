@@ -39,8 +39,15 @@ const RESERVE_JE_KONTO: u64 = 4 * myl_tokenomics::UNITS_PER_MYL;
 
 /// Die Zusage für die Gebühr einer Überweisung: grosszügig, abgebucht wird
 /// nur die Gebühr des Blocks.
+///
+/// 📌 **Nachtlauf 2026-12-06:** Hier standen 400 Byte je Transaktion. Seit
+/// beide Signaturen Pflicht sind (ML-DSA-87 allein 4 627 Byte) wiegt eine
+/// Überweisung mehrere Kilobyte; die Zusage deckte die Gebühr nie, und keine
+/// Überweisung kam je in einen Block (im Podlauf blieb das Gateway ohne Geld).
+/// Jetzt 16 KiB je Transaktion: das Doppelte des Grössten, was eine
+/// Überweisung mit beiden Signaturen braucht.
 fn gebuehrenzusage(grundpreis: u64) -> u64 {
-    grundpreis.max(1) * (400 + myl_consensus::block::PRUEFEINHEIT) * 2
+    grundpreis.max(1) * (16_384 + myl_consensus::block::PRUEFEINHEIT) * 2
 }
 
 struct Leitung {

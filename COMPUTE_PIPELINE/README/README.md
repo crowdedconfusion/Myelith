@@ -1,7 +1,7 @@
 # COMPUTE_PIPELINE: das Rechnen im Netz (`myl-pod`, `myl-dispatcher`)
 
-> **Version:** 0.78.0 (`myl-pod` 0.69.0, `myl-dispatcher` 0.11.2)
-> **Datum:** 2026-12-04
+> **Version:** 0.80.0 (`myl-pod` 0.71.0, `myl-dispatcher` 0.11.2)
+> **Datum:** 2026-12-05
 > **Status:** In Gebrauch: der Shard (`myl-shard`) rechnet seinen
 > Ebenenbereich, ein Koordinator schickt mehrere Sitzungen zugleich durch
 > die Pipeline, der KV-Cache bleibt bei seiner Sitzung, Ausfälle werden aus
@@ -104,6 +104,18 @@ COMPUTE_PIPELINE/
 ```
 
 ## Changelog
+
+### v0.80.0 (2026-12-05): Anonyme Aufträge in Stücken (`myl-pod` 0.71.0)
+
+- ⚑ **`anonym`** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): Der Shard öffnet den Einweg-Umschlag, prüft die Prompt-Token dreifach (offen, versiegelt, selbst gezählt), die gesalzene Bindung und eine Wiedereinspielung je Epoche, und rechnet im Klartext. Die Antwort geht in Stücken zu 16 Token, jedes für den Rückweg des Nutzers versiegelt; das letzte trägt die Endmarke und das Segment.
+- ⚑ **Höchstens ein Stück voraus:** `coordinator::Fluss` hält den Lauf nach dem Vorfüllen und nach jedem Token an, bis das nächste Stück bestellt ist; ohne Bestellung endet er nach `FREIGABE_FRIST`.
+- `Klartextwerk::rechne_mit_fluss`, `prompt_token`, `text`; `Abweisungsgrund::PromptTokenFalsch`, `Wiedereinspielung`; `Ortsdienst` nimmt `AnonymStarten` und `AnonymWeiter`.
+- Proben: Stücke der Reihe nach mit Endmarke und höchstens eines voraus; falsch gezählte Prompt-Token, falsche Bindung und Wiedereinspielung rechnen nichts.
+
+### v0.79.0 (2026-12-05): Die Antwort geht versiegelt zurück (`myl-pod` 0.70.0)
+
+- ⚑ `Entsiegelndes` versiegelt jedes Ergebnis auf demselben Kanal zurück, über den der Prompt kam (`Inferenzantwort::Versiegelt`, Umschlag mit X25519 und ML-KEM-1024); Ablehnungen tragen keinen Inhalt und bleiben offen. 📌 Bis dahin ging die Antwort offen hinaus und war nur durch den Transport geschützt, über TCP mit Noise allein durch X25519: Wer mitschnitt, hätte Antworten gelesen, sobald X25519 fällt, Prompts nicht. Geht das Versiegeln nicht, geht eine Ablehnung hinaus (`NichtVersiegelbar`), nie Klartext.
+- Probe: Der Text der Antwort steht nicht im Umschlag, der Fragende öffnet ihn genau einmal. Mit dem echten Modell (`sparrow`) über zwei Prozesse: Die Antwort kommt geöffnet an der Tür an.
 
 ### v0.78.0 (2026-12-04): Der Endpunkt des Knotens aus beiden Schlüsseln (`myl-pod` 0.69.0)
 

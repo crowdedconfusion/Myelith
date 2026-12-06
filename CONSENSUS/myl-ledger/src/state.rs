@@ -58,6 +58,9 @@ pub struct Sitzung {
     pub kontrakt: Sitzungskontrakt,
     /// Was davon verbraucht ist.
     pub zustand: Sitzungszustand,
+    /// ⚑ **Der Kanal zu einem Gateway** (getrennte Kenntnis, 2026-12-05):
+    /// gesperrte Credits unter diesem Kontrakt. Angehängt.
+    pub kanal: Option<myl_types::kanal::Kanal>,
 }
 
 /// Ein Eintrag der Verstoßhistorie: wie oft ein Konto in **einer**
@@ -144,6 +147,10 @@ pub struct AccountState {
     /// **Angehängt und nicht eingefügt:** Die Feldreihenfolge ist
     /// Konsensvertrag.
     pub burn_stand: Option<(u64, u64)>,
+    /// ⚑ **Als Gateway angemeldet** (getrennte Kenntnis, 2026-12-05): beide
+    /// öffentlichen Schlüssel, damit die Kette seine Freigaben prüft. Haftung
+    /// ist der Einsatz dieses Kontos. Angehängt.
+    pub gateway: Option<myl_types::kanal::Gatewayangaben>,
 }
 
 impl AccountState {
@@ -165,6 +172,7 @@ impl AccountState {
             credits: Vec::new(),
             verstoesse: Vec::new(),
             burn_stand: None,
+            gateway: None,
         }
     }
 
@@ -499,6 +507,10 @@ pub struct LedgerState {
     /// Grenze, Belege, verfehlte Epochen, Halter bis zur Übergabe. Siehe
     /// [`crate::archiv`].
     pub archiv: crate::archiv::Archivstand,
+    /// ⚑ **Getrennte Kenntnis** (2026-12-05): Verbrauch und Bestätigung je
+    /// Gateway, Gegenrechnung, der zurückgehaltene Anteil der Gateways
+    /// ([`crate::getrennt`]). Im Kopf, wie der Archivstand.
+    pub getrennt: crate::getrennt::Getrenntstand,
 
     /// ⚑ **Bis zu welchem Prüfpunkt die Kette bestätigt ist** (2026-10-27,
     /// Festlegung des Projektinhabers: Prüfpunkte alle 150 Blöcke): die Höhe
@@ -907,6 +919,7 @@ impl LedgerState {
             epochensaat_naechste: Hash::from_bytes([0u8; 32]),
             historie: myl_types::historie::Historie::default(),
             archiv: crate::archiv::Archivstand::default(),
+            getrennt: crate::getrennt::Getrenntstand::default(),
             pruefpunkt_bestaetigt: 0,
             pruefpunkt_hashes: Vec::new(),
             pruefpunkt_gerechtfertigt: (0, Hash::from_bytes([0u8; 32])),
@@ -1395,6 +1408,7 @@ impl LedgerState {
             epochensaat_naechste,
             historie,
             archiv,
+            getrennt,
             pruefpunkt_bestaetigt,
             pruefpunkt_hashes,
             pruefpunkt_gerechtfertigt,
@@ -1455,6 +1469,7 @@ impl LedgerState {
         epochensaat_naechste.serialize(&mut aus).expect("in einen Vec");
         historie.serialize(&mut aus).expect("in einen Vec");
         archiv.serialize(&mut aus).expect("in einen Vec");
+        getrennt.serialize(&mut aus).expect("in einen Vec");
         pruefpunkt_bestaetigt.serialize(&mut aus).expect("in einen Vec");
         pruefpunkt_hashes.serialize(&mut aus).expect("in einen Vec");
         pruefpunkt_gerechtfertigt.serialize(&mut aus).expect("in einen Vec");

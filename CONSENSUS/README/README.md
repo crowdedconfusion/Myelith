@@ -1,8 +1,8 @@
 # CONSENSUS: Abstimmung, Kette und Epochenplan (`myl-consensus`, `myl-ledger`, `myl-scheduler`)
 
-> **Version:** 0.95.0 (`myl-consensus` 0.55.0, `myl-scheduler` 0.19.3,
-> `myl-ledger` 0.64.0)
-> **Datum:** 2026-12-04
+> **Version:** 0.97.0 (`myl-consensus` 0.56.0, `myl-scheduler` 0.19.3,
+> `myl-ledger` 0.66.0)
+> **Datum:** 2026-12-05
 > **Status:** In Gebrauch im Knoten: BFT mit Gewicht nach Einsatz,
 > Rundenwechsel mit Sperre und Zertifikat, Beweis für Doppelsignaturen,
 > ein Erzeugerplan je Slot, Prüfpunkte und Wechselbelege für die
@@ -90,6 +90,21 @@ myl-consensus/tests/
 ```
 
 ## Changelog
+
+### v0.97.0 (2026-12-05): Kanäle, Freigaben und Gegenrechnung der Gateways (`myl-consensus` 0.56.0, `myl-ledger` 0.66.0)
+
+- ⚑ **`myl_ledger::getrennt`** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): `gateway_anmelden` (beide Schlüssel, die Kennung muss passen); `kanal_eroeffnen` sperrt Credits gegen das Budget des Kontrakts, nur an ein gelistetes Gateway; `kanal_abrechnen` nimmt das höchste offengelegte Glied und zählt erst dann Nachfrage; `kanal_schliessen` und `kanal_aufloesen` nach zwei Epochen Frist, der Rest geht zurück; `freigabe_belegen` durch den Miner des Pods.
+- ⚑ **Gegenrechnung** am Epochenwechsel: bestätigt gegen verbraucht je Gateway; mehr bestätigt als bezahlt kostet Einsatz zum Credit-Preis, mehr bezahlt als bestätigt geht anteilig an die Kanäle zurück. Überführte Pods fallen aus der Grundlage.
+- ⚑ **Deckung** (Konzept 8.5): `deckung` = Einsatz durch Credit-Preis; ein Kanal wird nur eröffnet, wenn alle offenen Kanäle des Gateways darunter bleiben (`TransitionError::GatewayUngedeckt`).
+- ⚑ **Der Topf der Gateways** (2 % der Prägung) wird zurückgehalten und nach der Streitfrist nach endgültig bestätigtem Verbrauch verteilt; ohne Grundlage wird er nicht geprägt.
+- `Sitzung::kanal`, `AccountState::gateway`, `LedgerState::getrennt` im Kopf des Zustands. Anweisungen (angehängt): `GatewayAnmelden`, `KanalEroeffnen`, `KanalAbrechnen`, `KanalSchliessen`, `KanalAufloesen`, `FreigabeBelegen`, mit Gebühreneinheiten nach Kettenlänge.
+- Proben: eröffnen, abrechnen, schliessen, auflösen; Gegenrechnung in beide Richtungen; Verteilung nach der Streitfrist; falsche Freigaben und Anmeldungen; Aufräumen gibt den Rest zurück; ungedeckter Kanal.
+
+### v0.96.0 (2026-12-05): Das Gremium der Teilwurzel, Simulation mit gezieltem Angriff und mehreren Zonen (`myl-consensus` 0.55.1, `myl-ledger` 0.65.0)
+
+- ⚑ **Die Teilwurzel setzt das Gremium aus Kopien und Splittern** (`teilwurzel_nennen`, `Archivstand::im_teilgremium`, `teilgremium`): Sie gilt, sobald mehr als zwei Drittel des Gremiums dieselbe samt Grösse nennen. 📌 Bis dahin genügten fünf der sieben Kopien; ein Angreifer mit 30 % der Miner stellt fünf davon in rund 3 % der Perioden und hätte dann eine Teilwurzel gesetzt, gegen die kein ehrlicher Splitter belegen kann. Über das ganze Gremium (bis 259) braucht er mehr als zwei Drittel. Erst damit lassen sich die Kopien später verringern; sie bleiben bei sieben. Probe: Fünf Kopien allein setzen sie nicht mehr, 53 von 80 nicht, 54 schon; wer nicht im Gremium ist, wird abgewiesen.
+- **Simulation** (`tests/archiv_simulation.rs`): neu zwei und drei Zonen zugleich drei Tage weg, 30 % Böswillige mit zwei Zonen weg und ein gezielter Angriff (30 % verhalten sich ehrlich, dann verlassen alle ihre Halter des Abschnitts mit den meisten eigenen Teilen und ihre Kopien das Netz auf einmal, der Rest schweigt). Gemessen wird jetzt, wer erreichbar ist, nicht nur, wer angemeldet ist. Über ein Jahr in allen zehn Szenarien kein Abschnitt verloren; knappster Abstand lebender Teile zu `k`: 44 (Massenabgang), 45 (Böswillige und zwei Zonen), 62 (drei Zonen), 104 (zwei Zonen), 111 (gezielt, 80 Miner auf einmal ab).
+- `myl-consensus`: Doku zu `Anweisung::ArchivTeilwurzel` (Gremium).
 
 ### v0.95.0 (2026-12-05): Zeugen getrennt, Archivform, Archivpflicht für alle Abschnitte (`myl-consensus` 0.55.0, `myl-ledger` 0.64.0)
 

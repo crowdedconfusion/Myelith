@@ -1,7 +1,7 @@
 # TOKENOMICS: wie MYL entstehen und vergehen (`myl-tokenomics`)
 
-> **Version:** 0.28.2
-> **Datum:** 2026-11-18
+> **Version:** 0.29.0
+> **Datum:** 2026-12-05
 > **Status:** In Gebrauch in der Kette: Prägung nach geprüfter Arbeit mit
 > Anlaufplan und Subvention, Burn gegen Inferenz-Credits mit Deckel,
 > Credit-Preis aus der Nachfrage, Einsatz und Bestrafung in Stufen nach
@@ -93,6 +93,12 @@ volle Gutschrift bekommen. Eine Funktion, die immer null liefert,
 verletzt keine Obergrenze.
 
 ## Changelog
+
+### v0.29.0 (2026-12-05): 2 % der Prägung an die Gateways (`myl-tokenomics` 0.29.0)
+
+- ⚑ **Gateways 2 %, Shard-Miner 76 %** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers); Festlegung des Projektinhabers: Start mit 2 statt der vorgeschlagenen 5, später nach gemessenen Kosten. `SHARE_GATEWAYS_BPS` 200, `Distribution::gateways`, `Empfaengerklasse::Gateways`. Der Anteil wird nicht sofort ausgezahlt (`Auslassungsgrund::Zurueckgehalten`), sondern in den Topf der Epoche gelegt und nach der Streitfrist nach bestätigtem Verbrauch verteilt.
+- `ABGABE_MAX_BPS` 1 790 → **1 744**, aus der Formel mit `S = 0,76`; Tabelle der Abgabe neu gerechnet (am Ziel 13,95 %, eine leere Epoche tragen rund dreieinhalb volle). Die Treasury deckt 3,95 % des Inferenzvolumens.
+- Proben nachgezogen; die Aufteilung summiert weiter auf die Prägung.
 
 ### v0.28.2 (2026-11-18): Der Kopf für Nutzer, Betreiber und Entwicklung (`myl-tokenomics` 0.28.2)
 

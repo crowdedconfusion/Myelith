@@ -55,7 +55,9 @@ pub struct Ortsweg {
     /// `Sitzungen`-Satz braucht denselben Endpunkt, sonst redet der
     /// Knoten nach dem Epochenwechsel als jemand anderes.
     ich: Endpunkt,
-    sitzungen: Mutex<Sitzungen>,
+    /// ⚑ Geteilt mit dem Lauf einer Rechnung, der die versiegelte Antwort
+    /// selbst öffnet (2026-12-05).
+    sitzungen: std::sync::Arc<Mutex<Sitzungen>>,
     /// Wer der Shard ist, sobald er es gesagt hat.
     ///
     /// ⚑ **Einmal gefragt und dann behalten.** Die Punkte gelten für
@@ -173,7 +175,7 @@ impl Ortsweg {
             // `ich` geht in die Sitzungen und wird sonst nicht
             // gebraucht: ein Feld, das niemand liest, kann jede
             // Bedeutung tragen.
-            sitzungen: Mutex::new(Sitzungen::neu(ich, eigener)),
+            sitzungen: std::sync::Arc::new(Mutex::new(Sitzungen::neu(ich, eigener))),
             shard: Mutex::new(None),
             modellname: modellname.to_string(),
             vorlage: myl_types::vorlage::Vorlage::ChatMl,
@@ -424,13 +426,17 @@ impl myl_gateway::oai::Rechenweg for Ortsweg {
         //   Anlauf nach einem Nachkauf sagt mehr zu und soll trotzdem auf
         //   die laufende Rechnung warten); sie reist mit dem Lauf.
         let zusage_des_laufs = inferenz.hoechstens;
+        // ⚑ **Die Antwort öffnet der Lauf selbst** (2026-12-05): Ein Umschlag
+        //   geht nur einmal auf (das Fenster gegen Wiedereinspielung), und
+        //   wer auf dieselbe Rechnung wartet, bekommt das Geöffnete.
+        let (sitzungen, pod) = (std::sync::Arc::clone(&self.sitzungen), self.pod);
         let geholt = self
             .einmal
             .holen(schluessel, crate::ortsklient::TUERFRIST, move || async move {
                 anschluss
                     .frage_fuer_einen_lauf(&Ortsfrage::Inferenz(inferenz))
                     .await
-                    .map(|a| (zusage_des_laufs, a))
+                    .map(|a| (zusage_des_laufs, antwort_oeffnen(&sitzungen, pod, gegenstelle, &punkte, a)))
             })
             .await;
         let (zusage_des_laufs, antwort) = match geholt {
@@ -470,6 +476,11 @@ impl myl_gateway::oai::Rechenweg for Ortsweg {
             //   nichts gerechnet, nichts abgebucht.
             Ortsantwort::Inferenz(Inferenzantwort::Ungedeckt { prompt_token, .. }) => {
                 return Err(myl_gateway::oai::Rechenfehler::Ungedeckt { prompt_token });
+            }
+            // ⛔️ Ein Umschlag, der hier noch steht, ging nicht auf: nichts
+            //    gerechnet, was sich zuordnen liesse, nichts abgebucht.
+            Ortsantwort::Inferenz(Inferenzantwort::Versiegelt { .. }) => {
+                return gescheitert("die versiegelte Antwort des Shards ging nicht auf", self.epoche());
             }
             andere => {
                 return gescheitert(&format!("der Shard rechnete nicht: {andere:?}"), self.epoche());
@@ -625,6 +636,32 @@ pub fn fuer_betreiber(
         .mit_ankuendigung(ankuendigung)
         .mit_abrechnung(abrechnung),
     )
+}
+
+
+/// ⚑ **Die versiegelte Antwort öffnen** (2026-12-05): auf dem Kanal zum
+/// Shard, über den der Prompt ging. Was aufgeht und ein Ergebnis derselben
+/// Sitzung ist, ersetzt den Umschlag; alles andere bleibt, wie es kam, und
+/// der Aufrufer weist einen ungeöffneten Umschlag ab.
+fn antwort_oeffnen(
+    sitzungen: &Mutex<Sitzungen>,
+    pod: PodId,
+    shard: Endpunkt,
+    punkte: &Gegenpunkte,
+    antwort: Ortsantwort,
+) -> Ortsantwort {
+    let Ortsantwort::Inferenz(Inferenzantwort::Versiegelt { sitzung, umschlag }) = &antwort else {
+        return antwort;
+    };
+    let offen = sitzungen
+        .lock()
+        .ok()
+        .and_then(|mut s| Umschlag::oeffnen(&mut s, pod, shard, punkte, umschlag).ok())
+        .and_then(|klartext| Inferenzantwort::aus_klartext(*sitzung, &klartext));
+    match offen {
+        Some(ergebnis) => Ortsantwort::Inferenz(ergebnis),
+        None => antwort,
+    }
 }
 
 #[cfg(test)]

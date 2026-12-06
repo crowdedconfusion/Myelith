@@ -1317,11 +1317,53 @@ impl Anfragebindung {
     pub fn passt(&self, anfrage: &[u8]) -> bool {
         Self::hash(self.sitzung, anfrage) == self.anfrage_hash
     }
+
+    /// ⚑ **Die gesalzene Bindung** (2026-12-05, Konzept getrennte Kenntnis,
+    /// Stufe G2): `SHA-256(DST_ANFRAGE_GESALZEN ‖ salz ‖ anfrage)`, die
+    /// Nummer ist die zufällige Anfragenummer des Gateways.
+    ///
+    /// 📌 **Ohne Salz lässt sich ein erratbarer Prompt gegen die Kette
+    /// bestätigen**: Wer „Hallo“ oder einen bekannten Text vermutet, rechnet
+    /// den Hash nach und vergleicht. Das Salz zieht der Nutzer, es reist im
+    /// Umschlag; ein Prüfer bekommt es mit dem Prompt vom Pod.
+    pub fn gesalzen(nummer: u64, salz: &[u8; 32], anfrage: &[u8], epoche: EpochId) -> Self {
+        Self { sitzung: nummer, anfrage_hash: Self::hash_gesalzen(salz, anfrage), epoche }
+    }
+
+    /// Der gesalzene Hash.
+    pub fn hash_gesalzen(salz: &[u8; 32], anfrage: &[u8]) -> crate::hash::Hash {
+        let mut vor = Vec::with_capacity(DST_ANFRAGE_GESALZEN.len() + 32 + anfrage.len());
+        vor.extend_from_slice(DST_ANFRAGE_GESALZEN);
+        vor.extend_from_slice(salz);
+        vor.extend_from_slice(anfrage);
+        crate::hash::Hash::sha256(&vor)
+    }
+
+    /// Passt dieser Text mit diesem Salz zu der Bindung?
+    pub fn passt_gesalzen(&self, salz: &[u8; 32], anfrage: &[u8]) -> bool {
+        Self::hash_gesalzen(salz, anfrage) == self.anfrage_hash
+    }
 }
+
+/// Trennstring der gesalzenen Anfragebindung.
+pub const DST_ANFRAGE_GESALZEN: &[u8] = b"MYELITH_ANFRAGE_GESALZEN_v1";
 
 #[cfg(test)]
 mod anfragetests {
     use super::*;
+
+    /// ⚑ **Gesalzen:** derselbe Prompt mit anderem Salz gibt eine andere
+    /// Bindung, ohne das Salz lässt er sich nicht bestätigen.
+    #[test]
+    fn eine_gesalzene_bindung_verraet_den_prompt_nicht() {
+        let a = Anfragebindung::gesalzen(1, &[1; 32], b"Hallo", EpochId(3));
+        let b = Anfragebindung::gesalzen(1, &[2; 32], b"Hallo", EpochId(3));
+        assert_ne!(a.anfrage_hash, b.anfrage_hash);
+        assert!(a.passt_gesalzen(&[1; 32], b"Hallo"));
+        assert!(!a.passt_gesalzen(&[2; 32], b"Hallo"));
+        assert!(!a.passt(b"Hallo"), "ungesalzen bestätigt");
+        assert!(!a.passt_gesalzen(&[1; 32], b"Hallo!"));
+    }
 
     #[test]
     fn eine_gebundene_anfrage_wird_erkannt() {

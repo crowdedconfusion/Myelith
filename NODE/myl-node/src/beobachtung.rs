@@ -202,6 +202,9 @@ pub struct Kontoauskunft {
     /// Was sie hinterlegt hat (Anmeldung, Sitzungen), zurück bei Abmeldung
     /// und Aufräumen.
     pub hinterlegt: u64,
+    /// Der Einsatz (`staked`); seit 2026-12-06 genannt, denn ein Gateway
+    /// deckt mit ihm seine Kanäle (getrennte Kenntnis).
+    pub einsatz: u64,
 }
 
 impl Kontoauskunft {
@@ -213,14 +216,15 @@ impl Kontoauskunft {
     /// Als JSON, ohne Fremdkiste: sechs Zahlen und ein Wahrheitswert.
     pub fn als_json(&self) -> String {
         format!(
-            "{{\"hoehe\":{},\"bekannt\":{},\"guthaben\":{},\"nonce\":{},\"miner\":{},\"auszahlung_fuer\":{},\"hinterlegt\":{}}}\n",
+            "{{\"hoehe\":{},\"bekannt\":{},\"guthaben\":{},\"nonce\":{},\"miner\":{},\"auszahlung_fuer\":{},\"hinterlegt\":{},\"einsatz\":{}}}\n",
             self.hoehe,
             self.bekannt(),
             self.guthaben,
             self.nonce,
             self.miner,
             self.auszahlung_fuer,
-            self.hinterlegt
+            self.hinterlegt,
+            self.einsatz
         )
     }
 }

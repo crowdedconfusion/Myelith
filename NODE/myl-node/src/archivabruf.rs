@@ -159,6 +159,43 @@ impl Archivabruf {
         Ok(self.geschrieben)
     }
 
+    /// ⚑ **Eine Gruppe aus Teilen** (2026-12-05, Konzept Archiv, offener
+    /// Punkt 1): Blöcke ohne Beweis gegen die Historie, aus den Teilen der
+    /// Splitter zusammengesetzt ([`crate::teilsammlung`]). Darum nur, wo sie
+    /// lückenlos an das Geschriebene anschliessen: Ihr erster Block muss auf
+    /// den zuletzt geschriebenen zeigen, jeder weitere auf seinen Vorgänger.
+    /// Was vor dem Geschriebenen oder hinter dem Ziel liegt, fällt weg.
+    ///
+    /// Gebunden sind sie an die Teilwurzel im Zustand; ganz belegt ist die
+    /// Geschichte am Ende: [`Self::abschliessen`] verlangt, dass die Basis
+    /// an den letzten Block anschliesst, und `Kette::geschichte_einfuegen`
+    /// baut die Historie aus der Datei nach und vergleicht sie mit der des
+    /// Zustands. Eine Hashkette, die beides trifft, ist die Geschichte.
+    pub fn gruppe_anschliessen(&mut self, bloecke: Vec<Block>) -> Result<u64, Abweisung> {
+        let naechste = self.geschrieben + 1;
+        let ziel = self.ziel();
+        let bloecke: Vec<Block> =
+            bloecke.into_iter().filter(|b| b.header.height >= naechste && b.header.height <= ziel).collect();
+        let Some(erster) = bloecke.first() else {
+            return Err(Abweisung::Leer);
+        };
+        if erster.header.height != naechste || bloecke.windows(2).any(|w| w[1].header.height != w[0].header.height + 1) {
+            return Err(Abweisung::Hoehenfolge);
+        }
+        if erster.header.prev_block_hash != self.letzter
+            || bloecke.windows(2).any(|w| w[1].header.prev_block_hash != w[0].hash())
+        {
+            return Err(Abweisung::Verkettung);
+        }
+        for b in bloecke {
+            self.speicher.anhaengen(&b).map_err(|e| Abweisung::Schreiben(e.to_string()))?;
+            self.letzter = b.hash();
+            self.geschrieben = b.header.height;
+        }
+        self.einspielen()?;
+        Ok(self.geschrieben)
+    }
+
     /// Schreibt, was lückenlos anschliesst.
     fn einspielen(&mut self) -> Result<(), Abweisung> {
         loop {
@@ -270,6 +307,44 @@ mod tests {
             let (t, bw) = lieferung(&bloecke, &blaetter, basis, ab, bis);
             a.lieferung(t, &bw).expect("gültige Lieferung");
         }
+        assert!(a.fertig());
+        let pfad = a.abschliessen().expect("abschliessen");
+        let (mut s, _) = Kettenspeicher::oeffnen(&pfad, k.netz().startwert_hash()).expect("öffnen");
+        let alle = s.alle_saetze().expect("lesen");
+        assert_eq!(alle.len() as u64, basis);
+        assert!(alle.iter().zip(&bloecke).all(|(x, y)| x.hash() == y.hash()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// ⚑ **Gruppen aus Teilen schliessen an** und mischen sich mit
+    /// bewiesenen Lieferungen; am Ende dieselbe Geschichte. Gegenproben:
+    /// eine Gruppe mit Lücke davor, eine verfälschte, eine mit fremdem
+    /// Anfang schreiben nichts.
+    #[test]
+    fn gruppen_aus_teilen_schliessen_an() {
+        let d = ordner("teile");
+        let (k, bloecke, blaetter) = kette(260);
+        let basis = 250u64;
+        let historie = historie_bis(&k, &bloecke, basis);
+        let pfad = d.join("t.archiv");
+        let mut a = Archivabruf::neu(&pfad, k.netz().startwert_hash(), bloecke[(basis - 1) as usize].clone(), &historie)
+            .expect("neu");
+        // Erst später: wartet nicht, schreibt nichts.
+        assert_eq!(a.gruppe_anschliessen(bloecke[99..150].to_vec()), Err(Abweisung::Hoehenfolge));
+        let mut falsch = bloecke[..100].to_vec();
+        falsch[40].header.timestamp_ms += 1;
+        assert_eq!(a.gruppe_anschliessen(falsch), Err(Abweisung::Verkettung));
+        let mut fremd = bloecke[..100].to_vec();
+        fremd[0].header.prev_block_hash = Hash::sha256(b"fremd");
+        assert_eq!(a.gruppe_anschliessen(fremd), Err(Abweisung::Verkettung));
+        assert_eq!(a.geschrieben(), 0);
+        // Eine bewiesene Lieferung weiter hinten wartet, bis die Gruppe davor
+        // ankommt; die nächste Gruppe überlappt das Geschriebene und reicht
+        // über die Basis hinaus.
+        let (t, bw) = lieferung(&bloecke, &blaetter, basis, 151, 200);
+        a.lieferung(t, &bw).expect("bewiesen");
+        assert_eq!(a.gruppe_anschliessen(bloecke[..150].to_vec()), Ok(200));
+        assert_eq!(a.gruppe_anschliessen(bloecke[180..].to_vec()), Ok(249));
         assert!(a.fertig());
         let pfad = a.abschliessen().expect("abschliessen");
         let (mut s, _) = Kettenspeicher::oeffnen(&pfad, k.netz().startwert_hash()).expect("öffnen");

@@ -126,6 +126,9 @@
 
 #![deny(unsafe_code)]
 
+/// Der anonyme Einweg-Umschlag (Konzept getrennte Kenntnis, Stufe G1).
+pub mod einweg;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -926,10 +929,23 @@ impl Epochenankuendigung {
         konsens: &Schluesselbund,
         schluessel: &Epochenschluessel,
     ) -> Result<Self, SitzungsFehler> {
+        Self::fuer_punkte(konsens, schluessel.epoche(), schluessel.punkt(), schluessel.kapselpunkt())
+    }
+
+    /// ⚑ **Kündigt öffentliche Punkte an, deren Geheimnis woanders liegt**
+    /// (getrennte Kenntnis, 2026-12-05): Der Knoten eines Pods bürgt mit
+    /// beiden Konsensschlüsseln für die Punkte **seines Shards**, damit ein
+    /// Nutzer, der den Shard nie erreicht, für ihn versiegeln kann. Geprüft
+    /// wird wie jede Ankündigung gegen die Kennung des Miners.
+    pub fn fuer_punkte(
+        konsens: &Schluesselbund,
+        epoche: EpochId,
+        punkt: Epochenpunkt,
+        kapselpunkt: Kapselpunkt,
+    ) -> Result<Self, SitzungsFehler> {
         let kenn = konsens.kennschluessel().map_err(|_| SitzungsFehler::SignierenGescheitert)?;
-        let punkt = schluessel.punkt();
-        let kapselpunkt = schluessel.kapselpunkt();
-        let bytes = ankuendigungsbytes(VERFAHREN, schluessel.epoche(), &kenn, &punkt, &kapselpunkt);
+        let schluessel_epoche = epoche;
+        let bytes = ankuendigungsbytes(VERFAHREN, schluessel_epoche, &kenn, &punkt, &kapselpunkt);
         let signatur = konsens
             .bls
             .sign(&bytes)
@@ -937,7 +953,7 @@ impl Epochenankuendigung {
         let signatur_pq = konsens.pq.signiere(kontext::ANKUENDIGUNG, &bytes);
         Ok(Self {
             verfahren: VERFAHREN,
-            epoche: schluessel.epoche(),
+            epoche: schluessel_epoche,
             punkt,
             kapselpunkt,
             pubkey: kenn.bls,
@@ -1499,6 +1515,12 @@ impl fmt::Debug for Sitzungen {
 }
 
 impl Sitzungen {
+    /// ⚑ **Einen anonymen Einweg-Umschlag öffnen** (getrennte Kenntnis), mit
+    /// dem Epochenschlüssel dieser Sitzungen; siehe [`einweg`].
+    pub fn einweg_oeffnen(&self, pod: PodId, roh: &[u8]) -> Result<(Vec<u8>, einweg::Rueckweg), SitzungsFehler> {
+        einweg::anfrage_oeffnen(&self.eigener, pod, roh)
+    }
+
     /// Neu für eine Epoche.
     pub fn neu(ich: Endpunkt, eigener: Epochenschluessel) -> Self {
         Self {

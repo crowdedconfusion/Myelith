@@ -315,6 +315,10 @@ pub mod kontext {
     pub const ANKUENDIGUNG: &[u8] = b"myelith-ankuendigung";
     /// Festlegung und Aufdeckung der hybriden Saat (E8b).
     pub const SAAT: &[u8] = b"myelith-saat";
+    /// Zusage einer Freigabekette durch ein Gateway (getrennte Kenntnis, G3).
+    pub const FREIGABE: &[u8] = b"myelith-freigabe";
+    /// Eröffnung eines Kanals zu einem Gateway (getrennte Kenntnis, G4).
+    pub const KANAL: &[u8] = b"myelith-kanal";
 }
 
 /// Laenge eines oeffentlichen ML-DSA-87-Schluessels (FIPS 204).

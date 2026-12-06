@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "myl-siegel"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "borsh",
  "chacha20poly1305",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.79.0"
+version = "0.81.0"
 dependencies = [
  "blst",
  "borsh",

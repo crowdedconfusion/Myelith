@@ -400,6 +400,9 @@ pub const PFLICHTAUFTRAEGE_JE_PAAR: usize = 4;
 /// Vorbehalt des abweichenden Teils seines Zwillings wird frei; dessen
 /// Pflichtvorbehalte hängen allein an ihrem eigenen Auftrag.
 pub fn vorbehalt_entscheiden(state: &mut LedgerState, epoche: u64, falsch: &PodId) {
+    // ⚑ Getrennte Kenntnis (2026-12-05): Was der überführte Pod bestätigt
+    //   bekam, zählt nicht für den Anteil der Gateways.
+    crate::getrennt::pod_ueberfuehrt(state, epoche, falsch);
     state.vorbehalte.retain(|v| !(v.epoche == epoche && v.pod == *falsch));
     for v in state.vorbehalte.iter_mut().filter(|v| v.epoche == epoche && v.zwilling == *falsch && v.pflicht.is_none()) {
         v.frei = true;

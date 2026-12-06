@@ -26,6 +26,7 @@
 
 pub mod archiv;
 pub mod einsatz;
+pub mod getrennt;
 pub mod pruefung;
 pub mod saat;
 pub mod stimmsatz;

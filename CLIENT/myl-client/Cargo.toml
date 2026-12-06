@@ -1,6 +1,6 @@
 [package]
 name = "myl-client"
-version = "0.146.1"
+version = "0.147.0"
 edition = "2021"
 rust-version = "1.99"
 description = "Der Nutzer-Client: eine Frage an ein lokales Modell, die Agentenschleife mit Einhaengegrenze, die Einstellungen."
@@ -46,6 +46,8 @@ myl-scan = { path = "../myl-scan", optional = true }
 #   neue Fremdkiste mit: Ihre Abhaengigkeiten baut die Konsole schon.
 myl-module = { path = "../myl-module" }
 myl-types = { path = "../../SHARED_TYPES/myl-types" }
+# Getrennte Kenntnis (2026-12-05): der anonyme Einweg-Umschlag.
+myl-siegel = { path = "../../NETWORKING/myl-siegel" }
 # Speicherorte und Zusage fuer das Mining (`mining`).
 myl-store = { path = "../../STORAGE/myl-store" }
 # Zufall fuer neue Testwallets (`wallet`); dieselbe Fassung wie im Knoten,

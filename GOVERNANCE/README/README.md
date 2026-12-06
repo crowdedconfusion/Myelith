@@ -1,7 +1,7 @@
 # GOVERNANCE: wer was ändern darf (`myl-governance`)
 
-> **Version:** 0.18.0
-> **Datum:** 2026-12-04
+> **Version:** 0.20.0
+> **Datum:** 2026-12-05
 > **Status:** Parameter-Registry mit Rang (änderbar oder Verfassungsrang,
 > technisch durchgesetzt), Invarianten zwischen Parametern,
 > Abstimmungsmechanik und Modellmanifest. **Offen:** die Shadow-Phase und
@@ -127,6 +127,16 @@ richtige Fassung vorhanden und lief nicht.
 Er hat sich beim ersten Lauf bezahlt gemacht, siehe Fund 50.
 
 ## Changelog
+
+### v0.20.0 (2026-12-05): Der Anteil der Gateways ist ein Parameter (`myl-governance` 0.20.0)
+
+- ⚑ `Parameter::Gatewayanteil` (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers), Vorgabe 2 % aus `SHARE_GATEWAYS_BPS`; sechsunddreissig Parameter.
+- `TrainingsAbgabeMax` 1 790 → **1 744**: folgt aus der Formel mit dem Shard-Anteil 76 %, die Herkunftsprobe rechnet nach.
+
+### v0.19.0 (2026-12-05): Das Archivbudget ist ein Parameter (`myl-governance` 0.19.0)
+
+- ⚑ `Parameter::Archivbudget` (änderbar, Vorgabe 20 GiB je berechtigtem Miner, `ARCHIVBUDGET_VORGABE`): Die Kapazität des Archivs ist Berechtigte mal Budget; was der Löschcode darüber hinaus belegen würde, verfällt, die ältesten Abschnitte zuerst. Änderbar wie der Speichersatz, weil es an Plattenpreisen hängt. Herkunft: Konzept Archiv D vom 2026-12-05.
+- Invariante `ArchivbudgetPositiv`: Ein Budget von null liesse jeden Abschnitt verfallen, sobald er gezogen ist. Gleichstand: Die Vorgabe wird gegen `myl_ledger::archiv::ARCHIV_BUDGET_BYTES` geprüft. 35 Parameter.
 
 ### v0.18.0 (2026-12-04): Die Signaturstufe steht ab Genesis auf `Beide` (`myl-governance` 0.18.0)
 

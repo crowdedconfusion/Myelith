@@ -1,7 +1,7 @@
 # GATEWAY: die Tür zum Netzmodell (`myl-gateway`)
 
-> **Version:** 0.18.0
-> **Datum:** 2026-12-04
+> **Version:** 0.19.0
+> **Datum:** 2026-12-05
 > **Status:** Die eigene Tür eines Knotens auf der Rückschleife
 > (Vorgabe `127.0.0.1:4160`): `/v1/models`, `/v1/completions` und
 > `/v1/chat/completions`. Zugang über eine Vollmacht aus einem
@@ -99,6 +99,12 @@ Sitzungen nicht denselben Wert bekommt und eine Bindung nicht
 übertragbar ist.
 
 ## Changelog
+
+### v0.19.0 (2026-12-05): Die Vermittlung bei getrennter Kenntnis (`myl-gateway` 0.19.0)
+
+- ⚑ **`vermittlung`** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): Kanäle der Nutzer aus der Kette; die Anzahlung muss den Prompt decken; je Anfrage eine eigene Freigabekette, deren Wurzel das Gateway unterschreibt; ein Stück geht erst weiter, wenn das vorige bezahlt ist, und freigegeben wird genau, was bezahlt ist; `abzurechnen` nennt je Kanal das höchste Glied.
+- ⚑ **Überzahlung vor dem Hashen abgewiesen** (`Vermittlungsfehler::Ueberzahlt`, `UEBERHANG` ein Stück): Ein Glied weit vorn kostete sonst bis zu 2^16 Hashes umsonst. `Vermittlung::kanaele`.
+- Proben: Eine ganze Anfrage zahlt genau `preis`, jedes Glied der Freigabe trägt beim Pod; fremde Glieder, rückwärts, über die Sperre, zu weit vorn, doppelte Nummer werden abgewiesen.
 
 ### v0.18.0 (2026-12-04): Die Zugangsanfrage nennt den Kennschlüssel (`myl-gateway` 0.18.0)
 

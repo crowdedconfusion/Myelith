@@ -24,7 +24,9 @@ myl-node — ein Myelith-Netzknoten
   --port <zahl>          Port für TCP und QUIC (Vorgabe: 4150)
   --horche <multiaddr>   Horchadresse, mehrfach möglich (ersetzt --port)
   --bootstrap <addr>     Einstiegsknoten mit /p2p/-Anteil, mehrfach möglich
-  --rolle <wort>         teilnehmer (Vorgabe) oder relais
+  --rolle <wort>         teilnehmer (Vorgabe), relais oder gateway (getrennte
+                         Kenntnis; ausschliesslich: kein Erzeugen, Abstimmen,
+                         Shard, Pod; braucht --kontoschluessel und --oeffentlich)
   --oeffentlich <addr>   eigene erreichbare Adresse, für --rolle relais Pflicht
   --relais <addr>        Relais, über das dieser Knoten erreichbar sein will
   --schluessel <datei>   Schlüsseldatei (Vorgabe: knoten.key)
@@ -366,7 +368,7 @@ fn lies_argumente() -> Result<Option<Argumente>, String> {
             "--rolle" => {
                 let t = wert(i)?;
                 konfig.rolle = Rolle::aus_text(&t)
-                    .ok_or_else(|| format!("unbekannte Rolle: {t} (teilnehmer oder relais)"))?;
+                    .ok_or_else(|| format!("unbekannte Rolle: {t} (teilnehmer, relais oder gateway)"))?;
                 i += 2;
             }
             "--oeffentlich" => { konfig.nat.oeffentliche_adressen.push(wert(i)?); i += 2; }
@@ -881,6 +883,9 @@ async fn main() {
     };
 
     eprintln!("myl-node: Peer-Id {}", knoten.peer_id());
+    // Das Konto des Knotens, wie eine Peer-Id genannt: Ein Skript (etwa der
+    // Podlauf mit einem Gateway) braucht es, um es auszustatten.
+    eprintln!("myl-node: Konto {}", knoten.eigenes_konto().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
     // ⚑ **Die Zusage vor allem anderen**: Wer mit einer Zusage startet,
     // deren Unterschrift scheitert, soll das sofort erfahren und nicht
     // einen Knoten haben, der ohne sie laeuft.

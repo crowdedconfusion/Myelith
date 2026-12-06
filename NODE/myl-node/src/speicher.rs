@@ -42,7 +42,19 @@
 //! ```text
 //! Kopf:    "MYLKETTE" (8) | Fassung u16 | Startwert (32)
 //! Satz:    Länge u32 | Borsh(Block) | Prüfsumme u32
+//! Gruppe:  (Länge | 2³¹) u32 | Archivform eines Laufs | Prüfsumme u32
 //! ```
+//!
+//! ⚑ **Der Gruppensatz** (Fassung 3, 2026-12-05, Konzept Archiv, offener
+//! Punkt 2): Beim Kürzen nach der Sperrfrist (H7) gehen aufeinanderfolgende
+//! gekürzte Blöcke in einen Satz, in der Archivform
+//! ([`myl_consensus::archivform`]), höchstens einer Gruppe der Historie
+//! ([`GRUPPE_BLOECKE`]). Ein leerer Block wiegt dann rund 36 statt 122 Byte.
+//! Gelesen wird er wie jeder Satz, nur mit mehr als einem Block; jeder geht
+//! durch dieselbe Prüfung. Gruppiert wird nur, was sich daraus genau so
+//! zurücklesen lässt, wie es einzeln dastünde; Block 1 und die Anker mit
+//! vollem Zertifikat bleiben einzeln. Eine Datei der Fassung 2 ist eine der
+//! Fassung 3 ohne Gruppen und wird weiter gelesen.
 //!
 //! Alles Little-Endian, wie im Rest des Protokolls.
 //!
@@ -145,7 +157,129 @@ pub const MAGIE: &[u8; 8] = b"MYLKETTE";
 ///
 /// Wird hochgezählt, sobald sich die Kodierung ändert. Eine Datei mit
 /// unbekannter Fassung wird **abgewiesen**, nicht geraten.
-pub const FASSUNG: u16 = 2;
+pub const FASSUNG: u16 = 3;
+/// Die vorige Fassung, ohne Gruppensätze; sie liest sich unverändert.
+pub const FASSUNG_OHNE_GRUPPEN: u16 = 2;
+// ⚑ Von 2 auf 3 am 2026-12-05: Gruppensätze. Ein älterer Knoten weist eine
+// Datei der Fassung 3 ab, statt einen Gruppensatz als Block zu lesen.
+
+/// Das oberste Bit des Längenkopfs kennzeichnet einen Gruppensatz.
+const GRUPPE_BIT: u32 = 1 << 31;
+
+/// Höchstens so viele Blöcke je Gruppensatz: eine Gruppe der Historie.
+pub const GRUPPE_BLOECKE: u64 = 1 << myl_types::historie::GRUPPENSTUFE;
+
+/// Eine Stütze des Verweises: erste Höhe und Ort eines Satzes, und wie
+/// viele Blöcke und Sätze vor ihm stehen.
+#[derive(Debug, Clone, Copy)]
+struct Stuetze {
+    hoehe: u64,
+    ort: u64,
+    bloecke: u64,
+    saetze: u64,
+}
+
+/// Ein gelesener Satz: seine Blöcke, die Nutzlast wie auf der Platte, ob
+/// er eine Gruppe ist, und wo der nächste anfängt.
+struct Satz {
+    bloecke: Vec<Block>,
+    nutz: Vec<u8>,
+    gruppe: bool,
+    naechster: u64,
+}
+
+/// Die Blöcke einer Nutzlast; `None`, wenn sie sich nicht liest oder leer
+/// ist.
+fn nutzlast_lesen(nutz: &[u8], gruppe: bool) -> Option<Vec<Block>> {
+    let bloecke = if gruppe {
+        let b = myl_consensus::archivform::dekodieren(nutz)?;
+        // Eine Gruppe trägt mehr als einen Block und höchstens eine Gruppe.
+        (b.len() >= 2 && b.len() as u64 <= GRUPPE_BLOECKE).then_some(b)?
+    } else {
+        vec![borsh::from_slice::<Block>(nutz).ok()?]
+    };
+    Some(bloecke)
+}
+
+/// Schreibt einen Satz in einem Stück: Länge (mit dem Gruppenbit),
+/// Nutzlast, Prüfsumme.
+fn satz_schreiben(aus: &mut impl Write, nutz: &[u8], gruppe: bool) -> std::io::Result<()> {
+    let mut satz = Vec::with_capacity(nutz.len() + 8);
+    let laenge = nutz.len() as u32 | if gruppe { GRUPPE_BIT } else { 0 };
+    satz.extend_from_slice(&laenge.to_le_bytes());
+    satz.extend_from_slice(nutz);
+    satz.extend_from_slice(&pruefsumme(nutz).to_le_bytes());
+    aus.write_all(&satz)
+}
+
+/// Der Kopf einer neuen Datei.
+fn kopf_schreiben(aus: &mut impl Write, startwert: &Hash) -> std::io::Result<()> {
+    aus.write_all(MAGIE)?;
+    aus.write_all(&FASSUNG.to_le_bytes())?;
+    aus.write_all(startwert.as_bytes())
+}
+
+/// Ein Block als einzelner Satz.
+fn block_schreiben(aus: &mut impl Write, block: &Block) -> std::io::Result<()> {
+    let nutz = borsh::to_vec(block)?;
+    satz_schreiben(aus, &nutz, false)
+}
+
+/// Warum das Kopieren von Sätzen scheiterte.
+enum Kopierfehler {
+    Lesen(SpeicherFehler),
+    Schreiben(std::io::Error),
+}
+
+/// ⚑ **Ein Lauf gekürzter Blöcke für einen Gruppensatz** (Fassung 3):
+/// aufeinanderfolgende Höhen innerhalb einer Gruppe der Historie.
+#[derive(Default)]
+struct Lauf {
+    bloecke: Vec<Block>,
+    /// Wie viele sich ändern, wenn der Lauf eine Gruppe wird: gekürzt oder
+    /// bisher einzeln.
+    neu_als_gruppe: u64,
+    /// Wie viele sich ändern, wenn er einzeln bleibt: gekürzt oder bisher
+    /// in einer Gruppe.
+    neu_einzeln: u64,
+}
+
+impl Lauf {
+    /// Ob Höhe `h` den Lauf fortsetzt.
+    fn passt(&self, h: u64) -> bool {
+        self.bloecke.last().is_none_or(|l| {
+            l.header.height + 1 == h && !h.is_multiple_of(GRUPPE_BLOECKE) && (self.bloecke.len() as u64) < GRUPPE_BLOECKE
+        })
+    }
+
+    fn aufnehmen(&mut self, block: Block, gekuerzt: bool, aus_gruppe: bool) {
+        self.neu_als_gruppe += u64::from(gekuerzt || !aus_gruppe);
+        self.neu_einzeln += u64::from(gekuerzt || aus_gruppe);
+        self.bloecke.push(block);
+    }
+
+    /// Schreibt den Lauf und leert ihn: als Gruppensatz, wenn er sich aus
+    /// der Archivform genau so zurückliest, sonst Block für Block. Gibt
+    /// zurück, wie viele Blöcke sich gegenüber der Datei änderten.
+    fn schreiben(&mut self, aus: &mut impl Write) -> std::io::Result<u64> {
+        let bloecke = std::mem::take(&mut self.bloecke);
+        let neu_als_gruppe = std::mem::take(&mut self.neu_als_gruppe);
+        let neu_einzeln = std::mem::take(&mut self.neu_einzeln);
+        if bloecke.len() >= 2 {
+            let nutz = myl_consensus::archivform::kodieren(&bloecke);
+            if nutz.len() <= MAX_SATZ_BYTES as usize
+                && myl_consensus::archivform::dekodieren(&nutz).as_ref() == Some(&bloecke)
+            {
+                satz_schreiben(aus, &nutz, true)?;
+                return Ok(neu_als_gruppe);
+            }
+        }
+        for b in &bloecke {
+            block_schreiben(aus, b)?;
+        }
+        Ok(neu_einzeln)
+    }
+}
 // ⚑ Von 1 auf 2 am 2026-08-27: Der Blockkopf trägt seither ein
 // **Höhenfeld**, und damit ändert sich die Borsh-Kodierung jedes Satzes.
 // Eine Datei der alten Fassung würde beim Lesen nicht scheitern, sondern
@@ -291,14 +425,17 @@ pub struct Kettenspeicher {
     /// ⚠️ Nach [`Self::kuerzen_nach`] stehen hinter dem Schnitt neue Bytes,
     /// und ein Puffer mit den alten wäre falsch.
     leser_ort: u64,
-    /// Höhe und Ort jedes [`STUETZABSTAND`]-ten Satzes, in
+    /// Jeder [`STUETZABSTAND`]-te Satz und jeder Gruppensatz, in
     /// Dateireihenfolge (siehe Modulkopf).
-    stuetzen: Vec<(u64, u64)>,
+    stuetzen: Vec<Stuetze>,
     /// Die kleinste Höhe der Datei.
     kleinste: Option<u64>,
     /// Die Länge der Datei, also der Anfang des nächsten Satzes.
     laenge: u64,
+    /// Wie viele Blöcke die Datei führt.
     geschrieben: u64,
+    /// Wie viele Sätze; ein Gruppensatz zählt einmal.
+    saetze: u64,
 }
 
 /// Kein gültiger Ort: Der nächste Lesezugriff springt.
@@ -366,6 +503,7 @@ impl Kettenspeicher {
                     kleinste: None,
                     laenge: KOPF_BYTES,
                     geschrieben: 0,
+                    saetze: 0,
                 },
                 Wiederanlauf {
                     anzahl: 0,
@@ -393,7 +531,7 @@ impl Kettenspeicher {
             });
         }
         let fassung = u16::from_le_bytes([kopf[8], kopf[9]]);
-        if fassung != FASSUNG {
+        if fassung != FASSUNG && fassung != FASSUNG_OHNE_GRUPPEN {
             return Err(SpeicherFehler::FremdeFassung {
                 pfad: pfad.to_path_buf(),
                 gefunden: fassung,
@@ -411,18 +549,21 @@ impl Kettenspeicher {
         }
 
         // Sätze lesen, bis einer abbricht.
-        let mut stuetzen: Vec<(u64, u64)> = Vec::new();
+        let mut stuetzen: Vec<Stuetze> = Vec::new();
         let mut kleinste: Option<u64> = None;
         let mut pos = KOPF_BYTES;
         let mut gueltig_bis = pos;
         let mut nummer = 0u64;
+        let mut bloecke = 0u64;
         let mut laengenkopf = [0u8; 4];
         let mut pruefkopf = [0u8; 4];
         loop {
             if leser.read_exact(&mut laengenkopf).is_err() {
                 break;
             }
-            let laenge = u32::from_le_bytes(laengenkopf);
+            let kopf = u32::from_le_bytes(laengenkopf);
+            let gruppe = kopf & GRUPPE_BIT != 0 && fassung == FASSUNG;
+            let laenge = if gruppe { kopf & !GRUPPE_BIT } else { kopf };
             // Ein unsinniger Längenkopf ist ein Abbruch, keine
             // Speicheranforderung.
             if laenge == 0 || laenge > MAX_SATZ_BYTES {
@@ -438,16 +579,18 @@ impl Kettenspeicher {
             if pruefsumme(&nutz) != u32::from_le_bytes(pruefkopf) {
                 break;
             }
-            let block: Block =
-                borsh::from_slice(&nutz).map_err(|_| SpeicherFehler::UnlesbarerSatz {
-                    pfad: pfad.to_path_buf(),
-                    nummer,
-                })?;
-            if nummer.is_multiple_of(STUETZABSTAND) {
-                stuetzen.push((block.header.height, pos));
+            let satz = nutzlast_lesen(&nutz, gruppe).ok_or_else(|| SpeicherFehler::UnlesbarerSatz {
+                pfad: pfad.to_path_buf(),
+                nummer,
+            })?;
+            if nummer.is_multiple_of(STUETZABSTAND) || gruppe {
+                stuetzen.push(Stuetze { hoehe: satz[0].header.height, ort: pos, bloecke, saetze: nummer });
             }
-            kleinste = Some(kleinste.map_or(block.header.height, |k: u64| k.min(block.header.height)));
+            for b in &satz {
+                kleinste = Some(kleinste.map_or(b.header.height, |k: u64| k.min(b.header.height)));
+            }
             nummer += 1;
+            bloecke += satz.len() as u64;
             pos += 4 + laenge as u64 + 4;
             gueltig_bis = pos;
         }
@@ -463,7 +606,7 @@ impl Kettenspeicher {
         // ungekürzte Datei wäre gleich wieder falsch.
         let lesegriff = BufReader::new(File::open(pfad).map_err(fehler)?);
 
-        let anzahl = nummer;
+        let anzahl = bloecke;
         Ok((
             Self {
                 pfad: pfad.to_path_buf(),
@@ -475,6 +618,7 @@ impl Kettenspeicher {
                 kleinste,
                 laenge: gueltig_bis,
                 geschrieben: anzahl,
+                saetze: nummer,
             },
             Wiederanlauf {
                 anzahl,
@@ -500,9 +644,7 @@ impl Kettenspeicher {
         // zurecht, aber ein Satz, der gar nicht erst halb entsteht, ist
         // besser als einer, der sauber verworfen wird.
         let mut satz = Vec::with_capacity(nutz.len() + 8);
-        satz.extend_from_slice(&(nutz.len() as u32).to_le_bytes());
-        satz.extend_from_slice(&nutz);
-        satz.extend_from_slice(&pruefsumme(&nutz).to_le_bytes());
+        satz_schreiben(&mut satz, &nutz, false).map_err(fehler)?;
         // ⚑ **Nach einem Schreibfehler wird die Länge nachgeschlagen,
         // nicht fortgeschrieben.** `write_all` kann mitten im Satz
         // scheitern, und dann stehen schon Bytes in der Datei. Wer
@@ -519,12 +661,13 @@ impl Kettenspeicher {
         // Der Verweis wird **nach** dem gelungenen Schreiben gesetzt.
         // Andersherum zeigte er nach einem Schreibfehler auf eine
         // Stelle, an der nichts steht.
-        if self.geschrieben.is_multiple_of(STUETZABSTAND) {
-            self.stuetzen.push((block.header.height, self.laenge));
+        if self.saetze.is_multiple_of(STUETZABSTAND) {
+            self.stuetzen.push(Stuetze { hoehe: block.header.height, ort: self.laenge, bloecke: self.geschrieben, saetze: self.saetze });
         }
         self.kleinste = Some(self.kleinste.map_or(block.header.height, |k| k.min(block.header.height)));
         self.laenge += satz.len() as u64;
         self.geschrieben += 1;
+        self.saetze += 1;
         Ok(())
     }
 
@@ -533,16 +676,16 @@ impl Kettenspeicher {
     ///
     /// Geht über den **Lesegriff**, verschiebt die Schreibstelle also
     /// nicht (siehe Modulkopf).
-    fn satz_und_naechster(&mut self, ort: u64) -> Result<(Block, u64), SpeicherFehler> {
+    fn satz_und_naechster(&mut self, ort: u64) -> Result<Satz, SpeicherFehler> {
         let ergebnis = self.satz_lesen(ort);
         self.leser_ort = match &ergebnis {
-            Ok((_, naechster)) => *naechster,
+            Ok(s) => s.naechster,
             Err(_) => NIRGENDS,
         };
         ergebnis
     }
 
-    fn satz_lesen(&mut self, ort: u64) -> Result<(Block, u64), SpeicherFehler> {
+    fn satz_lesen(&mut self, ort: u64) -> Result<Satz, SpeicherFehler> {
         let unlesbar = || SpeicherFehler::SatzNichtLesbar {
             pfad: self.pfad.clone(),
             ort,
@@ -556,7 +699,9 @@ impl Kettenspeicher {
         self.leser
             .read_exact(&mut laengenkopf)
             .map_err(|_| unlesbar())?;
-        let laenge = u32::from_le_bytes(laengenkopf);
+        let kopf = u32::from_le_bytes(laengenkopf);
+        let gruppe = kopf & GRUPPE_BIT != 0;
+        let laenge = kopf & !GRUPPE_BIT;
         // Dieselbe Schranke wie beim Öffnen: Ein gekipptes Bit im
         // Längenkopf darf keine Speicheranforderung werden.
         if laenge == 0 || laenge > MAX_SATZ_BYTES {
@@ -571,8 +716,8 @@ impl Kettenspeicher {
         if pruefsumme(&nutz) != u32::from_le_bytes(pruefkopf) {
             return Err(unlesbar());
         }
-        let block = borsh::from_slice(&nutz).map_err(|_| unlesbar())?;
-        Ok((block, ort + 4 + u64::from(laenge) + 4))
+        let bloecke = nutzlast_lesen(&nutz, gruppe).ok_or_else(unlesbar)?;
+        Ok(Satz { bloecke, nutz, gruppe, naechster: ort + 4 + u64::from(laenge) + 4 })
     }
 
     /// Reicht jeden Satz **in Dateireihenfolge** einmal an `f`.
@@ -590,9 +735,9 @@ impl Kettenspeicher {
     ) -> Result<(), SpeicherFehler> {
         let mut ort = KOPF_BYTES;
         while ort < self.laenge {
-            let (block, naechster) = self.satz_und_naechster(ort)?;
-            f(block);
-            ort = naechster;
+            let satz = self.satz_und_naechster(ort)?;
+            satz.bloecke.into_iter().for_each(&mut f);
+            ort = satz.naechster;
         }
         Ok(())
     }
@@ -641,22 +786,25 @@ impl Kettenspeicher {
         if ab > bis || self.stuetzen.is_empty() {
             return Ok(Vec::new());
         }
-        let i = self.stuetzen.partition_point(|&(h, _)| h <= ab);
-        let mut ort = if i == 0 { KOPF_BYTES } else { self.stuetzen[i - 1].1 };
-        let grenze = 2 * STUETZABSTAND + (bis - ab).min(STUETZABSTAND * 64) + 1;
+        let i = self.stuetzen.partition_point(|s| s.hoehe <= ab);
+        let mut ort = if i == 0 { KOPF_BYTES } else { self.stuetzen[i - 1].ort };
+        // Gezählt in Blöcken; ein Gruppensatz zählt mit seinen Blöcken.
+        let grenze = 2 * STUETZABSTAND + GRUPPE_BLOECKE + (bis - ab).min(STUETZABSTAND * 64) + 1;
         let mut gefunden: BTreeMap<u64, Block> = BTreeMap::new();
         let mut gelesen = 0u64;
-        while ort < self.laenge && gelesen < grenze {
-            let (block, naechster) = self.satz_und_naechster(ort)?;
-            let h = block.header.height;
-            if h > bis && !gefunden.is_empty() {
-                break;
+        'saetze: while ort < self.laenge && gelesen < grenze {
+            let satz = self.satz_und_naechster(ort)?;
+            ort = satz.naechster;
+            for block in satz.bloecke {
+                let h = block.header.height;
+                if h > bis && !gefunden.is_empty() {
+                    break 'saetze;
+                }
+                if (ab..=bis).contains(&h) {
+                    gefunden.insert(h, block);
+                }
+                gelesen += 1;
             }
-            if (ab..=bis).contains(&h) {
-                gefunden.insert(h, block);
-            }
-            ort = naechster;
-            gelesen += 1;
         }
         Ok(gefunden.into_values().collect())
     }
@@ -669,28 +817,44 @@ impl Kettenspeicher {
     /// Sätze zurück.
     pub fn kuerzen_nach(&mut self, hoehe: u64) -> Result<u64, SpeicherFehler> {
         let fehler = |e: std::io::Error, pfad: &Path| SpeicherFehler::Datei { pfad: pfad.to_path_buf(), grund: e.to_string() };
-        let i = self.stuetzen.partition_point(|&(h, _)| h <= hoehe);
-        let (mut ort, mut nummer) = if i == 0 { (KOPF_BYTES, 0) } else { (self.stuetzen[i - 1].1, (i as u64 - 1) * STUETZABSTAND) };
+        let i = self.stuetzen.partition_point(|s| s.hoehe <= hoehe);
+        let (mut ort, mut bloecke, mut saetze) = match i {
+            0 => (KOPF_BYTES, 0, 0),
+            _ => {
+                let s = self.stuetzen[i - 1];
+                (s.ort, s.bloecke, s.saetze)
+            }
+        };
+        // Ein Gruppensatz, der über `hoehe` reicht, fällt ganz; was er an
+        // oder unter ihr trug, wird danach einzeln wieder angehängt.
+        let mut rest = Vec::new();
         while ort < self.laenge {
-            let (block, naechster) = self.satz_und_naechster(ort)?;
-            if block.header.height > hoehe {
+            let satz = self.satz_und_naechster(ort)?;
+            if satz.bloecke.iter().any(|b| b.header.height > hoehe) {
+                rest = satz.bloecke.into_iter().filter(|b| b.header.height <= hoehe).collect();
                 break;
             }
-            ort = naechster;
-            nummer += 1;
+            ort = satz.naechster;
+            bloecke += satz.bloecke.len() as u64;
+            saetze += 1;
         }
         if ort >= self.laenge {
             return Ok(0);
         }
-        let entfernt = self.geschrieben.saturating_sub(nummer);
+        let entfernt = self.geschrieben.saturating_sub(bloecke);
         self.datei.set_len(ort).map_err(|e| fehler(e, &self.pfad))?;
         self.datei.seek(SeekFrom::End(0)).map_err(|e| fehler(e, &self.pfad))?;
         self.datei.flush().map_err(|e| fehler(e, &self.pfad))?;
-        self.stuetzen.retain(|&(_, o)| o < ort);
+        self.stuetzen.retain(|s| s.ort < ort);
         self.laenge = ort;
-        self.geschrieben = nummer;
+        self.geschrieben = bloecke;
+        self.saetze = saetze;
         self.leser_ort = NIRGENDS;
-        Ok(entfernt)
+        let wieder = rest.len() as u64;
+        for b in &rest {
+            self.anhaengen(b)?;
+        }
+        Ok(entfernt - wieder)
     }
 
     /// Die Länge der Datei in Bytes.
@@ -701,8 +865,8 @@ impl Kettenspeicher {
     /// Wie viele Bytes nach der Höhe `hoehe` ungefähr folgen: ab der ersten
     /// Stütze über ihr. Unterschätzt um höchstens einen Stützabstand.
     pub fn bytes_nach(&self, hoehe: u64) -> u64 {
-        let i = self.stuetzen.partition_point(|&(h, _)| h <= hoehe);
-        self.stuetzen.get(i).map_or(0, |&(_, ort)| self.laenge.saturating_sub(ort))
+        let i = self.stuetzen.partition_point(|s| s.hoehe <= hoehe);
+        self.stuetzen.get(i).map_or(0, |s| self.laenge.saturating_sub(s.ort))
     }
 
     /// **Verdichten, erster Schritt**: Kopf und alle Sätze über `nach` in
@@ -722,24 +886,23 @@ impl Kettenspeicher {
             grund: e.to_string(),
         };
         let mut aus = std::io::BufWriter::new(File::create(&ziel).map_err(fehler)?);
-        aus.write_all(MAGIE).map_err(fehler)?;
-        aus.write_all(&FASSUNG.to_le_bytes()).map_err(fehler)?;
-        aus.write_all(self.startwert.as_bytes()).map_err(fehler)?;
+        kopf_schreiben(&mut aus, &self.startwert).map_err(fehler)?;
         let mut ort = KOPF_BYTES;
         let mut behalten = 0u64;
         while ort < self.laenge {
-            let (block, naechster) = self.satz_und_naechster(ort)?;
-            if block.header.height > nach {
-                let nutz = borsh::to_vec(&block).map_err(|e| SpeicherFehler::Datei {
-                    pfad: ziel.clone(),
-                    grund: e.to_string(),
-                })?;
-                aus.write_all(&(nutz.len() as u32).to_le_bytes()).map_err(fehler)?;
-                aus.write_all(&nutz).map_err(fehler)?;
-                aus.write_all(&pruefsumme(&nutz).to_le_bytes()).map_err(fehler)?;
+            let satz = self.satz_und_naechster(ort)?;
+            ort = satz.naechster;
+            // Ein Gruppensatz ganz über `nach` bleibt, wie er ist; sonst
+            // einzeln, was über `nach` liegt.
+            if satz.gruppe && satz.bloecke.iter().all(|b| b.header.height > nach) {
+                satz_schreiben(&mut aus, &satz.nutz, true).map_err(fehler)?;
+                behalten += satz.bloecke.len() as u64;
+                continue;
+            }
+            for block in satz.bloecke.iter().filter(|b| b.header.height > nach) {
+                block_schreiben(&mut aus, block).map_err(fehler)?;
                 behalten += 1;
             }
-            ort = naechster;
         }
         let datei = aus.into_inner().map_err(|e| fehler(e.into_error()))?;
         datei.sync_all().map_err(fehler)?;
@@ -761,34 +924,40 @@ impl Kettenspeicher {
             grund: e.to_string(),
         };
         let mut aus = std::io::BufWriter::new(File::create(&ziel).map_err(fehler)?);
-        aus.write_all(MAGIE).map_err(fehler)?;
-        aus.write_all(&FASSUNG.to_le_bytes()).map_err(fehler)?;
-        aus.write_all(self.startwert.as_bytes()).map_err(fehler)?;
+        kopf_schreiben(&mut aus, &self.startwert).map_err(fehler)?;
         let mut ort = KOPF_BYTES;
         let mut geaendert = 0u64;
+        let mut lauf = Lauf::default();
         while ort < self.laenge {
-            let (block, naechster) = self.satz_und_naechster(ort)?;
-            // ⚑ Block 1 bleibt voll: Ein Netz, das seinen Erzeuger lernt,
-            //   lernt ihn samt ML-DSA-Schlüssel aus ihm.
-            let block = if block.header.height <= bis && block.header.height > 1 {
+            let satz = self.satz_und_naechster(ort)?;
+            ort = satz.naechster;
+            for block in satz.bloecke {
+                let h = block.header.height;
+                // ⚑ Block 1 bleibt voll: Ein Netz, das seinen Erzeuger lernt,
+                //   lernt ihn samt ML-DSA-Schlüssel aus ihm.
+                if h > bis || h <= 1 {
+                    geaendert += lauf.schreiben(&mut aus).map_err(fehler)?;
+                    block_schreiben(&mut aus, &block).map_err(fehler)?;
+                    continue;
+                }
                 let voll = block.header.pruefpunkt.as_ref().is_some_and(|z| anker(z.hoehe));
                 let kurz = block.gekuerzt_mit(voll);
-                if kurz != block {
-                    geaendert += 1;
+                let anders = kurz != block;
+                // ⚑ Ein Anker mit vollem Zertifikat bleibt ein einzelner
+                //   Satz: Die Archivform hält nur die gekürzte Form.
+                if voll {
+                    geaendert += lauf.schreiben(&mut aus).map_err(fehler)?;
+                    geaendert += u64::from(anders);
+                    block_schreiben(&mut aus, &kurz).map_err(fehler)?;
+                    continue;
                 }
-                kurz
-            } else {
-                block
-            };
-            let nutz = borsh::to_vec(&block).map_err(|e| SpeicherFehler::Datei {
-                pfad: ziel.clone(),
-                grund: e.to_string(),
-            })?;
-            aus.write_all(&(nutz.len() as u32).to_le_bytes()).map_err(fehler)?;
-            aus.write_all(&nutz).map_err(fehler)?;
-            aus.write_all(&pruefsumme(&nutz).to_le_bytes()).map_err(fehler)?;
-            ort = naechster;
+                if !lauf.passt(h) {
+                    geaendert += lauf.schreiben(&mut aus).map_err(fehler)?;
+                }
+                lauf.aufnehmen(kurz, anders, satz.gruppe);
+            }
         }
+        geaendert += lauf.schreiben(&mut aus).map_err(fehler)?;
         let datei = aus.into_inner().map_err(|e| fehler(e.into_error()))?;
         datei.sync_all().map_err(fehler)?;
         if geaendert == 0 {
@@ -828,38 +997,36 @@ impl Kettenspeicher {
         };
         let (mut vorne, _) = Self::oeffnen(archiv, self.startwert)?;
         let mut aus = std::io::BufWriter::new(File::create(&ziel).map_err(fehler)?);
-        aus.write_all(MAGIE).map_err(fehler)?;
-        aus.write_all(&FASSUNG.to_le_bytes()).map_err(fehler)?;
-        aus.write_all(self.startwert.as_bytes()).map_err(fehler)?;
-        let mut eingefuegt = 0u64;
-        let schreiben = |block: &Block, aus: &mut std::io::BufWriter<File>| -> Result<(), SpeicherFehler> {
-            let nutz = borsh::to_vec(block).map_err(|e| SpeicherFehler::Datei { pfad: ziel.clone(), grund: e.to_string() })?;
-            aus.write_all(&(nutz.len() as u32).to_le_bytes())
-                .and_then(|()| aus.write_all(&nutz))
-                .and_then(|()| aus.write_all(&pruefsumme(&nutz).to_le_bytes()))
-                .map_err(|e| SpeicherFehler::Datei { pfad: ziel.clone(), grund: e.to_string() })
-        };
-        let mut ergebnis = Ok(());
-        vorne.fuer_jeden_satz(|b| {
-            if ergebnis.is_ok() {
-                ergebnis = schreiben(&b, &mut aus);
-                eingefuegt += 1;
-            }
+        kopf_schreiben(&mut aus, &self.startwert).map_err(fehler)?;
+        // Satz für Satz, wie er dasteht: Gruppen bleiben Gruppen.
+        let eingefuegt = vorne.saetze_kopieren(&mut aus).map_err(|e| match e {
+            Kopierfehler::Lesen(f) => f,
+            Kopierfehler::Schreiben(e) => fehler(e),
         })?;
-        ergebnis?;
-        let mut ergebnis = Ok(());
-        self.fuer_jeden_satz(|b| {
-            if ergebnis.is_ok() {
-                ergebnis = schreiben(&b, &mut aus);
-            }
+        self.saetze_kopieren(&mut aus).map_err(|e| match e {
+            Kopierfehler::Lesen(f) => f,
+            Kopierfehler::Schreiben(e) => fehler(e),
         })?;
-        ergebnis?;
         let datei = aus.into_inner().map_err(|e| fehler(e.into_error()))?;
         datei.sync_all().map_err(fehler)?;
         drop(vorne);
         self.verdichten_abschliessen()?;
         let _ = std::fs::remove_file(archiv);
         Ok(eingefuegt)
+    }
+
+    /// Schreibt jeden Satz unverändert nach `aus`; gibt die Zahl der Blöcke
+    /// zurück.
+    fn saetze_kopieren(&mut self, aus: &mut impl Write) -> Result<u64, Kopierfehler> {
+        let mut ort = KOPF_BYTES;
+        let mut bloecke = 0u64;
+        while ort < self.laenge {
+            let satz = self.satz_und_naechster(ort).map_err(Kopierfehler::Lesen)?;
+            satz_schreiben(aus, &satz.nutz, satz.gruppe).map_err(Kopierfehler::Schreiben)?;
+            bloecke += satz.bloecke.len() as u64;
+            ort = satz.naechster;
+        }
+        Ok(bloecke)
     }
 
     /// Wie viele Stützen der Verweis hält; für die Probe von Fund 625.
@@ -1056,6 +1223,106 @@ mod tests {
         assert_eq!(w.anzahl, 1001);
         let alle = s.alle_saetze().expect("lesen");
         assert_eq!(alle, (2001..=3001).map(block).collect::<Vec<_>>());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// ⚑ **Gekürzte Läufe werden Gruppensätze** (Fassung 3, offener Punkt
+    /// 2): Block 1 und alles über `bis` bleiben einzeln, darunter je Gruppe
+    /// der Historie ein Satz. Dieselben gekürzten Blöcke kommen zurück,
+    /// auch einzeln und über die Grenzen der Sätze; die Datei ist viel
+    /// kleiner, ein zweites Kürzen ändert nichts. Zurückrollen mitten in
+    /// eine Gruppe, Verdichten mitten in einer und das Einfügen vorne
+    /// behalten genau, was sie sollen.
+    #[test]
+    fn gekuerzte_laeufe_werden_gruppensaetze() {
+        let d = tempdir("gruppen");
+        let p = d.join("kette.log");
+        // Verkettet wie in einer echten Kette, sonst schriebe die Archivform
+        // jeden Block roh.
+        let mut kette: Vec<Block> = Vec::new();
+        for h in 1..=3001u64 {
+            let mut b = block(h);
+            b.header.prev_block_hash = kette.last().map_or(startwert(), Block::hash);
+            b.header.slot = h;
+            kette.push(b);
+        }
+        let block = |h: u64| kette[(h - 1) as usize].clone();
+        let (mut s, _) = Kettenspeicher::oeffnen(&p, startwert()).expect("öffnen");
+        for h in 1..=3000 {
+            s.anhaengen(&block(h)).expect("anhängen");
+        }
+        // Was die Blöcke 2 bis 2500 einzeln gekürzt wögen, und was die vollen
+        // darüber wiegen.
+        let satz = |b: &Block| borsh::to_vec(b).expect("kodieren").len() as u64 + 8;
+        let einzeln_gekuerzt: u64 = (2..=2500).map(|h| satz(&block(h).gekuerzt())).sum();
+        let rest: u64 = KOPF_BYTES + satz(&block(1)) + (2501..=3000).map(|h| satz(&block(h))).sum::<u64>();
+        assert_eq!(s.kuerzen_vorbereiten(2500, |_| false).expect("kürzen"), 2499);
+        s.verdichten_abschliessen().expect("abschliessen");
+        let gruppiert = s.laenge() - rest;
+        assert!(gruppiert * 3 < einzeln_gekuerzt * 2, "gruppiert {gruppiert} Byte, einzeln {einzeln_gekuerzt}");
+        let soll: Vec<Block> = (1..=3000).map(|h| if (2..=2500).contains(&h) { block(h).gekuerzt() } else { block(h) }).collect();
+        // Sätze: Block 1, Gruppen 2..=1023, 1024..=2047, 2048..=2500, dann 500 einzeln.
+        let (_, w) = Kettenspeicher::oeffnen(&p, startwert()).expect("wieder öffnen");
+        assert_eq!(w.anzahl, 3000);
+        assert_eq!(s.saetze, 1 + 3 + 500);
+        assert_eq!(s.alle_saetze().expect("lesen"), soll);
+        assert_eq!(s.bloecke_ab(1020, 1030).expect("lesen"), soll[1019..1030].to_vec(), "über eine Satzgrenze");
+        assert_eq!(s.block_bei(1).expect("lesen"), Some(block(1)), "Block 1 bleibt voll");
+        assert_eq!(s.block_bei(2600).expect("lesen"), Some(block(2600)));
+        assert_eq!(s.kuerzen_vorbereiten(2500, |_| false).expect("kürzen"), 0, "zweimal gekürzt ist einmal gekürzt");
+
+        // Zurückrollen mitten in die dritte Gruppe: was darunter lag, bleibt.
+        assert_eq!(s.kuerzen_nach(2100).expect("zurückrollen"), 900);
+        assert_eq!(s.bloecke(), 2100);
+        s.anhaengen(&block(2101)).expect("weiter");
+        let (mut s, w) = Kettenspeicher::oeffnen(&p, startwert()).expect("wieder öffnen");
+        assert_eq!(w.anzahl, 2101);
+        let mut erwartet = soll[..2100].to_vec();
+        erwartet.push(block(2101));
+        assert_eq!(s.alle_saetze().expect("lesen"), erwartet);
+
+        // Verdichten mitten in der zweiten Gruppe.
+        assert_eq!(s.verdichten_vorbereiten(1500).expect("verdichten"), 601);
+        s.verdichten_abschliessen().expect("abschliessen");
+        assert_eq!(s.alle_saetze().expect("lesen"), erwartet[1500..].to_vec());
+
+        // Vorne einfügen behält die Gruppen des Archivs.
+        let q = d.join("archiv.log");
+        let (mut a, _) = Kettenspeicher::oeffnen(&q, startwert()).expect("öffnen");
+        for b in &soll[..1500] {
+            a.anhaengen(b).expect("anhängen");
+        }
+        a.kuerzen_vorbereiten(1500, |_| false).expect("kürzen");
+        a.verdichten_abschliessen().expect("abschliessen");
+        let gruppen = a.saetze;
+        drop(a);
+        assert_eq!(s.vorne_einfuegen(&q).expect("einfügen"), 1500);
+        assert_eq!(s.alle_saetze().expect("lesen"), erwartet);
+        assert!(s.saetze < 1500 + 601 && gruppen < 10, "die Gruppen gingen verloren");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// ⛔️ **Eine Datei der Fassung 2 liest sich weiter**, und ein Längenkopf
+    /// mit dem Gruppenbit ist dort ein Abbruch, kein Gruppensatz.
+    #[test]
+    fn eine_datei_der_fassung_2_liest_sich_weiter() {
+        let d = tempdir("fassung2");
+        let p = d.join("kette.log");
+        let (mut s, _) = Kettenspeicher::oeffnen(&p, startwert()).expect("öffnen");
+        for h in 1..=5 {
+            s.anhaengen(&block(h)).expect("anhängen");
+        }
+        drop(s);
+        let mut roh = std::fs::read(&p).expect("lesen");
+        roh[8..10].copy_from_slice(&FASSUNG_OHNE_GRUPPEN.to_le_bytes());
+        let laenge = roh.len();
+        let mut fremd = Vec::new();
+        satz_schreiben(&mut fremd, &myl_consensus::archivform::kodieren(&[block(6), block(7)]), true).expect("Satz");
+        roh.extend_from_slice(&fremd);
+        std::fs::write(&p, &roh).expect("schreiben");
+        let (mut s, w) = Kettenspeicher::oeffnen(&p, startwert()).expect("öffnen");
+        assert_eq!((w.anzahl, w.abgeschnitten), (5, (roh.len() - laenge) as u64));
+        assert_eq!(s.alle_saetze().expect("lesen"), (1..=5).map(block).collect::<Vec<_>>());
         std::fs::remove_dir_all(&d).ok();
     }
 

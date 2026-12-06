@@ -1805,12 +1805,13 @@ impl Kette {
         }
     }
 
-    /// **Die Teilwurzel, die eine Kopie nennt** (Stufe A7): `None`, wenn
-    /// `wer` nicht Kopie ist, schon genannt hat, die Wurzel schon gilt oder
-    /// Blöcke fehlen.
+    /// **Die Teilwurzel, die ein Mitglied des Gremiums nennt** (Stufe A7;
+    /// seit 2026-12-05 Kopien und Splitter): `None`, wenn `wer` nicht im
+    /// Gremium ist, schon genannt hat, die Wurzel schon gilt oder Blöcke
+    /// fehlen.
     pub fn teilwurzel_anweisung(&mut self, wer: &myl_types::ids::MinerId) -> Option<Anweisung> {
         let a = &self.zustand.archiv;
-        if !a.ist_kopie(wer) || a.teilwurzel.is_some() || a.teil_ab == a.teil_bis || a.teilstimmen.contains_key(wer) {
+        if !a.im_teilgremium(wer) || a.teilwurzel.is_some() || a.teil_ab == a.teil_bis || a.teilstimmen.contains_key(wer) {
             return None;
         }
         let w = self.gruppenwurzeln()?;
@@ -4304,6 +4305,9 @@ impl Kette {
             treasury_eingang,
             crate::archiv::WARTE_EPOCHEN,
         );
+        // ⚑ **Getrennte Kenntnis** (2026-12-05): Gegenrechnung der vorigen
+        //   Epoche, Topf der Gateways nach der Streitfrist.
+        let _ = myl_ledger::getrennt::epoche_abschliessen(zustand, alte_epoche, myl_ledger::einsatz::SPERRFRIST_EPOCHEN);
         // ⚑ **Stufe 2 wird gezogen, und zwar hier** (Punkt 45, Fund
         // 114). Vorher lief sie in keinem Knoten, und `p` aus Anhang
         // B.1 war null. Gezogen wird aus den **bezeugten** Bündeln,
@@ -4760,8 +4764,9 @@ impl Kette {
                 Anweisung::ArchivBelegen { bloecke, beweise } => {
                     let _ = myl_ledger::archiv::archiv_belegen(zustand, &absender, bloecke, beweise);
                 }
-                // ⚑ **Splitter** (Stufe A7): Kopien nennen die Teilwurzel,
-                //   Splitter belegen ihre Teile dagegen.
+                // ⚑ **Splitter** (Stufe A7): Das Gremium (Kopien und
+                //   Splitter) nennt die Teilwurzel, Splitter belegen ihre
+                //   Teile dagegen.
                 Anweisung::ArchivTeilwurzel { wurzel, bytes } => {
                     let _ = myl_ledger::archiv::teilwurzel_nennen(zustand, &absender, *wurzel, *bytes);
                 }
@@ -4771,6 +4776,26 @@ impl Kette {
                 // ⚑ Der Beleg eines alten Teils (C2, 2026-12-05).
                 Anweisung::ArchivAltteilBelegen { grenze, stueck, beweis } => {
                     let _ = myl_ledger::archiv::altteil_belegen(zustand, &absender, *grenze, stueck, beweis);
+                }
+                // ⚑ **Getrennte Kenntnis** (2026-12-05): Gateways, Kanäle,
+                //   Freigaben (`myl_ledger::getrennt`).
+                Anweisung::GatewayAnmelden { schluessel, netzadresse } => {
+                    let _ = myl_ledger::getrennt::gateway_anmelden(zustand, &absender, schluessel, *netzadresse);
+                }
+                Anweisung::KanalEroeffnen { eroeffnung } => {
+                    let _ = myl_ledger::getrennt::kanal_eroeffnen(zustand, &absender, eroeffnung);
+                }
+                Anweisung::KanalAbrechnen { sitzung, epoche, index, glied } => {
+                    let _ = myl_ledger::getrennt::kanal_abrechnen(zustand, &absender, sitzung, *epoche, *index, glied);
+                }
+                Anweisung::KanalSchliessen { sitzung } => {
+                    let _ = myl_ledger::getrennt::kanal_schliessen(zustand, &absender, sitzung);
+                }
+                Anweisung::KanalAufloesen { sitzung } => {
+                    let _ = myl_ledger::getrennt::kanal_aufloesen(zustand, sitzung);
+                }
+                Anweisung::FreigabeBelegen { freigabe, index, glied } => {
+                    let _ = myl_ledger::getrennt::freigabe_belegen(zustand, &absender, freigabe, *index, glied);
                 }
                 Anweisung::EinsatzKuendigen { betrag } => {
                     let _ = einsatz_kuendigen(zustand, &absender, *betrag);

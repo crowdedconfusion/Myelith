@@ -104,12 +104,14 @@ fn kein_empfaenger_bekommt_mehr_als_seinen_schluessel() {
         let m = w.naechste();
         let d = distribute_mint(m);
         let anteil = |bps: u64| (m as u128 * bps as u128) / SHARES_TOTAL_BPS as u128;
-        assert!(d.shard_miners as u128 <= anteil(7_800));
+        assert!(d.shard_miners as u128 <= anteil(7_600));
+        assert!(d.gateways as u128 <= anteil(200));
         assert!(d.coordinators as u128 <= anteil(500));
         assert!(d.validators as u128 <= anteil(1_000));
         assert!(d.checkers as u128 <= anteil(400));
-        // Treasury: Grundanteil plus höchstens vier Rundungseinheiten.
-        assert!(d.treasury as u128 <= anteil(300) + 4);
+        // Treasury: Grundanteil plus höchstens fünf Rundungseinheiten (eine
+        // je Gruppe, seit 2026-12-05 mit den Gateways sechs Gruppen).
+        assert!(d.treasury as u128 <= anteil(300) + 5);
     }
 }
 

@@ -42,6 +42,7 @@ pub mod shard;
 pub mod ausfallmeldung;
 pub mod netzreserve;
 pub mod entsiegelung;
+pub mod anonym;
 pub mod gegenstelle;
 pub mod fristleser;
 pub mod ortsdienst;

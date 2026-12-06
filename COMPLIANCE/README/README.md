@@ -1,6 +1,6 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.11.4
+> **Version:** 0.11.5
 > **Datum:** 2026-12-05
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
@@ -46,6 +46,10 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.11.5 (2026-12-05): `freigeben.sh` macht nach einem Abbruch weiter
+
+- 📌 **Befund (Freigabe von 0.14.1):** Nach einer falschen Passphrase für den PQ-Satz stand der Commit lokal; ein zweiter Aufruf versuchte ihn erneut anzulegen, `git commit` fand nichts und brach ab. Jetzt erkennt das Skript einen Commit mit demselben Titel, der noch nicht auf `origin/main` liegt, und macht mit der Signatur weiter; ein schon angelegter Tag wird nur geprüft. Für die Passphrase des PQ-Satzes gibt es drei Versuche (ein Fehlversuch hinterlässt keinen Tag).
 
 ### v0.11.4 (2026-12-05): Protokolle des Netzlaufs lesbar sichern
 

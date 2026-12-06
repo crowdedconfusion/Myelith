@@ -47,6 +47,25 @@ impl Knotenleitung {
         myl_types::relais::fragen(self.adresse, &self.ausweis, frage, Duration::from_secs(30))
     }
 
+    /// ⚑ **Getrennte Kenntnis**: eine Frage an ein Gateway über den Knoten,
+    /// mit der Frist der Leitung (ein Stück kann dauern).
+    pub fn gateway_fragen(&self, gateway: Address, frage: myl_types::relais::Gatewayfrage) -> Result<myl_types::relais::Gatewayantwort, String> {
+        match myl_types::relais::fragen(self.adresse, &self.ausweis, &Relaisfrage::Gateway { gateway, frage }, Duration::from_secs(160))? {
+            Relaisantwort::Gateway(a) => Ok(a),
+            Relaisantwort::Fehler(f) => Err(f),
+            andere => Err(format!("unerwartete Antwort: {andere:?}")),
+        }
+    }
+
+    /// Die Pods der laufenden Epoche aus der Kette des Knotens.
+    pub fn podbild(&self) -> Result<myl_types::relais::Podbild, String> {
+        match self.fragen(&Relaisfrage::Podbild)? {
+            Relaisantwort::Podbild(b) => Ok(b),
+            Relaisantwort::Fehler(f) => Err(f),
+            andere => Err(format!("unerwartete Antwort: {andere:?}")),
+        }
+    }
+
     /// Was die Kette über ein Konto weiß.
     pub fn kontostand(&self, adresse: &Address) -> Result<Kontostand, String> {
         match self.fragen(&Relaisfrage::Konto { adresse: *adresse })? {

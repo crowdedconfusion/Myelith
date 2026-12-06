@@ -128,6 +128,7 @@ import json
 import os
 import pathlib
 import random
+import re
 import signal
 import subprocess
 import threading
@@ -138,6 +139,7 @@ import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import netzlauf_prozesse as nl  # noqa: E402
+import auftragsmappe  # noqa: E402
 from netzlauf_prozesse import Befund, Knoten, Stoerer, melde, warte  # noqa: E402
 
 EPOCHE = 1800
@@ -152,6 +154,26 @@ RELAIS = "127.0.0.1:4190"
 # Die Kennung des Sitzungskanals zwischen Tuer und Ortsdienst; beide Seiten
 # nennen dieselbe.
 POD_HEX = "71" * 32
+# ⚑ **Getrennte Kenntnis** (`--getrennt`, 2026-12-05): Der Einstieg ist ein
+#   Miner mit eigenem Ortsdienst (der Ortsdienst oeffnet den Umschlag und
+#   fuehrt die Pipeline ueber den Pod); seine Pod-Kennung, ein Gateway und
+#   zwei Nutzer mit eigenen Wallets.
+EINSTIEGSMINER = "m08"
+POD2_HEX = "72" * 32
+GATEWAY_EINSATZ = 2_000_000
+NUTZER_WOERTER = {
+    "nutzer1": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    "nutzer2": "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
+}
+# Was Nutzer bei getrennter Kenntnis fragen: kurz, wie echte Fragen, und mit
+# Woertern, die im Protokoll des Gateways nie auftauchen duerfen.
+GETRENNT_FRAGEN = [
+    "Wie heisst die Hauptstadt von Frankreich?",
+    "Nenne drei Primzahlen.",
+    "Was ist ein Hashbaum?",
+    "Schreibe einen Satz ueber Regen.",
+    "Wofuer steht die Abkuerzung CPU?",
+]
 # Der Abdruck des Probemodells, als Pipeline-Stand des Ortsdienstes.
 PIPELINE_HEX = "9240fa59ddb460eb1b2efc77879cc75e68882a5c430b1cdc0222cd02d4ba51bd"
 # Die Woerter des Zahlers: ein Pruefvektor aus BIP-39, im Test bekannt.
@@ -508,7 +530,7 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     miner = alle[1:]
     # Dazu die zwei, die spaeter einsteigen (der Einsteiger und der
     # zustandslose); ihre Namen folgen der Nummer.
-    nl.Knoten.teilnehmer = [f"k{i}" for i in range(len(alle) + 2)]
+    nl.Knoten.teilnehmer = [f"k{i}" for i in range(len(alle) + 3)]
     # 📌 7.7e (2026-11-05): Mit 29 Knoten und einer Probe je Sekunde war der
     #    Empfang von PoI-Buendeln und Challenges des Probeverkehrs je ein
     #    Viertel des Protokolls; der Podlauf wertet ihn nicht aus.
@@ -613,6 +635,9 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         # das Wallet des Zahlers.
         if args.tor:
             aus += ["--konto", zahler_adresse if name == "m00" else testkonto(name)]
+        if args.getrennt and name == EINSTIEGSMINER:
+            aus += ["--ortsleitung", ORT, "--ortsausweis", str(k.ordner / "ort"), "--pod", POD2_HEX,
+                    "--podrelais", RELAIS, "--podrelaisausweis", str(k.ordner / "relais.ausweis")]
         return aus
 
     # ⚑ Vor jeder Frage an die Tuer (`myl frage`) der Nachkauf, wenn er
@@ -693,6 +718,27 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         melde(f"Torknoten k0 mit Tuer {TUER} und Ortsdienst; Zahler {zahler_adresse[:16]}... ist Konto von m00")
     if args.baum_auf_platte:
         zusatz_erzeuger += ["--baum-auf-platte"]
+    # ⚑ `--getrennt`: der Ortsdienst des Einstiegsminers vor dem Erzeuger (📌
+    #   Kurzlauf 1: danach geladen, baute der Erzeuger bei 60 ms je Slot rund
+    #   tausend Bloecke vor, und die Miner holten nicht in 120 s auf),
+    #   mit dessen Konsensschluessel (der Knoten kuendigt sich ihm je Epoche
+    #   selbst an und unterschreibt die Punkte fuer Nutzer).
+    zweiter_ortsdienst = None
+    gw = None
+    if args.getrennt:
+        e_miner = next(k for k in miner if rolle[k.name][0] == EINSTIEGSMINER)
+        e_miner.ordner.mkdir(parents=True, exist_ok=True)
+        (e_miner.ordner / "konsens.key").write_text(f"{SCHLUESSELKOPF}\n{os.urandom(32).hex()}\n")
+        (e_miner.ordner / "konsens.key").chmod(0o600)
+        (e_miner.ordner / "ort").mkdir(exist_ok=True)
+        zweiter_ortsdienst = subprocess.Popen(
+            ["ip", "netns", "exec", e_miner.ns, str(args.pod_node), "--artefakte", str(args.artefakte),
+             "--ortsleitung", ORT, "--ausweis", str(e_miner.ordner / "ort"), "--pod", POD2_HEX,
+             "--knotenschluessel", str(e_miner.ordner / "konsens.key"), "--pipeline", PIPELINE_HEX, "--epoche", "0",
+             "--deckel", "64", "--podrelais", RELAIS, "--podrelaisausweis", str(e_miner.ordner / "relais.ausweis")],
+            stdout=open(e_miner.ordner / "ortsdienst.txt", "a"), stderr=subprocess.STDOUT)
+        warte(lambda: "Shard-Dienst auf" in (e_miner.ordner / "ortsdienst.txt").read_text(errors="replace"),
+              60, "der Ortsdienst des Einstiegs oeffnet", alle)
     erzeuger.starten(args.programm, None, True, slot, zusatz_erzeuger)
     pid = erzeuger.warte_auf_peer_id(30)
     einstieg = f"/ip4/{erzeuger.ip}/tcp/{nl.PORT}/p2p/{pid}"
@@ -706,7 +752,26 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         h, e = k.hoehe(), erzeuger.hoehe()
         return h >= 0 and e >= 0 and h >= e - erlaubt
 
-    warte(lambda: all(holt_auf(k) for k in miner), 120, "alle an der Spitze", alle)
+    # 📌 Nachtlauf 2026-12-05: Seit den PQ-Signaturen (Bloecke um 7,5 KB) holen
+    #    Miner bei 60 ms je Slot nicht mehr auf, und bei 150 ms wackelt die
+    #    Spitze in 120 s; ab 100 ms je Slot gilt deshalb eine laengere Frist.
+    warte(lambda: all(holt_auf(k) for k in miner), 120 if slot < 100 else 400, "alle an der Spitze", alle)
+    if args.getrennt:
+        # ⚑ Das Gateway: Rolle `gateway`, ausschliesslich (kein Erzeugen,
+        #   Abstimmen, Shard), mit Kontoschluessel, oeffentlicher Adresse und
+        #   Einsatz; ein eigener Namensraum wie jeder Knoten.
+        gw = Knoten(len(alle) + 2, ordner, *stoerung(len(alle) - 1))
+        gw.netz_anlegen()
+        gw.ordner.mkdir(parents=True, exist_ok=True)
+        (gw.ordner / "konto.key").write_text(f"{SCHLUESSELKOPF}\n{os.urandom(32).hex()}\n")
+        (gw.ordner / "konto.key").chmod(0o600)
+        gw.starten(args.programm, einstieg, False, slot,
+                   ["--rolle", "gateway", "--kontoschluessel", str(gw.ordner / "konto.key"),
+                    "--oeffentlich", f"/ip4/{gw.ip}/tcp/{nl.PORT}", "--einsatz", str(GATEWAY_EINSATZ)])
+        gw.warte_auf_peer_id(30)
+        alle.append(gw)
+        warte(lambda: holt_auf(gw), 600, "das Gateway an der Spitze", alle)
+        melde(f"Gateway {gw.name} gestartet (Rolle gateway); Einstieg {EINSTIEGSMINER} mit eigenem Ortsdienst")
 
     # ---- 1. Anmeldung und Zusage ------------------------------------------
     warte(lambda: all(zeilen(k, "zusage_eingereicht") for k in miner), 300, "jeder Miner reicht seine Zusage ein", alle)
@@ -1087,6 +1152,231 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
             raise Befund("die Tuer hat keine Abrechnung verbreitet")
 
 
+    def probegeld(an: str, myl_betrag: int) -> None:
+        """Test-MYL aus den Probekonten ueber die Relaisleitung des Torknotens."""
+        r = subprocess.run(["ip", "netns", "exec", erzeuger.ns, str(args.probegeld), RELAIS,
+                            str(erzeuger.ordner / "relais.ausweis"), an, str(myl_betrag * 1_000_000)],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            befunde.append(f"Probegeld an {an[:12]}: {(r.stdout + r.stderr).strip()[-200:]}")
+
+    # ---- Getrennte Kenntnis (`--getrennt`) ----------------------------------
+    getrennt = {"gefragt": 0, "beantwortet": 0, "token": 0, "credits": 0, "abweichungen": 0, "sekunden": [],
+                "fehler": [], "nutzer": {}, "gw": None}
+
+    def stderr_zeile(k: Knoten, muster: str) -> str | None:
+        text = (k.ordner / "stderr.txt").read_text(errors="replace")
+        return next((z.split(muster, 1)[1].strip() for z in text.splitlines() if muster in z), None)
+
+    def getrennt_vorbereiten() -> None:
+        gw_adresse = stderr_zeile(gw, "myl-node: Konto ")
+        if not gw_adresse:
+            raise Befund("das Gateway nennt sein Konto nicht")
+        getrennt["gw"] = gw_adresse
+        for name, woerter in NUTZER_WOERTER.items():
+            r = myl("wallet", "wiederherstellen", name, eingabe=woerter + "\n")
+            if r.returncode != 0:
+                raise Befund(f"das Wallet {name}: {r.stderr.strip()[-300:]}")
+            getrennt["nutzer"][name] = next(z.split()[-1] for z in r.stdout.splitlines() if "wiederhergestellt" in z)
+        for an in [gw_adresse] + list(getrennt["nutzer"].values()):
+            probegeld(an, 3)
+        warte(lambda: int((konto_abfragen(erzeuger, gw_adresse) or {}).get("einsatz", 0)) >= GATEWAY_EINSATZ
+              and bool(zeilen(gw, "gateway_anmelden")), 4 * EPOCHE * takt / 1000 + 120,
+              "das Gateway hinterlegt seinen Einsatz und meldet sich an", alle)
+        zeile = f"Gateway {gw_adresse[:16]}... angemeldet, Einsatz {GATEWAY_EINSATZ}; Nutzer {', '.join(getrennt['nutzer'])}"
+        melde(zeile)
+        bericht.append(zeile)
+
+    def getrennt_fragen(e: int) -> None:
+        """Je Nutzer eine Frage ueber das Gateway; Credits je Epoche, denn
+        sie verfallen nach der naechsten (Fund 707)."""
+        for i, name in enumerate(getrennt["nutzer"]):
+            konto = konto_abfragen(erzeuger, getrennt["nutzer"][name]) or {}
+            if int(konto.get("guthaben", 0)) < 1_500_000:
+                probegeld(getrennt["nutzer"][name], 3)
+            # 📌 Auf den Kauf warten (Nachtlauf 3): Sonst bekam die Eroeffnung
+            #    der Sitzung dieselbe Nonce wie der Kauf und fiel weg.
+            n0 = int((konto_abfragen(erzeuger, getrennt["nutzer"][name]) or {}).get("nonce", 0))
+            myl("wallet", "credits", name, "1", *relais_angaben)
+            ende = time.monotonic() + 120
+            while time.monotonic() < ende and int((konto_abfragen(erzeuger, getrennt["nutzer"][name]) or {}).get("nonce", 0)) <= n0:
+                time.sleep(2)
+            frage = GETRENNT_FRAGEN[(e + i) % len(GETRENNT_FRAGEN)]
+            beginn = time.monotonic()
+            a = myl("getrennt", name, "--gateway", getrennt["gw"], "--artefakt", str(args.artefakte), "--max-token", "32",
+                    "--credits", "512", "--epochen", "2", *relais_angaben, frage)
+            getrennt["gefragt"] += 1
+            zeile = next((z for z in a.stderr.splitlines() if z.startswith("getrennt: ")), "")
+            m = re.search(r"getrennt: (\d+) Token in (\d+) St.cken, (\d+) Credits bezahlt, Pod (\S+), Abweichungen des Gateways (\d+)", zeile)
+            if a.returncode == 0 and a.stdout.strip() and m:
+                getrennt["beantwortet"] += 1
+                getrennt["token"] += int(m.group(1))
+                getrennt["credits"] += int(m.group(3))
+                getrennt["abweichungen"] += int(m.group(5))
+                getrennt["sekunden"].append(time.monotonic() - beginn)
+                melde(f"Epoche {e}: getrennt {name}: {m.group(1)} Token, {m.group(3)} Credits, {time.monotonic() - beginn:.0f} s")
+            else:
+                f = " | ".join(a.stderr.strip().splitlines()[-2:])[-240:]
+                getrennt["fehler"].append(f"Epoche {e} {name}: {f}")
+                melde(f"Epoche {e}: getrennt {name} ohne Antwort ({f})")
+
+    def getrennt_auswerten() -> None:
+        sek = sorted(getrennt["sekunden"])
+        mitte = f", Median {sek[len(sek) // 2]:.0f} s" if sek else ""
+        e_miner = next(k for k in miner if rolle[k.name][0] == EINSTIEGSMINER)
+        weiter = len(zeilen(gw, "gateway_weitergereicht"))
+        abgerechnet = len(zeilen(gw, "kanal_abrechnen"))
+        belegt = len(zeilen(e_miner, "freigabe_belegt"))
+        abgewiesen = len(zeilen(e_miner, "anonym_abgewiesen"))
+        angekuendigt = len(zeilen(e_miner, "shard_angekuendigt"))
+        gw_konto = konto_abfragen(erzeuger, getrennt["gw"]) or {}
+        zeile = (f"Getrennte Kenntnis: {getrennt['beantwortet']} von {getrennt['gefragt']} Fragen beantwortet{mitte}, "
+                 f"{getrennt['token']} Token, {getrennt['credits']} Credits bezahlt, Abweichungen des Gateways "
+                 f"{getrennt['abweichungen']}; Gateway: weitergereicht {weiter}, Abrechnungen {abgerechnet}, "
+                 f"Einsatz {gw_konto.get('einsatz')}; Einstieg: Ankuendigungen {angekuendigt}, belegt {belegt}, "
+                 f"abgewiesen {abgewiesen}")
+        melde(zeile)
+        bericht.append(zeile)
+        for f in getrennt["fehler"][:8]:
+            bericht.append(f"  getrennt ohne Antwort: {f}")
+        if getrennt["gefragt"] and 2 * getrennt["beantwortet"] < getrennt["gefragt"]:
+            befunde.append(f"getrennt: nur {getrennt['beantwortet']} von {getrennt['gefragt']} beantwortet")
+        if getrennt["abweichungen"]:
+            befunde.append(f"getrennt: das Gateway nannte {getrennt['abweichungen']} mal falsche Tokenzahlen")
+        if int(gw_konto.get("einsatz", -1)) < GATEWAY_EINSATZ:
+            befunde.append(f"getrennt: der Einsatz des ehrlichen Gateways schrumpfte: {gw_konto.get('einsatz')}")
+        if getrennt["beantwortet"] and not abgerechnet:
+            befunde.append("getrennt: das Gateway rechnete keinen Kanal ab")
+        # ⛔️ **Die Trennung selbst**: Der Pod-Knoten und sein Ortsdienst kennen
+        #    keine Nutzeradresse, das Gateway keinen Prompttext.
+        def text_aus(ordner_: pathlib.Path) -> str:
+            teile = []
+            for f in ordner_.rglob("*"):
+                if f.is_file() and f.suffix in (".txt", ".jsonl", ".log") and f.stat().st_size < 200_000_000:
+                    teile.append(f.read_text(errors="replace"))
+            return "\n".join(teile)
+        pod_text = text_aus(e_miner.ordner)
+        gw_text = text_aus(gw.ordner)
+        verraten = [n for n, a in getrennt["nutzer"].items() if a in pod_text or a[:16] in pod_text]
+        gelesen = [f for f in GETRENNT_FRAGEN if f in gw_text]
+        zeile = (f"Trennung: Nutzeradressen beim Einstieg {len(verraten)} (soll 0), Prompttexte beim Gateway "
+                 f"{len(gelesen)} (soll 0)")
+        melde(zeile)
+        bericht.append(zeile)
+        if verraten:
+            befunde.append(f"getrennt: der Einstieg kennt Nutzer {verraten}")
+        if gelesen:
+            befunde.append(f"getrennt: das Gateway kennt Prompttexte {gelesen}")
+
+    # ---- Echte agentische Auftraege (`--agentenauftraege`) -----------------
+    agenten = {"laufend": None, "ergebnisse": [], "nummer": 0}
+    mappe = auftragsmappe.mappe() if args.agentenauftraege else []
+
+    def agentenauftrag(e: int) -> None:
+        """Ein Auftrag der Mappe, in einem eigenen Faden: Sitzung aus dem
+        Wallet der Agentin, Nachkauf vor jeder Runde, Werkzeuge im eigenen
+        Ordner; jede Runde des Modells geht ueber die Tuer an die Pods."""
+        import threading
+        if agenten["laufend"] is not None and agenten["laufend"].is_alive():
+            return
+        a = mappe[agenten["nummer"] % len(mappe)]
+        agenten["nummer"] += 1
+        kennung = f"{a.kennung}{agenten['nummer']}"
+        arbeit = ordner / "auftraege" / kennung
+        arbeit.mkdir(parents=True, exist_ok=True)
+        auftragsmappe.anlegen(a, arbeit)
+
+        def laufen() -> None:
+            beginn = time.monotonic()
+            # Einzellimit ein Zehntel des Budgets: Der erste Prompt eines
+            # Agenten (Anweisung, Werkzeuge, Aufgabe) kostet um 3 300 Credits.
+            r = myl("wallet", "sitzung", "agentin", kennung, "100000", "6", *relais_angaben)
+            if r.returncode != 0:
+                agenten["ergebnisse"].append({"auftrag": kennung, "fehler": r.stderr.strip()[-200:]})
+                return
+            time.sleep(4 * takt / 1000)
+            try:
+                p = subprocess.run(["ip", "netns", "exec", erzeuger.ns, str(args.myl), "sitzung", "--tuer", TUER, "--agent", kennung,
+                                    "--wurzel", str(arbeit), "--schreiben", "--schritte", str(min(a.schritte, 8)),
+                                    "--token", str(args.agent_token), "--frist", "900", "--roh",
+                                    "--nachkauf", "agentin", "--vorrat", "3", *relais_angaben],
+                                   input=a.text + "\n:ende\n", capture_output=True, text=True, timeout=args.auftragsfrist,
+                                   env={**os.environ, "MYL_WALLETS": str(erzeuger.ordner / "wallets"),
+                                        "MYL_EINSTELLUNGEN": str(erzeuger.ordner / "client.json")})
+                aus, rc = p.stdout + p.stderr, p.returncode
+            except subprocess.TimeoutExpired as t:
+                aus, rc = str(t.stderr or ""), -1
+            (ordner / "auftraege" / f"{kennung}.txt").write_text(aus, encoding="utf-8")
+            tuer = re.findall(r"über die Tür: (\d+) Runden, (\d+) Token hinein, (\d+) heraus", aus)
+            runden = int(tuer[-1][0]) if tuer else 0
+            merkmale = a.pruefen(arbeit)
+            agenten["ergebnisse"].append({"auftrag": kennung, "rc": rc, "runden": runden,
+                                          "erfuellt": sum(merkmale.values()), "von": len(merkmale),
+                                          "minuten": round((time.monotonic() - beginn) / 60, 1),
+                                          "befehle": len(re.findall(r'"name": "run_command"', aus))})
+            melde(f"Agentenauftrag {kennung}: rc {rc}, {runden} Runden, {sum(merkmale.values())}/{len(merkmale)} Merkmale")
+
+        agenten["laufend"] = threading.Thread(target=laufen, daemon=True)
+        agenten["laufend"].start()
+
+    def agenten_auswerten() -> None:
+        if agenten["laufend"] is not None:
+            agenten["laufend"].join(timeout=args.auftragsfrist)
+        mit_runden = [x for x in agenten["ergebnisse"] if x.get("runden", 0) > 0]
+        zeile = (f"Agentenauftraege: {len(agenten['ergebnisse'])} gestartet, {len(mit_runden)} mit Runden ueber die Tuer; "
+                 + "; ".join(f"{x['auftrag']} {x.get('runden', 0)} R {x.get('erfuellt', 0)}/{x.get('von', 0)}" for x in agenten["ergebnisse"]))
+        melde(zeile)
+        bericht.append(zeile)
+        if agenten["ergebnisse"] and not mit_runden:
+            befunde.append("Agentenauftraege: kein Auftrag kam ueber die Tuer zu einer Runde")
+
+    if args.getrennt:
+        getrennt_vorbereiten()
+    if args.agentenauftraege:
+        r = myl("wallet", "wiederherstellen", "agentin",
+                eingabe="zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong\n")
+        if r.returncode != 0:
+            raise Befund(f"das Wallet der Agentin: {r.stderr.strip()[-300:]}")
+        agentin = next(z.split()[-1] for z in r.stdout.splitlines() if "wiederhergestellt" in z)
+        probegeld(agentin, 6)
+        agenten["adresse"] = agentin
+
+    # ⚑ **Nebenverkehr in einem eigenen Faden** (Nachtlauf 2026-12-06): Ab
+    #   Epoche 1 (erst dann gibt es Pods) fragen die getrennten Nutzer alle
+    #   `--getrennt-abstand` Sekunden, und alle `--agent-abstand` Sekunden
+    #   beginnt ein Agentenauftrag; unabhaengig von den Phasen, damit die
+    #   Nacht beides ueber viele Stunden zeigt. Nachgefuellt wird aus den
+    #   Probekonten, nie aus dem Wallet des Zahlers (dessen Nummern gehoeren
+    #   dem Hauptfaden).
+    nebenverkehr = {"halt": False, "faden": None}
+
+    def nebenverkehr_laufen() -> None:
+        while not nebenverkehr["halt"] and epoche() < 1:
+            time.sleep(10)
+        naechste = {"getrennt": 0.0, "agent": 0.0}
+        while not nebenverkehr["halt"]:
+            try:
+                if args.getrennt and time.monotonic() >= naechste["getrennt"]:
+                    naechste["getrennt"] = time.monotonic() + args.getrennt_abstand
+                    getrennt_fragen(epoche())
+                if args.agentenauftraege and time.monotonic() >= naechste["agent"]:
+                    naechste["agent"] = time.monotonic() + args.agent_abstand
+                    if int((konto_abfragen(erzeuger, agenten["adresse"]) or {}).get("guthaben", 0)) < 2_000_000:
+                        probegeld(agenten["adresse"], 6)
+                    agentenauftrag(epoche())
+            except Exception as f:  # noqa: BLE001 - ein Fehler im Nebenverkehr ist ein Befund, kein Abbruch
+                befunde.append(f"Nebenverkehr: {type(f).__name__}: {str(f)[:200]}")
+                melde(f"Nebenverkehr: {type(f).__name__}: {str(f)[:200]}")
+            time.sleep(5)
+
+    if args.getrennt or args.agentenauftraege:
+        nebenverkehr["faden"] = threading.Thread(target=nebenverkehr_laufen, daemon=True)
+        nebenverkehr["faden"].start()
+        melde("Nebenverkehr gestartet: getrennte Fragen und Agentenauftraege ab Epoche 1")
+
+    if args.tor and args.probegeld:
+        probegeld(zahler_adresse, 20)
+        melde("Zahler mit 20 MYL aus den Probekonten ausgestattet")
     if args.tor and phase("tor"):
         in_epoche(1)
         empfaenger_pruefen()
@@ -1650,6 +1940,17 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
                 paare_pruefen(e)
         time.sleep(5)
     speicher_ablegen(epoche())
+    nebenverkehr["halt"] = True
+    if nebenverkehr["faden"] is not None:
+        nebenverkehr["faden"].join(timeout=900)
+    if args.getrennt:
+        if args.kurz and getrennt["gefragt"] == 0:
+            getrennt_fragen(epoche())
+        getrennt_auswerten()
+    if args.agentenauftraege:
+        if args.kurz and not agenten["ergebnisse"] and agenten["laufend"] is None:
+            agentenauftrag(epoche())
+        agenten_auswerten()
     if args.tor and not args.kurz:
         sek = sorted(verkehr["sekunden"])
         mitte = f", Median {sek[len(sek) // 2]:.0f} s" if sek else ""
@@ -2320,6 +2621,15 @@ def main() -> int:
     p.add_argument("--stoerer", action="store_true")
     p.add_argument("--arenen", type=int, help="MALLOC_ARENA_MAX fuer jeden zweiten Miner (Speichervergleich)")
     p.add_argument("--tor", action="store_true", help="Torknoten mit Tuer, Ortsdienst und einem Zahler mit Agent")
+    p.add_argument("--getrennt", action="store_true",
+                   help="getrennte Kenntnis: Gateway, Einstieg mit Ortsdienst, zwei Nutzer (mit --tor)")
+    p.add_argument("--agentenauftraege", action="store_true",
+                   help="echte Auftraege der Auftragsmappe ueber die Tuer, je drei Epochen einer (mit --tor)")
+    p.add_argument("--agent-token", type=int, default=48, help="Token je Runde der Agentenauftraege")
+    p.add_argument("--getrennt-abstand", type=int, default=300, help="Sekunden zwischen zwei Runden getrennter Fragen")
+    p.add_argument("--probegeld", type=pathlib.Path, help="das Beispiel probegeld aus myl-testclient (mit --tor)")
+    p.add_argument("--agent-abstand", type=int, default=1500, help="Sekunden zwischen zwei Agentenauftraegen")
+    p.add_argument("--auftragsfrist", type=int, default=3600, help="Frist je Agentenauftrag in s")
     p.add_argument("--pod-node", type=pathlib.Path, help="myl-pod-node (mit --tor)")
     p.add_argument("--myl", type=pathlib.Path, help="myl, der Client (mit --tor)")
     p.add_argument("--protokolle", type=pathlib.Path)

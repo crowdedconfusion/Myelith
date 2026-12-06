@@ -616,7 +616,10 @@ sh SYSTEM/install/freigeben.sh <titeldatei>
 `freigabeschluessel`, signiert das Tag `freigabe/<commit>` mit ML-DSA-87
 und SLH-DSA, prüft es gegen `freigabeschluessel-pq` und schiebt Commit und
 Tag gemeinsam (`git push --atomic`). Scheitert eine Prüfung, bricht es vor
-dem Push ab. Den Pfad der Geheimdatei liest es aus dem Klon, nicht aus dem
+dem Push ab. Für den PQ-Satz hat die Passphrase drei Versuche. Bricht der
+Lauf nach dem Commit ab, macht derselbe Aufruf mit derselben Titeldatei dort
+weiter: Trägt `HEAD` diesen Titel und ist noch nicht auf `origin/main`, wird
+nicht neu committet; ein schon angelegter Tag wird nur geprüft. Den Pfad der Geheimdatei liest es aus dem Klon, nicht aus dem
 Repositorium; einmal je Klon:
 
 ```sh

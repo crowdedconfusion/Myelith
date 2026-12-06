@@ -310,12 +310,77 @@ pub enum Inferenzantwort {
         /// Wie viele Token der Prompt hatte.
         prompt_token: u64,
     },
+    /// ⚑ **Ein Ergebnis, versiegelt für den Fragenden** (2026-12-05).
+    ///
+    /// Der Prompt reist seit jeher versiegelt (X25519 und ML-KEM-1024), die
+    /// Antwort reiste offen und war nur durch den Transport geschützt: über
+    /// QUIC hybrid, über TCP mit Noise allein durch X25519. Wer heute
+    /// mitschneidet und später X25519 bricht, hätte die Antworten gelesen.
+    /// Jetzt versiegelt der Pod das ganze [`Self::Ergebnis`] auf demselben
+    /// Kanal zurück, über den der Prompt kam; offen bleibt nur die Sitzung,
+    /// die der Weiterreichende zum Zuordnen braucht. Wer es öffnet, bekommt
+    /// mit [`Self::aus_klartext`] genau das Ergebnis.
+    ///
+    /// **Angehängt**, die Reihenfolge der Fälle ist Protokollvertrag.
+    Versiegelt {
+        /// Die Sitzung, zu der die Antwort gehört.
+        sitzung: u64,
+        /// Ein Umschlag (Kapsel und versiegelte Nachricht) über die
+        /// Borsh-Form des Ergebnisses.
+        umschlag: Vec<u8>,
+    },
+}
+
+impl Inferenzantwort {
+    /// Die Sitzung, zu der die Antwort gehört.
+    pub fn sitzung(&self) -> u64 {
+        match self {
+            Self::Ergebnis { sitzung, .. }
+            | Self::Abgelehnt { sitzung }
+            | Self::Ungedeckt { sitzung, .. }
+            | Self::Versiegelt { sitzung, .. } => *sitzung,
+        }
+    }
+
+    /// ⚑ **Das Ergebnis aus dem geöffneten Umschlag** eines
+    /// [`Self::Versiegelt`] der Sitzung `sitzung`. `None`, wenn der Klartext
+    /// kein Ergebnis ist oder zu einer anderen Sitzung gehört: Ein Pod, der
+    /// die Antwort einer fremden Sitzung in den Umschlag legte, liefert
+    /// damit nichts.
+    pub fn aus_klartext(sitzung: u64, klartext: &[u8]) -> Option<Self> {
+        let antwort: Self = borsh::from_slice(klartext).ok()?;
+        (matches!(antwort, Self::Ergebnis { .. }) && antwort.sitzung() == sitzung).then_some(antwort)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ids::EpochId;
+
+    /// ⚑ **Aus dem Klartext kommt nur ein Ergebnis derselben Sitzung.**
+    #[test]
+    fn aus_dem_klartext_nur_ein_ergebnis_derselben_sitzung() {
+        let ergebnis = Inferenzantwort::Ergebnis {
+            sitzung: 7,
+            token: vec![1, 2, 3],
+            segment: crate::ids::SegmentId::new([4; 32]),
+            prompt_token: 5,
+            text: "drei".to_string(),
+        };
+        let roh = borsh::to_vec(&ergebnis).expect("kodieren");
+        assert_eq!(Inferenzantwort::aus_klartext(7, &roh), Some(ergebnis.clone()));
+        assert_eq!(Inferenzantwort::aus_klartext(8, &roh), None, "fremde Sitzung");
+        let abgelehnt = borsh::to_vec(&Inferenzantwort::Abgelehnt { sitzung: 7 }).expect("kodieren");
+        assert_eq!(Inferenzantwort::aus_klartext(7, &abgelehnt), None, "kein Ergebnis");
+        let verschachtelt =
+            borsh::to_vec(&Inferenzantwort::Versiegelt { sitzung: 7, umschlag: roh.clone() }).expect("kodieren");
+        assert_eq!(Inferenzantwort::aus_klartext(7, &verschachtelt), None, "ein Umschlag im Umschlag");
+        assert_eq!(Inferenzantwort::aus_klartext(7, &roh[..roh.len() - 1]), None, "abgeschnitten");
+        // Die Fälle davor behalten ihre Nummern.
+        assert_eq!(borsh::to_vec(&Inferenzantwort::Abgelehnt { sitzung: 1 }).expect("kodieren")[0], 1);
+        assert_eq!(borsh::to_vec(&Inferenzantwort::Versiegelt { sitzung: 1, umschlag: vec![] }).expect("kodieren")[0], 3);
+    }
 
     fn auftrag(prompt: &[u8], max_token: u32) -> Inferenzauftrag {
         Inferenzauftrag {

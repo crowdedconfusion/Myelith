@@ -1,7 +1,15 @@
 //! **Simulation der Archivpflicht** (2026-12-05, Konzept Archiv): die echte
 //! Logik des Ledgers (`grenze_ziehen`, `epoche_abschliessen` mit Proben,
 //! Ersetzen und Durchsicht, Kapazitaet) unter Abgang und Zugang von Minern,
-//! dem Ausfall einer Zone, einem Massenabgang und boeswilligen Haltern.
+//! dem Ausfall einer bis dreier Zonen, einem Massenabgang, boeswilligen
+//! Haltern und einem gezielten Angriff auf einen Abschnitt.
+//!
+//! ⚑ **Der gezielte Angriff** (2026-12-05, offener Punkt 3): Ein Angreifer
+//! mit einem Anteil der Miner verhaelt sich ehrlich, bis er zuschlaegt. Dann
+//! verlassen alle seine Miner, die Teile des Abschnitts halten, in dem er
+//! die meisten lebenden Teile hat, und alle seine Kopien das Netz auf
+//! einmal; seine uebrigen Miner schweigen von da an. Waehlen kann er nur den
+//! Abschnitt, nicht, welche Teile er haelt: Die Ziehung folgt aus der Saat.
 //!
 //! Simuliert wird die Politik, nicht die Kryptografie: Ein Beleg gilt, wenn
 //! der Halter lebt, erreichbar und ehrlich ist und sein Teil hat. Ein
@@ -55,8 +63,9 @@ struct Szenario {
     miner: u64,
     /// Abgang je Epoche in ppm (30 % im Jahr sind rund 34 ppm je Stunde).
     abgang_ppm: u64,
-    /// Zone, die ab Epoche `ausfall_ab` fuer `ausfall_dauer` Epochen ausfaellt.
-    ausfall_zone: Option<usize>,
+    /// Zonen, die ab Epoche `ausfall_ab` fuer `ausfall_dauer` Epochen
+    /// zugleich ausfallen.
+    ausfall_zonen: &'static [usize],
     ausfall_ab: u64,
     ausfall_dauer: u64,
     /// Anteil in Prozent, der in Epoche `massen_ab` auf einmal geht.
@@ -64,6 +73,9 @@ struct Szenario {
     massen_ab: u64,
     /// Anteil boeswilliger Miner in Prozent: belegen nie, liefern nichts.
     boeswillig: u64,
+    /// ⚑ Mit `gezielt_ab`: Die Boeswilligen verhalten sich bis zu dieser
+    /// Epoche ehrlich und greifen dann einen Abschnitt an (siehe Kopf).
+    gezielt_ab: u64,
 }
 
 #[derive(Default, Debug)]
@@ -75,6 +87,8 @@ struct Ergebnis {
     kopien_nachgeladen: u64,
     abschnitte: usize,
     code: (usize, usize),
+    /// Wie viele Miner der Angreifer auf einmal abzog.
+    angreifer_ab: u64,
 }
 
 fn registrieren(z: &mut LedgerState, nr: u64, epoche: u64) -> MinerId {
@@ -157,10 +171,32 @@ fn laufen(s: Szenario, perioden: u64) -> Ergebnis {
                 }
                 naechste_nr += 1;
             }
+            // ---- Der gezielte Angriff: der Abschnitt mit den meisten
+            //      lebenden Teilen des Angreifers.
+            if ep == s.gezielt_ab {
+                let ziel = z
+                    .archiv
+                    .alte
+                    .iter()
+                    .max_by_key(|ab| {
+                        (0..ab.splitter.len() as u16)
+                            .filter(|t| hat.get(&(ab.grenze, *t)).is_some_and(|m| boese.contains(m) && ab.splitter[usize::from(*t)] == *m))
+                            .count()
+                    })
+                    .map(|ab| ab.splitter.clone())
+                    .unwrap_or_default();
+                for m in ziel.iter().chain(z.archiv.kopien.clone().iter()) {
+                    if boese.contains(m) {
+                        z.miner.remove(m);
+                        e.angreifer_ab += 1;
+                    }
+                }
+            }
+            let schweigt = |m: &MinerId| boese.contains(m) && ep >= s.gezielt_ab;
             let erreichbar = |m: &MinerId, z: &LedgerState| {
                 z.miner.als_map().contains_key(m)
-                    && !boese.contains(m)
-                    && !(s.ausfall_zone.is_some_and(|zo| zone_von.get(m) == Some(&zo)) && ep >= s.ausfall_ab && ep < s.ausfall_ab + s.ausfall_dauer)
+                    && !schweigt(m)
+                    && !(zone_von.get(m).is_some_and(|zo| s.ausfall_zonen.contains(zo)) && ep >= s.ausfall_ab && ep < s.ausfall_ab + s.ausfall_dauer)
             };
             // ---- Belege: Kopien, Splitter des laufenden Abschnitts, alte Teile.
             for k in z.archiv.kopien.clone() {
@@ -198,14 +234,12 @@ fn laufen(s: Szenario, perioden: u64) -> Ergebnis {
                 }
             }
             // ---- Messung je Abschnitt.
-            let kopie = z.archiv.kopien.iter().any(|m| z.miner.als_map().contains_key(m) && !boese.contains(m));
+            // Lebend heisst hier: erreichbar, auch waehrend eines Ausfalls.
+            let kopie = z.archiv.kopien.iter().any(|m| erreichbar(m, &z));
             for ab in &z.archiv.alte {
                 let Some(code) = Code::fuer(ab.splitter.len()) else { continue };
                 let lebend = (0..ab.splitter.len() as u16)
-                    .filter(|t| {
-                        hat.get(&(ab.grenze, *t))
-                            .is_some_and(|m| z.miner.als_map().contains_key(m) && !boese.contains(m) && ab.splitter[usize::from(*t)] == *m)
-                    })
+                    .filter(|t| hat.get(&(ab.grenze, *t)).is_some_and(|m| erreichbar(m, &z) && ab.splitter[usize::from(*t)] == *m))
                     .count() as i64;
                 e.knappster_abstand = e.knappster_abstand.min(lebend - code.k as i64);
                 if lebend < code.k as i64 && !kopie {
@@ -223,17 +257,29 @@ fn szenarien() -> Vec<Szenario> {
         name: "Basis: 300 Miner, 30 % Abgang im Jahr",
         miner: 300,
         abgang_ppm: 34,
-        ausfall_zone: None,
+        ausfall_zonen: &[],
         ausfall_ab: 0,
         ausfall_dauer: 0,
         massenabgang: 0,
         massen_ab: u64::MAX,
         boeswillig: 0,
+        gezielt_ab: 0,
     };
     vec![
         basis,
         Szenario { name: "Kleines Netz: 20 Miner", miner: 20, ..basis },
-        Szenario { name: "Zone faellt 3 Tage aus", ausfall_zone: Some(0), ausfall_ab: 6 * 64, ausfall_dauer: 72, ..basis },
+        Szenario { name: "Zone faellt 3 Tage aus", ausfall_zonen: &[0], ausfall_ab: 6 * 64, ausfall_dauer: 72, ..basis },
+        Szenario { name: "Zwei Zonen fallen 3 Tage aus", ausfall_zonen: &[0, 1], ausfall_ab: 6 * 64, ausfall_dauer: 72, ..basis },
+        Szenario { name: "Drei Zonen fallen 3 Tage aus", ausfall_zonen: &[0, 1, 2], ausfall_ab: 6 * 64, ausfall_dauer: 72, ..basis },
+        Szenario {
+            name: "30 % boeswillig und zwei Zonen weg",
+            boeswillig: 30,
+            ausfall_zonen: &[0, 1],
+            ausfall_ab: 6 * 64,
+            ausfall_dauer: 72,
+            ..basis
+        },
+        Szenario { name: "Gezielt: 30 % greifen einen Abschnitt an", boeswillig: 30, gezielt_ab: 7 * 64 + 5, ..basis },
         Szenario { name: "Massenabgang 60 % auf einmal", massenabgang: 60, massen_ab: 5 * 64 + 10, ..basis },
         Szenario { name: "30 % boeswillige Halter", boeswillig: 30, ..basis },
         Szenario { name: "Grosses Netz: 3000 Miner", miner: 3000, ..basis },
@@ -251,7 +297,7 @@ fn die_archivpflicht_haelt_unter_stoerungen() {
         }
         let e = laufen(s, perioden);
         eprintln!(
-            "[archivsimulation] {:<38} Code {:>3} aus {:>3}, Abschnitte {:>3}, verloren {:>2}, knappster Abstand {:>4}, ersetzt {:>5}, Teile uebertragen {:>5}, Kopien nachgeladen {:>3}",
+            "[archivsimulation] {:<42} Code {:>3} aus {:>3}, Abschnitte {:>3}, verloren {:>2}, knappster Abstand {:>4}, ersetzt {:>5}, Teile uebertragen {:>5}, Kopien nachgeladen {:>3}, Angreifer ab {:>3}",
             s.name,
             e.code.0,
             e.code.1,
@@ -260,7 +306,8 @@ fn die_archivpflicht_haelt_unter_stoerungen() {
             if e.knappster_abstand == i64::MAX { 0 } else { e.knappster_abstand },
             e.ersetzt,
             e.teile_uebertragen,
-            e.kopien_nachgeladen
+            e.kopien_nachgeladen,
+            e.angreifer_ab
         );
         assert!(e.verloren.is_empty(), "{}: verloren {:?}", s.name, e.verloren);
     }

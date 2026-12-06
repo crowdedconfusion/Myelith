@@ -68,6 +68,9 @@ pub enum Empfaengerklasse {
     Pruefer,
     /// Die Allgemeinheit.
     Treasury,
+    /// ⚑ Gateways (getrennte Kenntnis, 2026-12-05): zurückgehalten bis zur
+    /// Streitfrist, dann nach bestätigtem Verbrauch.
+    Gateways,
 }
 
 impl std::fmt::Display for Empfaengerklasse {
@@ -78,6 +81,7 @@ impl std::fmt::Display for Empfaengerklasse {
             Self::Validatoren => "Validatoren",
             Self::Pruefer => "Pruefer",
             Self::Treasury => "Treasury",
+            Self::Gateways => "Gateways",
         };
         f.write_str(name)
     }
@@ -93,6 +97,9 @@ pub enum Auslassungsgrund {
     KeineGewichtsquelle,
     /// Es gab Arbeit, aber niemanden mit Auszahlungskonto.
     NiemandMitKonto,
+    /// ⚑ Zurückgehalten bis zur Streitfrist (Gateways); geprägt wird erst
+    /// dann, nach endgültig bestätigtem Verbrauch, sonst gar nicht.
+    Zurueckgehalten,
 }
 
 impl std::fmt::Display for Auslassungsgrund {
@@ -100,6 +107,7 @@ impl std::fmt::Display for Auslassungsgrund {
         let text = match self {
             Self::KeineGewichtsquelle => "keine Gewichtsquelle",
             Self::NiemandMitKonto => "niemand mit Auszahlungskonto",
+            Self::Zurueckgehalten => "bis zur Streitfrist zurückgehalten",
         };
         f.write_str(text)
     }
@@ -204,8 +212,8 @@ pub fn epochenausschuettung(
 ///
 /// ⚑ **Die Quelle bleibt die Treasury** (Kap. 5.6). Eine Finanzierung
 /// aus Zusatzprägung verdoppelte die Netto-Inflation beinahe. Die
-/// Treasury hat drei Prozent der Prägung gegen 78 der Shard-Miner, deckt
-/// also rund 3,85 Prozent des Inferenzvolumens.
+/// Treasury hat drei Prozent der Prägung gegen 76 der Shard-Miner, deckt
+/// also rund 3,95 Prozent des Inferenzvolumens.
 ///
 /// ⚑ **Was darüber liegt, wird nicht gekürzt, sondern geteilt.** Bei
 /// viel Training fällt die Vergütung je Einheit, weil die Treasury nicht
@@ -284,6 +292,7 @@ fn ausschuetten(
     let m_e = mint_amount(ema, params);
     let Distribution {
         shard_miners,
+        gateways,
         coordinators,
         validators,
         checkers,
@@ -353,6 +362,9 @@ fn ausschuetten(
     } else {
         checkers
     };
+    if gateways > 0 {
+        nicht_gepraegt.push(Ausgelassen { klasse: Empfaengerklasse::Gateways, betrag: gateways, grund: Auslassungsgrund::Zurueckgehalten });
+    }
     for (klasse, betrag) in [
         (Empfaengerklasse::Koordinatoren, coordinators),
         (Empfaengerklasse::Validatoren, validators),
@@ -467,6 +479,9 @@ fn ausschuetten(
 
     // ---- Änderungsphase. ----
 
+    // ⚑ Der Topf der Gateways für diese Epoche (getrennte Kenntnis).
+    let epoche_des_topfs = state.epoch.0;
+    myl_ledger::getrennt::topf_vormerken(state, epoche_des_topfs, gateways);
     let burn_ema =
         epochenabschluss_burn(state).map_err(Ausschuettungsfehler::Abschluss)?;
     debug_assert_eq!(burn_ema, ema, "die Prüfphase rechnete etwas anderes");
@@ -924,7 +939,8 @@ mod tests {
 
     /// ⚑ Drei Klassen haben keine Gewichtsquelle. Ihr Anteil wird **nicht
     /// geprägt** und namentlich benannt, statt still im Treasury zu
-    /// landen.
+    /// landen. Dazu seit 2026-12-05 die Gateways, zurückgehalten bis zur
+    /// Streitfrist.
     #[test]
     fn drei_klassen_werden_benannt_statt_umgeleitet() {
         let (mut st, z) = aufbau(10_000_000, &[1], &[]);
@@ -934,15 +950,21 @@ mod tests {
         assert_eq!(
             klassen,
             vec![
+                Empfaengerklasse::Gateways,
                 Empfaengerklasse::Koordinatoren,
                 Empfaengerklasse::Validatoren,
                 Empfaengerklasse::Pruefer
             ]
         );
-        assert!(a
-            .nicht_gepraegt
-            .iter()
-            .all(|x| x.grund == Auslassungsgrund::KeineGewichtsquelle));
+        assert!(a.nicht_gepraegt.iter().all(|x| x.grund
+            == if x.klasse == Empfaengerklasse::Gateways {
+                Auslassungsgrund::Zurueckgehalten
+            } else {
+                Auslassungsgrund::KeineGewichtsquelle
+            }));
+        // Der Anteil der Gateways liegt im Topf der Epoche.
+        let topf = st.getrennt.topf.values().sum::<u64>();
+        assert_eq!(Some(topf), a.nicht_gepraegt.iter().find(|x| x.klasse == Empfaengerklasse::Gateways).map(|x| x.betrag));
         let zuwachs = st.account(&treasury_adresse()).balance - vor_treasury;
         assert!(
             (zuwachs as u128) < a.ausgelassen_summe(),
@@ -1023,7 +1045,7 @@ mod tests {
     fn je_konto_nennt_nur_was_gebucht_wurde() {
         // So klein, dass nicht für jeden eine Einheit übrig bleibt: Der
         // Burn von 80 ergibt einen geglätteten Wert von 5, davon gehen
-        // 78 % an die Shard-Miner, also 3 Einheiten für fünf Empfänger.
+        // 76 % an die Shard-Miner, also 3 Einheiten für fünf Empfänger.
         let (mut st, z) = aufbau(80, &[1, 2, 3, 4, 5], &[]);
         let a = epochenausschuettung(&mut st, &z, &params()).expect("Ausschuettung");
         // ⚑ Die Lage muss wirklich eintreten, sonst prüft der Test nichts.

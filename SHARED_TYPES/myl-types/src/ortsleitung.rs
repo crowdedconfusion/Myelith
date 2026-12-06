@@ -144,6 +144,21 @@ pub enum Ortsfrage {
     /// statische Schlüssel trägt sich dabei nicht selbst, er wird von
     /// einer Signatur des Identitätsschlüssels gedeckt.
     Ankuendigung(Vec<u8>),
+    /// ⚑ **Getrennte Kenntnis** (2026-12-05): Starte einen anonymen Auftrag
+    /// (Prompt im Einweg-Umschlag, gesalzene Bindung) und gib das erste
+    /// Stück, sobald es da ist. `prompt_token` ist die offene Angabe des
+    /// Nutzers, nach der das Gateway die Anzahlung bemass; der Shard prüft
+    /// sie gegen die versiegelte und gegen die eigene Zählung. Angehängt.
+    AnonymStarten {
+        auftrag: Inferenzauftrag,
+        prompt_token: u64,
+    },
+    /// Stück `nummer` des anonymen Auftrags `sitzung`; alle davor sind
+    /// bezahlt, also darf der Shard eines weiter vorausrechnen. Angehängt.
+    AnonymWeiter {
+        sitzung: u64,
+        nummer: u32,
+    },
 }
 
 /// Der grösste erlaubte Umfang einer Ankündigung.
@@ -197,6 +212,8 @@ pub enum Ortsantwort {
     /// bekommt [`Ortsantwort::Abgelehnt`], wie alles andere; wer
     /// begründete, sagte einem Fremden, welcher Endpunkt erwartet wird.
     Angenommen,
+    /// ⚑ Ein Stück einer anonymen Antwort (getrennte Kenntnis). Angehängt.
+    Stueck(crate::freigabe::Stueckmeldung),
 }
 
 /// Was an einem Rahmen nicht stimmt.

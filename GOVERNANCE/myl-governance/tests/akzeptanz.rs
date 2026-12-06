@@ -82,7 +82,10 @@ fn jeder_parameter_hat_einen_wert() {
     //
     // ⚑ **Vierunddreissig seit dem 2026-11-10:** `Kostenanteil` ist heraus,
     // eine Beobachtung ueber die Welt und keine Protokollgroesse (Fund 49).
-    assert_eq!(Parameter::alle().len(), 34);
+    // ⚑ **Fuenfunddreissig seit dem 2026-12-05:** das Archivbudget
+    // (Konzept Archiv D) haengt an Plattenpreisen; sechsunddreissig mit dem
+    // Anteil der Gateways (getrennte Kenntnis).
+    assert_eq!(Parameter::alle().len(), 36);
 }
 
 // ---------------------------------------------------------------------
@@ -345,6 +348,7 @@ fn die_strukturellen_schranken_greifen() {
         (Parameter::Redundanzfaktor, Wert::Ganzzahl(1), Invariante::RedundanzMindestensZwei),
         (Parameter::Komiteegroesse, Wert::Ganzzahl(3), Invariante::KomiteeGrossGenug),
         (Parameter::Shardzahl, Wert::Ganzzahl(0), Invariante::ShardzahlMindestensEins),
+        (Parameter::Archivbudget, Wert::Ganzzahl(0), Invariante::ArchivbudgetPositiv),
         (
             Parameter::TrainingsverguetungsAnteil,
             bruch(10_000, 10_000),

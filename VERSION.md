@@ -1,4 +1,4 @@
-0.14.1
+0.15.0
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,7 +12,7 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.14.1 (2026-12-05)
+## 0.15.0 (2026-12-05)
 
 - **Updates nur mit drei Signaturen.** Ein neuer Stand wird nur noch
   eingespielt, wenn er neben der bisherigen Signatur (Ed25519) zwei
@@ -59,3 +59,33 @@ hier nicht. Das Programm zeigt ihn vor dem Update.
   je Abschnitt; ein Viertel genügt, um alles wiederherzustellen. Fehlt ein
   Halter, rückt ein anderer nach. Mit mehr Teilnehmern bleibt mehr
   Geschichte erhalten.
+- **Die Geschichte kommt auch ohne Vollknoten zurück.** Hat kein
+  erreichbarer Knoten mehr die alten Blöcke, setzt ein Knoten sie aus den
+  Teilen der Miner wieder zusammen, jedes Teil einzeln geprüft; ebenso holt
+  ein nachrückender Miner sein Teil.
+- **Alte Blöcke noch kleiner auf der Platte.** Was nach sieben Tagen gekürzt
+  ist, liegt in der Archivform: ein leerer Block rund 36 statt 122 Byte. Die
+  Kettendatei hat damit ein neues Format; ältere Fassungen des Programms
+  lesen sie nicht.
+- **Die Wurzel des Archivs bestimmt eine breite Mehrheit.** Gegen welche
+  Wurzel die Teile belegt werden, legen jetzt mehr als zwei Drittel aller
+  Archiv-Miner fest, nicht mehr fünf von sieben. Alle Knoten eines Netzes
+  brauchen dafür diese Fassung.
+- **Auch die Antwort ist quantensicher verschlüsselt.** Der Prompt reiste
+  schon mit ML-KEM-1024 versiegelt, die Antwort des Modells nur durch die
+  Verbindung geschützt, die je nach Weg klassisch verhandelt. Jetzt geht
+  auch die Antwort versiegelt zurück, und nur wer gefragt hat, öffnet sie.
+- **Archivbudget in der Governance.** Wie viel Platz das Archiv je Miner
+  belegen darf (20 GiB), steht jetzt als Parameter zur Abstimmung.
+- **Getrennte Kenntnis (Grundlage, noch ohne Befehl).** Ein neuer Weg für
+  Anfragen: Das Gateway kennt den Nutzer, sieht aber nur Geheimtext; der Pod
+  rechnet den Inhalt, kennt aber den Absender nicht. Bezahlt wird nach
+  Lieferung, Stück für Stück zu 16 Token, aus einem Kanal unter dem
+  Session-Kontrakt. Ein Gateway haftet mit seinem Einsatz, wenn es mehr
+  bestätigt, als bezahlt wurde. Ein Knoten wird mit `--rolle gateway` zum
+  Gateway, und dann nur das: Er erzeugt keine Blöcke, stimmt nicht ab und
+  rechnet nicht. Der Befehl für Nutzer folgt.
+- **Gateways bekommen 2 % der Prägung**, nach der Streitfrist und nach
+  bestätigtem Verbrauch; die Shard-Miner 76 statt 78 %. Der Anteil steht als
+  Parameter zur Abstimmung. Die Höchstgrenze der Trainingsabgabe sinkt damit
+  auf 17,44 %.

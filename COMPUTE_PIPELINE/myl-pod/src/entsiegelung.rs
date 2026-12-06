@@ -102,6 +102,25 @@ pub trait Klartextwerk: Send + Sync {
     fn pipeline(&self) -> Hash;
     /// Wie viele Shards die Pipeline hat.
     fn shards(&self) -> u32;
+    /// ⚑ **Getrennte Kenntnis:** wie [`Self::rechne`], mit Flusssteuerung
+    /// ([`crate::coordinator::Fluss`]). Vorgabe: ohne, die ganze Antwort.
+    fn rechne_mit_fluss(
+        &self,
+        auftrag: &Inferenzauftrag,
+        prompt: &[u8],
+        fluss: std::sync::Arc<crate::coordinator::Fluss<'static>>,
+    ) -> Inferenzantwort {
+        let _ = fluss;
+        self.rechne(auftrag, prompt)
+    }
+    /// Wie viele Token der Prompt hat, falls dieses Werk zählen kann.
+    fn prompt_token(&self, _prompt: &[u8]) -> Option<u64> {
+        None
+    }
+    /// Der Text zu Token, falls dieses Werk ihn bilden kann.
+    fn text(&self, _token: &[u32]) -> Option<String> {
+        None
+    }
 }
 
 /// Der eigene Endpunkt und die angekündigten Punkte, als rohe Bytes.
@@ -131,6 +150,15 @@ pub enum Abweisungsgrund {
     BindungPasstNicht,
     /// Der Auftrag gilt für einen anderen Pipeline-Stand.
     FremdePipeline,
+    /// ⚑ Das Ergebnis liess sich nicht zurückversiegeln (2026-12-05); es
+    /// geht dann gar nicht hinaus, nie offen.
+    NichtVersiegelbar,
+    /// ⚑ Getrennte Kenntnis: offene, versiegelte und eigene Zählung der
+    /// Prompt-Token stimmen nicht überein.
+    PromptTokenFalsch,
+    /// ⚑ Getrennte Kenntnis: derselbe Umschlag oder dieselbe Anfragenummer
+    /// ein zweites Mal.
+    Wiedereinspielung,
 }
 
 /// Ein Rechenwerk, das vor dem Rechnen entsiegelt und prüft.
@@ -139,9 +167,11 @@ pub struct Entsiegelndes {
     ich: Endpunkt,
     sitzungen: Mutex<Sitzungen>,
     gegenstellen: Box<dyn Gegenstellen>,
-    werk: Box<dyn Klartextwerk>,
+    werk: std::sync::Arc<dyn Klartextwerk>,
     /// Die Gründe der letzten Abweisungen, für das Betriebsprotokoll.
     letzter_grund: Mutex<Option<Abweisungsgrund>>,
+    /// ⚑ Getrennte Kenntnis: die laufenden anonymen Aufträge.
+    anonym: crate::anonym::Anonymlaeufe,
 }
 
 impl Entsiegelndes {
@@ -158,8 +188,9 @@ impl Entsiegelndes {
             ich,
             sitzungen: Mutex::new(sitzungen),
             gegenstellen,
-            werk,
+            werk: std::sync::Arc::from(werk),
             letzter_grund: Mutex::new(None),
+            anonym: Default::default(),
         }
     }
 
@@ -175,6 +206,7 @@ impl Entsiegelndes {
             *s = Sitzungen::neu(self.ich, neuer);
         }
         self.gegenstellen.zuruecksetzen();
+        self.anonym.epoche_wechseln();
     }
 
     /// Die Epoche, für die dieser Prozess gerade Schlüssel hält.
@@ -188,6 +220,29 @@ impl Entsiegelndes {
     /// Warum der letzte Auftrag abgewiesen wurde, falls einer es wurde.
     pub fn letzter_grund(&self) -> Option<Abweisungsgrund> {
         self.letzter_grund.lock().ok().and_then(|g| *g)
+    }
+
+    /// ⚑ **Das Ergebnis zurückversiegeln** (2026-12-05): auf demselben
+    /// Kanal, über den der Prompt kam, für dieselbe Gegenstelle. 📌 Bis
+    /// dahin ging die Antwort offen zurück und war nur durch den Transport
+    /// geschützt, über TCP mit Noise allein durch X25519; wer mitschnitt,
+    /// hätte sie lesen können, sobald X25519 fällt. Prompt und Antwort
+    /// tragen jetzt beide den hybriden Austausch mit ML-KEM-1024.
+    /// Ablehnungen tragen keinen Inhalt und bleiben, wie sie sind.
+    fn zurueckversiegeln(&self, antwort: Inferenzantwort, gegenstelle: Endpunkt, gegenpunkte: &Gegenpunkte) -> Inferenzantwort {
+        if !matches!(antwort, Inferenzantwort::Ergebnis { .. }) {
+            return antwort;
+        }
+        let sitzung = antwort.sitzung();
+        let umschlag = borsh::to_vec(&antwort).ok().and_then(|klartext| {
+            let mut sitzungen = self.sitzungen.lock().ok()?;
+            let kanal = sitzungen.kanal(self.pod, gegenstelle, gegenpunkte).ok()?;
+            Umschlag::schliessen(kanal, &klartext).ok()
+        });
+        match umschlag {
+            Some(umschlag) => Inferenzantwort::Versiegelt { sitzung, umschlag },
+            None => self.abweisen(Abweisungsgrund::NichtVersiegelbar, sitzung),
+        }
     }
 
     fn abweisen(&self, grund: Abweisungsgrund, sitzung: u64) -> Inferenzantwort {
@@ -236,7 +291,30 @@ impl Rechenwerk for Entsiegelndes {
         if !auftrag.bindung.passt_zu_sitzung(auftrag.sitzung, &klartext) {
             return self.abweisen(Abweisungsgrund::BindungPasstNicht, auftrag.sitzung);
         }
-        self.werk.rechne(auftrag, &klartext)
+        let antwort = self.werk.rechne(auftrag, &klartext);
+        self.zurueckversiegeln(antwort, gegenstelle, &gegenpunkte)
+    }
+
+    fn anonym_starten(&self, auftrag: &Inferenzauftrag, prompt_token: u64) -> myl_types::ortsleitung::Ortsantwort {
+        if auftrag.pipeline != self.werk.pipeline() {
+            return myl_types::ortsleitung::Ortsantwort::Inferenz(self.abweisen(Abweisungsgrund::FremdePipeline, auftrag.sitzung));
+        }
+        let geoeffnet = match self.sitzungen.lock() {
+            Ok(s) => s.einweg_oeffnen(self.pod, &auftrag.prompt_versiegelt),
+            Err(_) => return myl_types::ortsleitung::Ortsantwort::Inferenz(self.abweisen(Abweisungsgrund::NichtEntsiegelbar, auftrag.sitzung)),
+        };
+        let Ok((klartext, rueckweg)) = geoeffnet else {
+            return myl_types::ortsleitung::Ortsantwort::Inferenz(self.abweisen(Abweisungsgrund::NichtEntsiegelbar, auftrag.sitzung));
+        };
+        let kennung = myl_siegel::einweg::anfragekennung(&auftrag.prompt_versiegelt).unwrap_or([0; 32]);
+        match self.anonym.starten(std::sync::Arc::clone(&self.werk), auftrag, prompt_token, &klartext, rueckweg, kennung) {
+            Ok(antwort) => antwort,
+            Err(grund) => myl_types::ortsleitung::Ortsantwort::Inferenz(self.abweisen(grund, auftrag.sitzung)),
+        }
+    }
+
+    fn anonym_weiter(&self, sitzung: u64, nummer: u32) -> myl_types::ortsleitung::Ortsantwort {
+        self.anonym.weiter(sitzung, nummer)
     }
 
     fn abbrechen(&self, sitzung: u64) {
@@ -419,7 +497,22 @@ mod tests {
             "der Klartext steht auf der Leitung"
         );
         let antwort = a.werk.rechne(&auf);
-        assert!(matches!(antwort, Inferenzantwort::Ergebnis { .. }), "{antwort:?}");
+        // ⚑ Die Antwort kommt versiegelt zurück (2026-12-05): kein Text auf
+        //   der Leitung, und nur der Fragende öffnet sie.
+        let Inferenzantwort::Versiegelt { sitzung: 7, umschlag } = &antwort else {
+            panic!("nicht versiegelt: {antwort:?}");
+        };
+        assert!(!umschlag.windows(10).any(|f| f == b"hauptstadt"), "der Text der Antwort steht auf der Leitung");
+        let offen = Umschlag::oeffnen(&mut a.fragender, PodId::new(POD), endpunkt(2), &a.shard_punkte, umschlag)
+            .expect("der Fragende öffnet");
+        assert!(matches!(
+            Inferenzantwort::aus_klartext(7, &offen),
+            Some(Inferenzantwort::Ergebnis { sitzung: 7, ref text, .. }) if text == "was ist die hauptstadt von frankreich"
+        ));
+        assert!(
+            Umschlag::oeffnen(&mut a.fragender, PodId::new(POD), endpunkt(2), &a.shard_punkte, umschlag).is_err(),
+            "zweimal geöffnet"
+        );
         assert_eq!(a.gesehen.load(Ordering::SeqCst), 1);
         assert_eq!(
             &*a.klartext.lock().expect("Klartext"),

@@ -61,6 +61,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use myl_types::hash::Hash;
 
+/// Das Archivbudget je berechtigtem Miner zum Start (Konzept Archiv D):
+/// 20 GiB. Der Ledger rechnet mit `myl_ledger::archiv::ARCHIV_BUDGET_BYTES`;
+/// `tests/gleichstand.rs` hält beide zusammen.
+pub const ARCHIVBUDGET_VORGABE: u64 = 20 << 30;
+
 /// Der Änderbarkeits-Rang eines Parameters (Kap. 10.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Aenderbarkeit {
@@ -286,8 +291,8 @@ pub enum Parameter {
     ///
     /// ⚑ **Gerechnet und nicht gesetzt.** Sie folgt aus einer Bedingung:
     /// Am Auslastungsziel soll die Abgabe das Training genau tragen.
-    /// Mit Shard-Anteil 78 Prozent, Trainingsanteil `0,02 + 0,8·(1−u)`
-    /// und `u* = 0,8` ergibt das 1790 Basispunkte, siehe
+    /// Mit Shard-Anteil 76 Prozent, Trainingsanteil `0,02 + 0,8·(1−u)`
+    /// und `u* = 0,8` ergibt das 1744 Basispunkte (bis 2026-12-05 bei 78 % 1790), siehe
     /// `myl_tokenomics::trainingsabgabe`.
     ///
     /// ⚑ **Die Abgabe ist kein Verlust für die Miner**, sondern eine
@@ -353,6 +358,25 @@ pub enum Parameter {
     /// Bedingung, dass alle Validatoren bereit sind, prüft der Konsens:
     /// Die Registry kennt Parameter, nicht Validatoren.
     Signaturstufe,
+    /// ⚑ **Archivbudget je berechtigtem Miner, in Bytes** (2026-12-05,
+    /// Konzept Archiv D). Die Kapazität des Archivs ist Berechtigte mal
+    /// Budget; was der Löschcode darüber hinaus belegen würde, verfällt,
+    /// die ältesten Abschnitte zuerst, und darunter dürfen auch Halter
+    /// verdichten. Für immer bleiben Teilwurzeln und Historie.
+    ///
+    /// **Änderbar wie der Speichersatz:** Es hängt an Plattenpreisen. Ein
+    /// höheres Budget verlängert den Horizont der Geschichte, ein
+    /// niedrigeres lässt ältere Abschnitte früher verfallen; zurück kommen
+    /// sie dann nur aus einem Vollarchiv.
+    Archivbudget,
+    /// ⚑ **Anteil der Gateways an der Prägung** (getrennte Kenntnis,
+    /// 2026-12-05, Festlegung des Projektinhabers: Start mit 2 %, später
+    /// nach gemessenen Kosten). Geht vom Teil der Shard-Miner ab und wird
+    /// erst nach der Streitfrist nach endgültig bestätigtem Verbrauch
+    /// verteilt. Ein höherer Satz verschiebt Prägung von denen, die
+    /// rechnen, zu denen, die weiterreichen; am Selbsthandel ändert er
+    /// nichts, weil beide zusammen bei 78 % bleiben.
+    Gatewayanteil,
     /// Länge einer Epoche in Sekunden.
     ///
     /// **⚑ Fund 50: Dieser Parameter fehlte, und das war teuer.** Er
@@ -429,7 +453,7 @@ impl Parameter {
     /// kanonischen Hash** über die Registry, und jede Prüfung läuft
     /// über diese Liste statt über die Kartenreihenfolge. Käme eines
     /// der drei hinzu, wäre das Einschieben eine Protokolländerung.
-    pub fn alle() -> [Parameter; 34] {
+    pub fn alle() -> [Parameter; 36] {
         use Parameter::*;
         [
             Stichprobenrate,
@@ -466,6 +490,8 @@ impl Parameter {
             BurnAndMintPrinzip,
             DeterminismusPflicht,
             Signaturstufe,
+            Archivbudget,
+            Gatewayanteil,
         ]
     }
 
@@ -505,6 +531,8 @@ impl Parameter {
             Abstimmungsmehrheit => "Abstimmungsmehrheit",
             Abstimmungsfenster => "Abstimmungsfenster",
             Signaturstufe => "Signaturstufe",
+            Archivbudget => "Archivbudget je Miner",
+            Gatewayanteil => "Anteil der Gateways an der Prägung",
             Blockzeit => "Blockzeit",
             Epochenlaenge => "Epochenlänge",
             GeglaetteterBurn => "geglätteter Burn B_e",
@@ -648,6 +676,15 @@ impl ParameterRegistry {
             Signaturstufe,
             Wert::Ganzzahl(myl_types::pq::Signaturstufe::Beide.zahl()),
         );
+        // Konzept Archiv D, 2026-12-05: 20 GiB je Berechtigtem; ein Test
+        // hält es gegen `myl_ledger::archiv::ARCHIV_BUDGET_BYTES`.
+        werte.insert(Archivbudget, Wert::Ganzzahl(ARCHIVBUDGET_VORGABE));
+        // Getrennte Kenntnis, 2026-12-05: 2 % (gegen
+        // `myl_tokenomics::distribute::SHARE_GATEWAYS_BPS` geprüft).
+        werte.insert(
+            Gatewayanteil,
+            Wert::Bruch { zaehler: myl_tokenomics::distribute::SHARE_GATEWAYS_BPS, nenner: 10_000 },
+        );
         // Design-Entscheidung 2026-08-13: 2 s.
         werte.insert(Blockzeit, Wert::Ganzzahl(2_000));
         // Anhang B.1 und die Stimmgewichts-Kalibrierung: eine Stunde.
@@ -684,7 +721,7 @@ impl ParameterRegistry {
         werte.insert(TrainingsFreianteil, Wert::Ganzzahl(8_000));
         // ⚑ **Aus der Bilanzbedingung gerechnet** (2026-09-06): Am
         // Auslastungsziel u* = 0,8 trägt die Abgabe das Training genau.
-        werte.insert(TrainingsAbgabeMax, Wert::Ganzzahl(1_790));
+        werte.insert(TrainingsAbgabeMax, Wert::Ganzzahl(1_744));
         // myl-consensus: Arbeitsschwelle als Bruchteil des Netzmedians,
         // Startwert null (Entscheidung 2026-09-02).
         werte.insert(

@@ -1,7 +1,7 @@
 # SHARED_TYPES: die gemeinsamen Typen (`myl-types`)
 
-> **Version:** 0.79.0
-> **Datum:** 2026-12-04
+> **Version:** 0.81.0
+> **Datum:** 2026-12-05
 > **Status:** In Gebrauch bei jeder Kiste des Protokolls: Hash,
 > Merkle-Baum, VRF (bitgenau gegen die Vektoren aus RFC 9381), BLS12-381
 > mit Aggregation und Besitznachweis, Erasure-Codierung über GF(2⁸),
@@ -48,6 +48,24 @@ SHARED_TYPES/
 ```
 
 ## Changelog
+
+### v0.81.0 (2026-12-05): Hashketten, Freigabe und Kanal für die getrennte Kenntnis (`myl-types` 0.81.0)
+
+- ⚑ **Getrennte Kenntnis** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): Das Gateway kennt den Nutzer, der Pod den Inhalt, keiner beides; bezahlt wird nach Lieferung.
+- `hashkette`: PayWord-Ketten (SHA3-256, eigene Domäne), `Hashkette::neu` mit Stützen alle 256 Glieder, `glied(k)`, `wurzel()`; `pruefen(bekannt, neu, laenge, hoechstens)` von einem bekannten Glied vorwärts; höchstens 2^16 Glieder.
+- `freigabe`: `STUECK_TOKEN` 16; `Anfrageinhalt` (Nummer und Salz vom Nutzer, versiegelt); `anzahlung` (nur der Prompt), `stueckpreis`, `bis_vor_stueck` (zusammen genau `preis`); `Stueckmeldung`, `Stueckinhalt`; `Freigabezusage` und `Freigabe` (BLS und ML-DSA-87, Kontext `FREIGABE`) mit `glied_gilt`; `Anonymauftrag`, `Weiterauftrag`.
+- `Getrenntauftrag`: was ein Nutzer dem Gateway schickt (Kanal, selbst gewählter Einstieg und Pod, offene Prompt-Token, versiegelter Auftrag, Glied der Anzahlung).
+- `kanal`: `Kanal` unter dem Session-Kontrakt, `Kanaleroeffnung`, `Gatewayangaben`; `SCHLIESSFRIST_EPOCHEN` 2, `ABRECHNUNG_SCHRITTE_HOECHSTENS` 4 096.
+- `Anfragebindung::gesalzen` und `passt_gesalzen`: Die Bindung verrät ohne das Salz nichts über den Prompt. `Ortsfrage::AnonymStarten`, `Ortsfrage::AnonymWeiter`, `Ortsantwort::Stueck` (angehängt).
+- Proben: jedes Glied führt auf die Wurzel, Fälschen und Rückwärts schlagen fehl; Anzahlung und Stücke ergeben den Preis; eine Freigabe gilt nur vom Gateway und nur mit ihren Gliedern.
+
+### v0.80.0 (2026-12-05): Eine Gruppe aus `k` Teilen zurückholen, die Antwort einer Inferenz versiegelt (`myl-types` 0.80.0)
+
+- ⚑ `Inferenzantwort::Versiegelt { sitzung, umschlag }` (angehängt): ein Ergebnis, versiegelt für den Fragenden; offen bleibt nur die Sitzung. `Inferenzantwort::aus_klartext` nimmt aus dem geöffneten Umschlag nur ein Ergebnis derselben Sitzung (kein Umschlag im Umschlag, keine fremde Sitzung); `Inferenzantwort::sitzung`.
+
+- ⚑ `archivteile::wiederherstellen`: setzt eine Gruppe aus `k` geprüften Teilen zusammen, kodiert sie neu und gibt alle `n` Teile samt Blöcken nur zurück, wenn die neuen Teile die Gruppenwurzel treffen. ⛔️ Ohne diese Gegenprobe gäbe bei Teilen, die kein Codewort bilden, jede Auswahl von `k` eine andere Gruppe, und zwei Nachrücker hielten Verschiedenes.
+- `Teilbeweis::fuer_teil`: der Beweis für einen anderen Teil derselben Gruppe aus allen ihren Teilen; der Pfad der Gruppe zur Teilwurzel ist für alle Teile derselbe. Ein Nachrücker belegt so seinen zusammengesetzten Teil, ohne die übrigen Gruppen des Abschnitts zu kennen.
+- Proben: Ein Teil aus `k` fremden ist gleich dem aus den Blöcken, samt Beweis; Teile ohne Codewort ergeben mit keiner Auswahl etwas, auch nicht mit der ohne den falschen.
 
 ### v0.79.0 (2026-12-05): Zeugenhash, ein Code je Periode, bleibende Kopien (`myl-types` 0.79.0)
 

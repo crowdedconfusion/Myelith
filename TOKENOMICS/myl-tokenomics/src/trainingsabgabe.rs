@@ -2,9 +2,10 @@
 //!
 //! # ⚑ Das Problem, in einer Zahl
 //!
-//! Die Treasury bekommt 3 Prozent der Prägung, die Shard-Miner 78. Bei
-//! gleicher Vergütung je Rechenstunde deckt sie damit **3,85 Prozent des
-//! Inferenzvolumens** an Training. Kap. 7.1 lässt bei leerem Netz 82
+//! Die Treasury bekommt 3 Prozent der Prägung, die Shard-Miner 76 (bis
+//! 2026-12-05 78, seither gehen 2 an die Gateways). Bei gleicher Vergütung
+//! je Rechenstunde deckt sie damit **3,95 Prozent des Inferenzvolumens** an
+//! Training. Kap. 7.1 lässt bei leerem Netz 82
 //! Prozent der Pods trainieren, am Auslastungsziel 26 Prozent. Die
 //! Finanzierung ist also um ein Vielfaches zu klein.
 //!
@@ -39,7 +40,7 @@
 //! Preisbildung legte die Abgabe dann dauerhaft zurück, statt aufzugehen.
 //!
 //! Mit `m ∝ u` (die Prägung folgt dem Burn, der Burn der Nachfrage),
-//! Shard-Anteil `S = 0,78` und Trainingsanteil
+//! Shard-Anteil `S = 0,76` und Trainingsanteil
 //! `t(u) = 0,02 + 0,80·(1−u)`:
 //!
 //! ```text
@@ -48,26 +49,28 @@
 //! Abgabezufluss   = u·λ(u)·m₀ = u²·λ_max·m₀
 //!
 //! Bedingung:  u*²·λ_max = t(u*)·(S − u*·λ_max)
-//!             0,64·λ_max = 0,18·(0,78 − 0,8·λ_max)
-//!             λ_max = 0,17908
+//!             0,64·λ_max = 0,18·(0,76 − 0,8·λ_max)
+//!             λ_max = 0,17449
 //! ```
 //!
 //! | u | λ(u) | Shard-Miner | Zufluss | Kosten | Saldo |
 //! |---|---|---|---|---|---|
-//! | 1,0 | 17,90 % | 60,10 % | 0,179 | 0,012 | **+0,167** |
-//! | 0,9 | 16,1 % | 61,9 % | 0,145 | 0,062 | +0,083 |
-//! | **0,8** | **14,3 %** | **63,7 %** | **0,115** | **0,115** | **0,000** |
-//! | 0,5 | 9,0 % | 69,0 % | 0,045 | 0,290 | −0,245 |
-//! | 0,1 | 1,8 % | 76,2 % | 0,002 | 0,564 | **−0,562** |
+//! | 1,0 | 17,45 % | 58,55 % | 0,174 | 0,012 | **+0,163** |
+//! | 0,9 | 15,7 % | 60,3 % | 0,141 | 0,060 | +0,081 |
+//! | **0,8** | **14,0 %** | **62,0 %** | **0,112** | **0,112** | **0,000** |
+//! | 0,5 | 8,7 % | 67,3 % | 0,044 | 0,283 | −0,239 |
+//! | 0,1 | 1,7 % | 74,3 % | 0,002 | 0,549 | **−0,548** |
 //!
-//! ⚑ **Rund dreieinhalb volle Epochen tragen eine leere**: 0,167 gegen
-//! 0,562. Bei 0,7 waren es zwei; der Preis dafür war ein dauerhafter
+//! (Seit 2026-12-05 mit `S = 0,76`; davor 0,78 und `λ_max = 0,179`.)
+//!
+//! ⚑ **Rund dreieinhalb volle Epochen tragen eine leere**: 0,163 gegen
+//! 0,548. Bei 0,7 waren es zwei; der Preis dafür war ein dauerhafter
 //! Überschuss genau dort, wo die Preisbildung das Netz hält.
 //!
 //! # ⚑ Was die Miner davon haben, und es ist nichts Schlechtes
 //!
 //! Die Abgabe ist **kein Verlust**, sondern eine Umschichtung zwischen
-//! zwei Arbeitsarten derselben Leute. Am Ziel bekommen sie 63,7 Prozent
+//! zwei Arbeitsarten derselben Leute. Am Ziel bekommen sie 62,0 Prozent
 //! für Inferenz und 11,5 Prozent für Training; über einen Zyklus ist das
 //! dasselbe Geld für mehr Arbeit, und die Arbeit verbessert das Modell,
 //! von dem ihre künftige Vergütung lebt.
@@ -95,7 +98,7 @@ use crate::distribute::SHARES_TOTAL_BPS;
 /// **Gerechnet und nicht gesetzt**, siehe [`abgabe_max_bps`]: Am
 /// Auslastungsziel trägt die Abgabe das Training genau. Der Wert hier
 /// ist der bei den Vorgabeparametern; ein Test hält ihn dagegen.
-pub const ABGABE_MAX_BPS: u64 = 1_790;
+pub const ABGABE_MAX_BPS: u64 = 1_744;
 
 /// Der Höchstsatz aus seinen Eingaben.
 ///
@@ -191,10 +194,10 @@ mod tests {
     /// Die Tabelle aus dem Modulkopf, Zeile für Zeile.
     #[test]
     fn die_abgabe_folgt_der_auslastung() {
-        assert_eq!(abgabe_bps(SKALA, ABGABE_MAX_BPS), 1_790, "voll ausgelastet");
-        assert_eq!(abgabe_bps(SKALA * 8 / 10, ABGABE_MAX_BPS), 1_431, "am Ziel");
-        assert_eq!(abgabe_bps(SKALA * 7 / 10, ABGABE_MAX_BPS), 1_252, "70 Prozent");
-        assert_eq!(abgabe_bps(SKALA / 2, ABGABE_MAX_BPS), 895, "die Haelfte");
+        assert_eq!(abgabe_bps(SKALA, ABGABE_MAX_BPS), 1_744, "voll ausgelastet");
+        assert_eq!(abgabe_bps(SKALA * 8 / 10, ABGABE_MAX_BPS), 1_395, "am Ziel");
+        assert_eq!(abgabe_bps(SKALA * 7 / 10, ABGABE_MAX_BPS), 1_220, "70 Prozent");
+        assert_eq!(abgabe_bps(SKALA / 2, ABGABE_MAX_BPS), 872, "die Haelfte");
         assert_eq!(abgabe_bps(0, ABGABE_MAX_BPS), 0, "leerlaufend: keine Abgabe");
     }
 
@@ -249,7 +252,7 @@ mod tests {
             let t = 0.02 + 0.80 * (1.0 - u_anteil);
             u_anteil * lam - t * shard
         };
-        assert!(saldo(1.0) > 0.16, "bei voller Auslastung wird zu wenig zurueckgelegt");
+        assert!(saldo(1.0) > 0.15, "bei voller Auslastung wird zu wenig zurueckgelegt");
         assert!(saldo(0.9) > 0.0, "ueber dem Ziel muss angespart werden");
         assert!(saldo(0.5) < 0.0, "unter dem Ziel muss gezehrt werden");
         assert!(saldo(0.1) < -0.5, "bei leerem Netz zehrt es kraeftig");
@@ -264,23 +267,23 @@ mod tests {
     /// ⚑ **Die Konstante ist die Formel bei den Vorgabeparametern.**
     #[test]
     fn die_konstante_folgt_aus_der_formel() {
-        let gerechnet = abgabe_max_bps(8, 10, 7_800, 200, 8_000).expect("rechenbar");
+        let gerechnet = abgabe_max_bps(8, 10, crate::distribute::SHARE_SHARD_MINERS_BPS, 200, 8_000).expect("rechenbar");
         assert_eq!(gerechnet, ABGABE_MAX_BPS, "die Konstante ist veraltet");
     }
 
     /// Die Formel reagiert richtungsrichtig auf ihre Eingaben.
     #[test]
     fn die_formel_reagiert_richtungsrichtig() {
-        let grund = abgabe_max_bps(8, 10, 7_800, 200, 8_000).expect("rechenbar");
+        let grund = abgabe_max_bps(8, 10, crate::distribute::SHARE_SHARD_MINERS_BPS, 200, 8_000).expect("rechenbar");
         // Mehr Training verlangt mehr Abgabe.
-        assert!(abgabe_max_bps(8, 10, 7_800, 200, 9_000).expect("r") > grund);
-        assert!(abgabe_max_bps(8, 10, 7_800, 400, 8_000).expect("r") > grund);
+        assert!(abgabe_max_bps(8, 10, crate::distribute::SHARE_SHARD_MINERS_BPS, 200, 9_000).expect("r") > grund);
+        assert!(abgabe_max_bps(8, 10, crate::distribute::SHARE_SHARD_MINERS_BPS, 400, 8_000).expect("r") > grund);
         // Ein höheres Auslastungsziel senkt sie: dann bleibt weniger
         // freie Kapazität, also weniger Training.
-        assert!(abgabe_max_bps(9, 10, 7_800, 200, 8_000).expect("r") < grund);
+        assert!(abgabe_max_bps(9, 10, crate::distribute::SHARE_SHARD_MINERS_BPS, 200, 8_000).expect("r") < grund);
         // Ohne Ziel gibt es keinen Punkt, an dem die Bilanz aufgeht.
-        assert_eq!(abgabe_max_bps(0, 10, 7_800, 200, 8_000), None);
-        assert_eq!(abgabe_max_bps(11, 10, 7_800, 200, 8_000), None, "u* ueber eins");
+        assert_eq!(abgabe_max_bps(0, 10, crate::distribute::SHARE_SHARD_MINERS_BPS, 200, 8_000), None);
+        assert_eq!(abgabe_max_bps(11, 10, crate::distribute::SHARE_SHARD_MINERS_BPS, 200, 8_000), None, "u* ueber eins");
     }
 
     /// Der Betrag, und er läuft nicht über.
@@ -290,15 +293,15 @@ mod tests {
         assert_eq!(abgabe_betrag(0, 3_018), 0);
         assert_eq!(abgabe_betrag(10_000, 0), 0);
         // Eine Abgabe ueber dem Shard-Anteil wird gedeckelt.
-        assert_eq!(abgabe_betrag(10_000, 9_999), 7_800);
+        assert_eq!(abgabe_betrag(10_000, 9_999), 7_600);
         let _ = abgabe_betrag(u64::MAX, 3_018);
     }
 
     /// Der Shard-Anteil bleibt nichtnegativ.
     #[test]
     fn der_shard_anteil_unterlaeuft_nicht() {
-        assert_eq!(shard_anteil_bps(0), 7_800);
-        assert_eq!(shard_anteil_bps(3_018), 4_782);
+        assert_eq!(shard_anteil_bps(0), 7_600);
+        assert_eq!(shard_anteil_bps(3_018), 4_582);
         assert_eq!(shard_anteil_bps(9_999), 0, "kein Unterlauf");
     }
 }

@@ -617,6 +617,9 @@ struct Arbeit<'a> {
     halt: &'a [u32],
     /// Fund 730: die Sitzungen, auf die niemand mehr wartet.
     abbruch: &'a Abbrueche,
+    /// ⚑ Getrennte Kenntnis: die Flusssteuerung, falls bezahlt wird, was
+    /// gerechnet ist.
+    fluss: Option<&'a crate::coordinator::Fluss<'static>>,
 }
 
 /// Besetzt `pod` für `epoche` und baut seinen Koordinator.
@@ -703,7 +706,7 @@ fn ueber_pod(
     pod: &myl_types::relais::Podeintrag,
     arbeit: Arbeit<'_>,
 ) -> Result<(Vec<u32>, SegmentId, u64), String> {
-    let Arbeit { sitzung, eingabe, deckel, halt, abbruch } = arbeit;
+    let Arbeit { sitzung, eingabe, deckel, halt, abbruch, fluss } = arbeit;
     let passt = |g: &Option<Podstand>| g.as_ref().map(|s| (s.epoche, s.kennung)) == Some((epoche, pod.kennung));
     // Lesend, wenn der Pod schon steht; sonst schreibend besetzen und dann
     // lesend rechnen (eine Schreibsperre lässt sich nicht herabstufen).
@@ -742,7 +745,10 @@ fn ueber_pod(
                 }
             }
         });
-        let lauf = s.koordinator.rechne(sitzung, eingabe, deckel);
+        let lauf = match fluss {
+            Some(f) => s.koordinator.rechne_mit_fluss(sitzung, eingabe, deckel, f),
+            None => s.koordinator.rechne(sitzung, eingabe, deckel),
+        };
         drop(fertig);
         lauf
     });
@@ -799,18 +805,20 @@ impl Podwerk {
         sitzung: u64,
         eingabe: &[u32],
         deckel: u64,
+        fluss: Option<&std::sync::Arc<crate::coordinator::Fluss<'static>>>,
     ) -> Result<(Vec<u32>, SegmentId, u64), String> {
         let (pod, zwilling) = paar_waehlen(bild, sitzung).ok_or("kein Pod in dieser Epoche")?;
         let Some(zwilling) = zwilling else {
-            let arbeit = Arbeit { sitzung, eingabe, deckel, halt: &self.haltemarken, abbruch: &self.abbrueche };
+            let arbeit = Arbeit { sitzung, eingabe, deckel, halt: &self.haltemarken, abbruch: &self.abbrueche, fluss: fluss.map(|f| &**f) };
             return mit_neubesetzung(self.relais, ausweis, &self.platz(pod.pod_index)?, bild.epoche, pod, arbeit);
         };
         let (senden, empfangen) = std::sync::mpsc::channel();
         for p in [pod, zwilling] {
             let (relais, ausweis, platz, epoche, p) = (self.relais, *ausweis, self.platz(p.pod_index)?, bild.epoche, p.clone());
             let (eingabe, halt, senden, abbruch) = (eingabe.to_vec(), self.haltemarken.clone(), senden.clone(), Arc::clone(&self.abbrueche));
+            let fluss = fluss.cloned();
             let faden = std::thread::Builder::new().name(format!("pod-{}", p.pod_index)).spawn(move || {
-                let arbeit = Arbeit { sitzung, eingabe: &eingabe, deckel, halt: &halt, abbruch: &abbruch };
+                let arbeit = Arbeit { sitzung, eingabe: &eingabe, deckel, halt: &halt, abbruch: &abbruch, fluss: fluss.as_deref() };
                 let ergebnis = mit_neubesetzung(relais, &ausweis, &platz, epoche, &p, arbeit);
                 if let Err(f) = &ergebnis {
                     eprintln!("[myl-pod] Pod {}: {f}", p.pod_index);
@@ -870,6 +878,66 @@ fn mit_neubesetzung(
 
 impl Klartextwerk for Podwerk {
     fn rechne(&self, auftrag: &Inferenzauftrag, prompt: &[u8]) -> Inferenzantwort {
+        self.rechne_innen(auftrag, prompt, None)
+    }
+
+    fn rechne_mit_fluss(
+        &self,
+        auftrag: &Inferenzauftrag,
+        prompt: &[u8],
+        fluss: std::sync::Arc<crate::coordinator::Fluss<'static>>,
+    ) -> Inferenzantwort {
+        self.rechne_innen(auftrag, prompt, Some(fluss))
+    }
+
+    fn prompt_token(&self, prompt: &[u8]) -> Option<u64> {
+        let text = core::str::from_utf8(prompt).ok()?;
+        Some(self.wortschatz.encode(text).len() as u64)
+    }
+
+    fn text(&self, token: &[u32]) -> Option<String> {
+        let ohne: Vec<usize> = token.iter().filter(|t| !self.haltemarken.contains(t)).map(|t| *t as usize).collect();
+        Some(self.wortschatz.decode(&ohne))
+    }
+
+    /// ⛔️ **Fund 730 (2026-11-25): Niemand wartet mehr, also anhalten.**
+    /// Beide Zwillinge, in jedem Koordinator, der gerade steht, und kein
+    /// Neubeginn im Pod der nächsten Epoche. 📌 Im langen Auftragslauf
+    /// rechnete eine aufgegebene Runde 27 Minuten in den nächsten Auftrag
+    /// hinein und wurde am Wechsel noch an den neuen Pod gegeben.
+    fn abbrechen(&self, sitzung: u64) {
+        if let Ok(mut g) = self.abbrueche.lock() {
+            g.insert(sitzung);
+        }
+        let plaetze: Vec<Platz> = self.staende.lock().map(|g| g.values().cloned().collect()).unwrap_or_default();
+        for p in &plaetze {
+            if let Some(stand) = p.read().ok().as_ref().and_then(|g| g.as_ref()) {
+                stand.koordinator.sitzung_abbrechen(sitzung);
+            }
+        }
+    }
+
+    fn pipeline(&self) -> Hash {
+        self.pipeline
+    }
+
+    fn shards(&self) -> u32 {
+        let plaetze: Vec<Platz> = self.staende.lock().map(|g| g.values().cloned().collect()).unwrap_or_default();
+        plaetze
+            .iter()
+            .find_map(|p| p.read().ok().and_then(|g| g.as_ref().map(|s| s.koordinator.num_shards() as u32)))
+            .unwrap_or(4)
+    }
+}
+
+impl Podwerk {
+    /// ⚑ Der Lauf eines Auftrags, mit oder ohne Flusssteuerung.
+    fn rechne_innen(
+        &self,
+        auftrag: &Inferenzauftrag,
+        prompt: &[u8],
+        fluss: Option<std::sync::Arc<crate::coordinator::Fluss<'static>>>,
+    ) -> Inferenzantwort {
         let sitzung = auftrag.sitzung;
         let abgelehnt = |grund: &str| {
             eprintln!("[myl-pod] abgelehnt: {grund}");
@@ -902,7 +970,7 @@ impl Klartextwerk for Podwerk {
             Ok(b) => b,
             Err(f) => return abgelehnt(&f),
         };
-        let (mut token, mut segment, epoche) = match self.einmal(&bild, &ausweis, sitzung, &eingabe, deckel) {
+        let (mut token, mut segment, epoche) = match self.einmal(&bild, &ausweis, sitzung, &eingabe, deckel, fluss.as_ref()) {
             Ok(t) => t,
             Err(f) => return abgelehnt(&f),
         };
@@ -920,7 +988,7 @@ impl Klartextwerk for Podwerk {
             if let Ok(neu) = podbild(self.relais, &ausweis) {
                 if neu.epoche != epoche {
                     eprintln!("[myl-pod] Epoche {epoche} endete im Auftrag; der Pod der Epoche {} rechnet ihn neu", neu.epoche);
-                    match self.einmal(&neu, &ausweis, sitzung, &eingabe, deckel) {
+                    match self.einmal(&neu, &ausweis, sitzung, &eingabe, deckel, fluss.as_ref()) {
                         Ok((t, seg, _)) => {
                             token = t;
                             segment = seg;
@@ -945,34 +1013,6 @@ impl Klartextwerk for Podwerk {
         Inferenzantwort::Ergebnis { sitzung, text: self.wortschatz.decode(&ausgabe), token, segment, prompt_token }
     }
 
-    /// ⛔️ **Fund 730 (2026-11-25): Niemand wartet mehr, also anhalten.**
-    /// Beide Zwillinge, in jedem Koordinator, der gerade steht, und kein
-    /// Neubeginn im Pod der nächsten Epoche. 📌 Im langen Auftragslauf
-    /// rechnete eine aufgegebene Runde 27 Minuten in den nächsten Auftrag
-    /// hinein und wurde am Wechsel noch an den neuen Pod gegeben.
-    fn abbrechen(&self, sitzung: u64) {
-        if let Ok(mut g) = self.abbrueche.lock() {
-            g.insert(sitzung);
-        }
-        let plaetze: Vec<Platz> = self.staende.lock().map(|g| g.values().cloned().collect()).unwrap_or_default();
-        for p in &plaetze {
-            if let Some(stand) = p.read().ok().as_ref().and_then(|g| g.as_ref()) {
-                stand.koordinator.sitzung_abbrechen(sitzung);
-            }
-        }
-    }
-
-    fn pipeline(&self) -> Hash {
-        self.pipeline
-    }
-
-    fn shards(&self) -> u32 {
-        let plaetze: Vec<Platz> = self.staende.lock().map(|g| g.values().cloned().collect()).unwrap_or_default();
-        plaetze
-            .iter()
-            .find_map(|p| p.read().ok().and_then(|g| g.as_ref().map(|s| s.koordinator.num_shards() as u32)))
-            .unwrap_or(4)
-    }
 }
 
 #[cfg(test)]

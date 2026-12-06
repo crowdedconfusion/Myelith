@@ -100,6 +100,7 @@ pub mod keystore;
 pub mod wallet;
 /// Bezahlen aus dem Wallet: Credits, Sitzungen, Vollmachten (seit 2026-10-26).
 pub mod bezahlen;
+pub mod getrennt;
 /// Vorhaben: ein Ziel ueber viele Runden (der Loop).
 pub mod warnung;
 

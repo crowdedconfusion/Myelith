@@ -468,3 +468,12 @@ fn die_sperrfrist_deckt_die_streitfrist() {
         myl_consensus::epoch_close::DEFAULT_DISPUTE_EPOCHS
     );
 }
+
+/// ⚑ **Das Archivbudget** (Konzept Archiv D, 2026-12-05): die Vorgabe der
+/// Registry gegen die Konstante, mit der der Ledger die Kapazität rechnet.
+#[test]
+fn das_archivbudget_stimmt_mit_dem_ledger() {
+    let reg = ParameterRegistry::vorgabe();
+    assert_eq!(zahl(&reg, Parameter::Archivbudget), myl_ledger::archiv::ARCHIV_BUDGET_BYTES);
+    assert_eq!(myl_governance::registry::ARCHIVBUDGET_VORGABE, myl_ledger::archiv::ARCHIV_BUDGET_BYTES);
+}

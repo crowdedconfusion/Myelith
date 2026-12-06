@@ -440,7 +440,7 @@ pub const TRAININGSFAKTOR: u64 = 3;
 /// Training aus der Treasury und nicht aus Zusatzprägung, weil das die
 /// Netto-Inflation beinahe verdoppelte. Gleiche **Rate** heisst nicht
 /// gleiche **Quelle**, und die Treasury hat 3 Prozent der Prägung gegen
-/// 78 Prozent der Shard-Miner. Was daraus folgt, steht in
+/// 76 Prozent der Shard-Miner. Was daraus folgt, steht in
 /// [`trainingsdeckung_bps`].
 pub fn vtfe_training_gutschrift(
     profil: &ModellProfil,
@@ -459,9 +459,10 @@ pub fn vtfe_training_gutschrift(
 ///
 /// # ⚑ Die Zahl, die zwei Entscheidungen gegeneinander stellt
 ///
-/// Die Treasury bekommt 3 Prozent der Prägung, die Shard-Miner 78. Bei
-/// **gleicher Rate** deckt die Treasury damit einen Trainingsanteil von
-/// höchstens `300/7800`, also **rund 3,85 Prozent des Inferenzvolumens**.
+/// Die Treasury bekommt 3 Prozent der Prägung, die Shard-Miner 76 (bis
+/// 2026-12-05 78). Bei **gleicher Rate** deckt die Treasury damit einen
+/// Trainingsanteil von höchstens `300/7600`, also **rund 3,95 Prozent des
+/// Inferenzvolumens**.
 /// Anhang B.7.2 sagt dasselbe von der anderen Seite: „die Treasury deckt
 /// Trainingsanteile bis etwa drei Prozent der Prägung vollständig."
 ///
@@ -961,13 +962,14 @@ mod tests {
         // Ein Trainingsanspruch in Höhe des Inferenzvolumens.
         let voll = trainingsdeckung_bps(d.treasury, d.shard_miners);
         assert!(
-            (380..=390).contains(&voll),
-            "die Deckung liegt bei {voll} Basispunkten statt bei rund 385"
+            (390..=400).contains(&voll),
+            "die Deckung liegt bei {voll} Basispunkten statt bei rund 395"
         );
         // ⚑ **Voll gedeckt ist genau, was die Treasury hergibt**, also
-        // 3,85 Prozent des Inferenzvolumens. Ein Anspruch von vier
-        // Prozent ist es schon nicht mehr, und diese Kante gehoert in
-        // den Test: Sie ist der ganze Punkt.
+        // 3,95 Prozent des Inferenzvolumens (bis 2026-12-05 3,85, als die
+        // Shard-Miner 78 Prozent hatten). Ein Anspruch von vier Prozent ist
+        // es schon nicht mehr, und diese Kante gehoert in den Test: Sie
+        // ist der ganze Punkt.
         assert_eq!(trainingsdeckung_bps(d.treasury, d.treasury), SHARES_TOTAL_BPS);
         let knapp_darueber = trainingsdeckung_bps(d.treasury, d.shard_miners / 25);
         assert!(

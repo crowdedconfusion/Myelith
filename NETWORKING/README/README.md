@@ -1,7 +1,7 @@
 # NETWORKING: das Netz zwischen den Knoten (`myl-net`, `myl-siegel`)
 
-> **Version:** 0.32.0 (`myl-net` 0.30.3, `myl-siegel` 0.6.0)
-> **Datum:** 2026-12-04
+> **Version:** 0.33.0 (`myl-net` 0.30.3, `myl-siegel` 0.7.0)
+> **Datum:** 2026-12-05
 > **Status:** In Gebrauch im Knoten: Gegenstellen finden (Einstiegsliste,
 > Kademlia, mDNS, Adressen mit Namen), Gossip, das nur Geprüftes
 > weitergibt, ein Anfragekanal, Latenzmessung mit Attesten,
@@ -108,6 +108,11 @@ NETWORKING/
 ```
 
 ## Changelog
+
+### v0.33.0 (2026-12-05): Der Einweg-Umschlag mit anonymem Absender (`myl-siegel` 0.7.0)
+
+- ⚑ **`einweg`** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): `anfrage_schliessen` versiegelt für den Shard eines Pods (hybrid X25519 und ML-KEM-1024, Verfahren 3) ohne Schlüssel des Absenders; `anfrage_oeffnen` öffnet nur mit dem Epochenschlüssel des Pods. Der `Rueckweg` leitet sich aus der Anfrage und einer vom Pod gezogenen Antwortnonce ab; jedes Stück trägt Nummer und Endmarke authentisiert, `Antwortleser` nimmt nur die nächste Nummer und nach der Endmarke nichts mehr. `Sitzungen::einweg_oeffnen`.
+- Proben: hin und zurück; veränderte oder fremde Anfragen gehen nicht auf; Stücke nur der Reihe nach und nur die eigenen.
 
 ### v0.32.0 (2026-12-04): Die Ankündigung mit BLS und ML-DSA-87 (`myl-siegel` 0.6.0, `myl-net` 0.30.3)
 

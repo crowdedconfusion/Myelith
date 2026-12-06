@@ -175,6 +175,11 @@ pub enum Invariante {
     /// einzigen Teilnehmer gelten, und ein Fenster von null Epochen
     /// schlösse sie, bevor jemand stimmen kann.
     AbstimmungBleibtBindend,
+    /// **Strukturell, Konzept Archiv D (2026-12-05):** Das Archivbudget ist
+    /// nicht null. Mit null verfiele jeder Abschnitt, sobald er gezogen ist;
+    /// die Splitter hielten Teile einer Geschichte, die schon aufgegeben
+    /// ist.
+    ArchivbudgetPositiv,
 }
 
 impl Invariante {
@@ -195,6 +200,7 @@ impl Invariante {
             Self::TrainingsrateNichtUnterInferenzrate => "Kap. 5.5",
             Self::PreisUntergrenzePositiv => "strukturell, Fund 46",
             Self::AbstimmungBleibtBindend => "Kap. 10.2, strukturell",
+            Self::ArchivbudgetPositiv => "strukturell, Konzept Archiv D",
         }
     }
 }
@@ -340,6 +346,19 @@ fn strukturelle_pruefungen(reg: &ParameterRegistry) -> Result<(), InvariantenBru
             invariante: Invariante::ShardzahlMindestensEins,
             parameter: Parameter::Shardzahl,
             begruendung: "k = 0 beschreibt keine Pipeline".to_string(),
+        });
+    }
+
+    let budget = reg
+        .wert(Parameter::Archivbudget)
+        .als_ganzzahl()
+        .expect("das Archivbudget ist eine Ganzzahl");
+    if budget == 0 {
+        return Err(InvariantenBruch {
+            invariante: Invariante::ArchivbudgetPositiv,
+            parameter: Parameter::Archivbudget,
+            begruendung: "ein Budget von null lässt jeden Abschnitt verfallen, sobald er gezogen ist"
+                .to_string(),
         });
     }
 

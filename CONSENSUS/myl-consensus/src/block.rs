@@ -519,8 +519,9 @@ pub enum Anweisung {
         /// Je Block der Beweis.
         beweise: Vec<myl_types::historie::Beweis>,
     },
-    /// ⚑ **Eine Kopie nennt die Teilwurzel** des Abschnitts, den die
-    /// Splitter halten (2026-10-23). Angehängt.
+    /// ⚑ **Ein Mitglied des Gremiums nennt die Teilwurzel** des Abschnitts,
+    /// den die Splitter halten (2026-10-23; seit 2026-12-05 Kopien und
+    /// Splitter). Angehängt.
     ArchivTeilwurzel {
         /// Die Wurzel über die Gruppenwurzeln des Abschnitts.
         wurzel: myl_types::hash::Hash,
@@ -683,6 +684,43 @@ pub enum Anweisung {
         stueck: Vec<u8>,
         /// Die Pfade zur Teilwurzel des Abschnitts.
         beweis: myl_types::archivteile::Teilbeweis,
+    },
+    /// ⚑ **Ein Konto meldet sich als Gateway an** (getrennte Kenntnis,
+    /// 2026-12-05): mit beiden öffentlichen Schlüsseln, die genau dieses
+    /// Konto ergeben müssen. In der Anweisung und nicht aus dem Zeugen, damit
+    /// sie das Kürzen nach der Sperrfrist überleben. Angehängt.
+    GatewayAnmelden {
+        schluessel: myl_types::pq::Doppelschluessel,
+        /// Wo Nutzer das Gateway im Netz erreichen.
+        netzadresse: myl_types::latency_attest::PeerIdBytes,
+    },
+    /// Der Inhaber eines Sitzungskontrakts sperrt Credits in einem Kanal zu
+    /// einem Gateway. Angehängt.
+    KanalEroeffnen {
+        eroeffnung: myl_types::kanal::Kanaleroeffnung,
+    },
+    /// Das Gateway rechnet einen Kanal bis zu einem offengelegten Glied ab,
+    /// zugeordnet der Epoche der Anfragen. Angehängt.
+    KanalAbrechnen {
+        sitzung: myl_types::ids::SitzungId,
+        epoche: u64,
+        index: u64,
+        glied: myl_types::hash::Hash,
+    },
+    /// Der Inhaber schliesst einen Kanal; danach läuft die Frist. Angehängt.
+    KanalSchliessen {
+        sitzung: myl_types::ids::SitzungId,
+    },
+    /// Löst einen Kanal nach der Frist auf; jeder darf. Angehängt.
+    KanalAufloesen {
+        sitzung: myl_types::ids::SitzungId,
+    },
+    /// Ein Pod belegt die Freigabe eines Gateways mit dem höchsten Glied, das
+    /// er bekam. Angehängt.
+    FreigabeBelegen {
+        freigabe: myl_types::freigabe::Freigabe,
+        index: u64,
+        glied: myl_types::hash::Hash,
     },
 }
 
@@ -965,6 +1003,11 @@ impl Transaktion {
             Anweisung::SaatAusteilen { austeilung, .. } => austeilung.bindung.punkte.len() as u64 + 1,
             Anweisung::SaatAnteile { teile, .. } => teile.len() as u64,
             Anweisung::SaatOffenlegen { .. } => 1,
+            // ⚑ Getrennte Kenntnis: zwei Unterschriften des Gateways und je
+            //   256 Glieder eine Prüfeinheit, damit Hashketten im Block nicht
+            //   zum Preis von Bytes zu haben sind.
+            Anweisung::FreigabeBelegen { index, .. } => 2 + index / 256,
+            Anweisung::KanalAbrechnen { index, .. } => index / 256 + 1,
             _ => 0,
         };
         self.gebuehrenbytes().saturating_add(PRUEFEINHEIT.saturating_mul(pruefungen.saturating_add(2)))

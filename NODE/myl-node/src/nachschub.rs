@@ -362,6 +362,25 @@ pub enum Nachforderung {
     /// aelterer Knoten kennt die Marke nicht und antwortet mit `Nichts`; dann
     /// fragt der Einsteiger die alte. Angehängt.
     WechselbelegeKompakt { ab: u64 },
+    /// ⚑ **Getrennte Kenntnis** (2026-12-05): ein anonymer Auftrag eines
+    /// Gateways an den Pod dieses Knotens; die Antwort ist das erste Stück
+    /// ([`Nachlieferung::Stueck`]) oder eine Ablehnung. Angehängt.
+    AnonymStarten(Box<myl_types::freigabe::Anonymauftrag>),
+    /// Das nächste Stück, die davor bezahlt. Angehängt.
+    AnonymWeiter(myl_types::freigabe::Weiterauftrag),
+    /// ⚑ **Ein Nutzer an ein Gateway** (Rolle `gateway`, 2026-12-05): eine
+    /// Anfrage beginnen; die Antwort ist das erste Stück oder eine Ablehnung.
+    /// Angehängt.
+    GetrenntBeginnen(Box<myl_types::freigabe::Getrenntauftrag>),
+    /// Ein Nutzer zahlt das gelesene Stück; die Antwort ist das nächste
+    /// Stück oder, nach dem letzten, [`Nachlieferung::Bezahlt`]. Angehängt.
+    GetrenntZahlen { anfrage: u64, index: u64, glied: myl_types::Hash },
+    /// ⚑ An den Knoten eines Pods: die Punkte seines Shards für die laufende
+    /// Epoche, unterschrieben mit der Kennung des Miners. Angehängt.
+    PodAnkuendigung,
+    /// Ein Nutzer an ein Gateway: die Ankündigung dieses Einstiegs, durch
+    /// das Gateway geholt (der Nutzer spricht nie mit dem Pod). Angehängt.
+    GetrenntAnkuendigung { einstieg: myl_types::ids::MinerId },
 }
 
 /// So gross ist ein Stück des Schiedsbelegs höchstens, unter der Grenze einer
@@ -606,6 +625,14 @@ pub enum Nachlieferung {
     /// so viele, wie gefaltet in eine Antwort passen und der Empfaenger
     /// entfalten darf; leer, wenn keine. Angehängt.
     WechselbelegeKompakt(crate::belegfolge::Belegfolge),
+    /// ⚑ Ein Stück einer anonymen Antwort (getrennte Kenntnis). Angehängt.
+    Stueck(myl_types::freigabe::Stueckmeldung),
+    /// Das Gateway hat die letzte Zahlung einer Anfrage angenommen. Angehängt.
+    Bezahlt { anfrage: u64 },
+    /// Die Antwort auf [`Nachforderung::PodAnkuendigung`] und
+    /// [`Nachforderung::GetrenntAnkuendigung`]: eine `Epochenankuendigung`
+    /// (Borsh); geprüft wird beim Nutzer. Angehängt.
+    PodAnkuendigung { ankuendigung: Vec<u8>, pipeline: myl_types::Hash, pod: myl_types::ids::PodId },
 }
 
 /// ⚑ **Der nächste Bereich beim Nachholen von mehreren Quellen** (2026-10-22).

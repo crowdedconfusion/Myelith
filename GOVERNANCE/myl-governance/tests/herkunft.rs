@@ -113,6 +113,8 @@ fn herkunft(p: Parameter) -> (Herkunft, &'static str) {
         ArbeitsschwelleZaehler => (Entschieden, "Entscheidung A3 vom 2026-09-02: Startwert null"),
         ArbeitsschwelleNenner => (Entschieden, "Entscheidung A3 vom 2026-09-02"),
         Signaturstufe => (Entschieden, "Festlegung des Projektinhabers vom 2026-12-04: BLS und ML-DSA-87 ab Genesis"),
+        Archivbudget => (Entschieden, "Konzept Archiv D vom 2026-12-05: 20 GiB je Berechtigtem"),
+        Gatewayanteil => (Entschieden, "Festlegung des Projektinhabers vom 2026-12-05: Start mit 2 Prozent"),
         GesamtangebotFestgelegtDurchBurnAndMint => (Entschieden, "Kap. 10.3, Verfassungsrang"),
         BurnAndMintPrinzip => (Entschieden, "Kap. 10.3, Verfassungsrang"),
         DeterminismusPflicht => (Entschieden, "Kap. 10.3, Verfassungsrang"),
@@ -145,7 +147,7 @@ fn jeder_parameter_nennt_seine_herkunft() {
             "{p:?} nennt keine Quelle",
         );
     }
-    assert_eq!(Parameter::alle().len(), 34, "die Zahl der Parameter hat sich geaendert");
+    assert_eq!(Parameter::alle().len(), 36, "die Zahl der Parameter hat sich geaendert");
 }
 
 /// ⚑ **Was gerechnet ist, muss die Rechnung sein** (Fund 146).
@@ -207,7 +209,7 @@ fn was_gerechnet_ist_stimmt_mit_seiner_rechnung() {
                     .expect("rechenbar"),
                     "TrainingsAbgabeMax folgt nicht aus der Bilanz am Auslastungsziel"
                 );
-                assert_eq!(lam, 1_790, "bei u* = 0,8 und 8000 bp Freianteil");
+                assert_eq!(lam, 1_744, "bei u* = 0,8, 8000 bp Freianteil und 76 % Shard-Anteil");
             }
             andere => panic!("{andere:?} ist als gerechnet gefuehrt, wird hier aber nicht gerechnet"),
         }

@@ -2,12 +2,20 @@
 //! Whitepaper Kap. 5.3).
 //!
 //! Verteilungsschlüssel (Kap. 5.3, in Basispunkten, Summe 10 000):
-//! Shard-Miner 78 %, Koordinatoren 5 %, Validatoren 10 %, Checker 4 %,
-//! Treasury 3 %.
+//! Shard-Miner 76 %, Gateways 2 %, Koordinatoren 5 %, Validatoren 10 %,
+//! Checker 4 %, Treasury 3 %.
+//!
+//! ⚑ **Gateways, seit 2026-12-05** (Konzept getrennte Kenntnis): Kap. 3.3
+//! nennt als ihren Anreiz einen „Anteil der Inferenzgebühr“, Kap. 5.3 führte
+//! sie nicht. Credits werden verbraucht, nicht übertragen; der Anteil kommt
+//! deshalb aus der Prägung, die im Gleichgewicht dem Burn entspricht, und
+//! aus dem Teil der Shard-Miner (78 auf 76 %), denn Gateways bringen deren
+//! Arbeit. Ausgezahlt wird er erst nach der Streitfrist, nach endgültig
+//! bestätigtem Verbrauch (`myl_ledger::getrennt`).
 //!
 //! Exaktheit (Akzeptanzkriterium Phase 1): Die Summe der Anteile ergibt
 //! in jeder Epoche exakt `M_e` — jeder Anteil wird mit floor gerundet,
-//! der Rundungsrest (weniger als 5 Einheiten, da 5 Anteile) geht
+//! der Rundungsrest (weniger als 6 Einheiten, da 6 Anteile) geht
 //! geschlossen an das Treasury (deterministische, dokumentierte Regel —
 //! kein Rundungsverlust und kein Rundungsgewinn).
 //!
@@ -20,8 +28,13 @@ use std::collections::BTreeMap;
 
 use myl_types::ids::Address;
 
-/// Anteil der Shard-Miner in Basispunkten (78 %).
-pub const SHARE_SHARD_MINERS_BPS: u64 = 7800;
+/// Anteil der Shard-Miner in Basispunkten (76 %; bis 2026-12-05 78 %).
+pub const SHARE_SHARD_MINERS_BPS: u64 = 7600;
+/// ⚑ Anteil der Gateways in Basispunkten (2 %, Festlegung des
+/// Projektinhabers vom 2026-12-05: Start mit 2 statt der vorgeschlagenen 5,
+/// später nach gemessenen Kosten anzupassen; Parameter der Governance),
+/// zurückgehalten bis zur Streitfrist.
+pub const SHARE_GATEWAYS_BPS: u64 = 200;
 /// Anteil der Koordinatoren in Basispunkten (5 %).
 pub const SHARE_COORDINATORS_BPS: u64 = 500;
 /// Anteil der Validatoren in Basispunkten (10 %).
@@ -32,6 +45,7 @@ pub const SHARE_CHECKERS_BPS: u64 = 400;
 pub const SHARE_TREASURY_BPS: u64 = 300;
 /// Summe aller Anteile (Vollständigkeits-Invariante).
 pub const SHARES_TOTAL_BPS: u64 = SHARE_SHARD_MINERS_BPS
+    + SHARE_GATEWAYS_BPS
     + SHARE_COORDINATORS_BPS
     + SHARE_VALIDATORS_BPS
     + SHARE_CHECKERS_BPS
@@ -41,6 +55,7 @@ pub const SHARES_TOTAL_BPS: u64 = SHARE_SHARD_MINERS_BPS
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Distribution {
     pub shard_miners: u64,
+    pub gateways: u64,
     pub coordinators: u64,
     pub validators: u64,
     pub checkers: u64,
@@ -51,6 +66,7 @@ impl Distribution {
     /// Summe aller Anteile (muss stets `M_e` ergeben).
     pub fn summe(&self) -> u64 {
         self.shard_miners
+            .saturating_add(self.gateways)
             .saturating_add(self.coordinators)
             .saturating_add(self.validators)
             .saturating_add(self.checkers)
@@ -65,10 +81,12 @@ impl Distribution {
 /// `summe() == m_e` für alle `m_e` eine Invariante.
 pub fn distribute_mint(m_e: u64) -> Distribution {
     let shard_miners = share_floor(m_e, SHARE_SHARD_MINERS_BPS);
+    let gateways = share_floor(m_e, SHARE_GATEWAYS_BPS);
     let coordinators = share_floor(m_e, SHARE_COORDINATORS_BPS);
     let validators = share_floor(m_e, SHARE_VALIDATORS_BPS);
     let checkers = share_floor(m_e, SHARE_CHECKERS_BPS);
     let vier_fixed = shard_miners as u128
+        + gateways as u128
         + coordinators as u128
         + validators as u128
         + checkers as u128;
@@ -77,6 +95,7 @@ pub fn distribute_mint(m_e: u64) -> Distribution {
     let treasury = (m_e as u128 - vier_fixed) as u64;
     Distribution {
         shard_miners,
+        gateways,
         coordinators,
         validators,
         checkers,
@@ -185,10 +204,11 @@ mod tests {
 
     #[test]
     fn verteilung_anteile_passen_zum_schluessel() {
-        // 1 000 000 lässt sich glatt teilen: 780 000 / 50 000 /
+        // 1 000 000 lässt sich glatt teilen: 760 000 / 20 000 / 50 000 /
         // 100 000 / 40 000 / 30 000.
         let d = distribute_mint(1_000_000);
-        assert_eq!(d.shard_miners, 780_000);
+        assert_eq!(d.shard_miners, 760_000);
+        assert_eq!(d.gateways, 20_000);
         assert_eq!(d.coordinators, 50_000);
         assert_eq!(d.validators, 100_000);
         assert_eq!(d.checkers, 40_000);

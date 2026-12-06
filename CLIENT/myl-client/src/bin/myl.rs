@@ -214,6 +214,7 @@ fn myl_hauptteil(args: &[String]) -> i32 {
         Some("setzen") => setzen(&args[2..]),
         Some("mining") => mining(&args[2..]),
         Some("wallet") => wallet(&args[2..]),
+        Some("getrennt") => getrennt(&args[2..]),
         // Die Hilfe ist hier eine Antwort und kein Fehler: Sie geht nach
         // stdout und gibt null zurueck.
         None | Some("--hilfe") | Some("-h") | Some("--help") | Some("hilfe") => {
@@ -454,6 +455,67 @@ fn mining(args: &[String]) -> i32 {
         Some(anders) => {
             eprintln!("myl mining: unbekannt `{anders}`; status, start, stop, einstieg oder netz.");
             2
+        }
+    }
+}
+
+/// ⚑ **`myl getrennt <wallet> --gateway <adresse> --artefakt <ordner>
+/// [--max-token N] [--credits N] [--epochen N] "<prompt>"`** (getrennte
+/// Kenntnis, 2026-12-05): Das Gateway kennt dich, sieht aber nur
+/// Geheimtext; der Pod rechnet, kennt dich aber nicht. Beim ersten Mal wird
+/// ein Kanal zu dem Gateway eröffnet (`--credits`, Vorgabe 4 096), danach
+/// zahlt jede Frage aus ihm, Stück für Stück nach Erhalt.
+fn getrennt(args: &[String]) -> i32 {
+    let wert = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
+    let ergebnis = (|| -> Result<String, String> {
+        let name = args.first().ok_or("myl getrennt <wallet> --gateway <adresse> --artefakt <ordner> \"<prompt>\"")?;
+        let prompt = args.last().filter(|p| !p.starts_with("--") && args.len() > 1).ok_or("kein Prompt")?;
+        let gateway_hex = wert("--gateway").ok_or("--gateway <adresse> fehlt")?;
+        let roh: Vec<u8> = (0..gateway_hex.len() / 2)
+            .filter_map(|i| u8::from_str_radix(gateway_hex.get(2 * i..2 * i + 2)?, 16).ok())
+            .collect();
+        let gateway = myl_types::ids::Address::new(<[u8; 32]>::try_from(roh.as_slice()).map_err(|_| "--gateway: 64 Hexzeichen")?);
+        let artefakt = std::path::PathBuf::from(wert("--artefakt").ok_or("--artefakt <ordner> fehlt (für die Zählung der Prompt-Token)")?);
+        let max_token: u32 = wert("--max-token").map(|t| t.parse()).transpose().map_err(|_| "--max-token: Zahl")?.unwrap_or(64);
+        let credits: u64 = wert("--credits").map(|t| t.parse()).transpose().map_err(|_| "--credits: Zahl")?.unwrap_or(4_096);
+        let epochen: u64 = wert("--epochen").map(|t| t.parse()).transpose().map_err(|_| "--epochen: Zahl")?.unwrap_or(40);
+        let l = leitung(args)?;
+        let prompt_token = myl_client::getrennt::prompt_token_zaehlen(&artefakt, prompt)?;
+        let w = myl_client::wallet::laden(name)?;
+        let epoche_jetzt = l.kontostand(&w.adresse)?.epoche;
+        let mut kanal = match myl_client::getrennt::Kanalablage::laden(&w.adresse, &gateway) {
+            Some(k)
+                if k.verfall > epoche_jetzt
+                    && k.laenge.saturating_sub(k.offen) >= myl_types::inferenzauftrag::preis(prompt_token, u64::from(max_token)) =>
+            {
+                k
+            }
+            _ => {
+                entsperren_falls_noetig(name)?;
+                eprintln!("Eröffne einen Kanal zum Gateway mit {credits} Credits …");
+                myl_client::getrennt::kanal_eroeffnen(&l, &w, gateway, credits, epochen)?
+            }
+        };
+        let e = myl_client::getrennt::frage_stellen(&l, &mut kanal, prompt, prompt_token, max_token)?;
+        eprintln!(
+            "getrennt: {} Token in {} Stücken, {} Credits bezahlt, Pod {}, Abweichungen des Gateways {}, im Kanal noch {}",
+            e.token,
+            e.stuecke,
+            e.gezahlt,
+            e.pod,
+            e.abweichungen,
+            kanal.laenge.saturating_sub(kanal.offen)
+        );
+        Ok(e.text)
+    })();
+    match ergebnis {
+        Ok(t) => {
+            println!("{t}");
+            0
+        }
+        Err(f) => {
+            eprintln!("myl getrennt: {f}");
+            1
         }
     }
 }

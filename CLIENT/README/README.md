@@ -1,7 +1,7 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.253.3 (`myl-client` 0.146.1, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
-> **Datum:** 2026-12-04
+> **Version:** 0.254.0 (`myl-client` 0.147.0, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
+> **Datum:** 2026-12-05
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
 > Updates nur mit der Signatur des Projekts. Mining und Testwallets laufen
@@ -210,6 +210,12 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.254.0 (2026-12-05): Der Klient bei getrennter Kenntnis (`myl-client` 0.147.0)
+
+- ⚑ **`getrennt`** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): prüft die Epochenankündigung gegen die Kennung des Miners; nimmt nur Miner, die zwei unabhängige Quellen gleich nennen, und wählt den Einstieg selbst; zieht Nummer und Salz und versiegelt den Inhalt; `Zahler` legt Glieder seiner Hashkette offen; `Antwort` öffnet die Stücke und zahlt nach eigener Zählung, eine abweichende Angabe des Gateways wird vermerkt; `abrechnung_traegt`; Warnung unter zehn Nutzern je Epoche.
+- ⚠️ Offen: leichter Klient mit Prüfpunktzertifikat und Merkle-Beweisen statt Abgleich zweier Quellen; Befehl `myl frage --getrennt` und Endpunkte des Gateways.
+- `myl-client` hängt an `myl-siegel`.
 
 ### v0.253.3 (2026-12-04): Das Gebührenmuster in der neuen Form (`myl-client` 0.146.1)
 

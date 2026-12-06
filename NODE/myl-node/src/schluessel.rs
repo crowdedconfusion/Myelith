@@ -389,6 +389,12 @@ impl Konsensschluessel {
     }
 
     /// Die Konto-Adresse zu diesem Schlüssel.
+    /// ⚑ Der geheime Bund für ein Gateway, das Freigaben unterschreibt
+    /// (getrennte Kenntnis); verlässt den Knoten nie.
+    pub(crate) fn bund(&self) -> Schluesselbund {
+        self.geheim.clone()
+    }
+
     pub fn adresse(&self) -> myl_types::ids::Address {
         myl_types::ids::Address::aus_schluessel(&self.kennschluessel())
     }
@@ -414,6 +420,18 @@ impl Konsensschluessel {
     /// also einer von acht öffentlich ableitbaren; eine damit
     /// unterschriebene Ankündigung fälschte jeder, der den Knotennamen
     /// kennt, und die ganze Schicht wäre Theater.
+    /// ⚑ **Die Punkte des eigenen Shards, unterschrieben** (getrennte
+    /// Kenntnis): Ein Nutzer versiegelt dafür, ohne den Shard zu erreichen.
+    pub fn shardankuendigung(
+        &self,
+        epoche: myl_types::ids::EpochId,
+        punkte: &myl_siegel::Gegenpunkte,
+    ) -> Result<Vec<u8>, SchluesselFehler> {
+        let a = myl_siegel::Epochenankuendigung::fuer_punkte(&self.geheim, epoche, punkte.punkt, punkte.kapselpunkt.clone())
+            .map_err(|_| SchluesselFehler::Bls("ankuendigen"))?;
+        borsh::to_vec(&a).map_err(|_| SchluesselFehler::Bls("kodieren"))
+    }
+
     pub fn epochenankuendigung(
         &self,
         epochenschluessel: &myl_siegel::Epochenschluessel,

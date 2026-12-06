@@ -1,6 +1,6 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.143.1
+> **Version:** 0.145.0
 > **Datum:** 2026-12-05
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
@@ -360,6 +360,24 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.145.0 (2026-12-05): Anonyme Aufträge, Kanäle und Gegenrechnung im Knoten (`myl-node` 0.145.0)
+
+- ⚑ **`anonymdienst`** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): Der Knoten eines Pods prüft vor dem Shard das Gateway (angemeldet, Freigabe mit beiden Unterschriften, Epoche, Nummer), dass das Glied auf der Freigabekette liegt und die Anzahlung deckt, und für jedes weitere Stück, dass alles davor bezahlt ist. Fertige und still liegende Anfragen belegt er auf der Kette (`FreigabeBelegen`).
+- ⚑ **Deckung:** Je Gateway nimmt der Knoten höchstens so viele offen freigegebene Credits an, wie dessen Einsatz deckt (`Abweisung::Ungedeckt`).
+- Nachschub: `Nachforderung::AnonymStarten` und `AnonymWeiter`, `Nachlieferung::Stueck`. Die Kette wendet die sechs neuen Anweisungen an und schliesst am Epochenwechsel die Gegenrechnung ab.
+- ⚑ **Rolle `gateway`** (`--rolle gateway`): Ein Knoten vermittelt für fremde Nutzer über das Netz (`Nachforderung::GetrenntBeginnen`, `GetrenntZahlen`, `Nachlieferung::Bezahlt`), reicht an den Knoten des vom Nutzer gewählten Einstiegs weiter und gibt dessen Stücke zurück (`gatewaydienst`). ⛔️ **Ausschliesslich:** kein Erzeugen, kein Konsensschlüssel, kein Shard, kein Pod, keine Ortsleitung; Kontoschlüssel und öffentliche Adresse sind Pflicht. Last gegen ein Gateway trifft so nie die Maschine, die abstimmt. Kein HTTP und kein TLS nach aussen: Der Weg des Nutzers geht über das Netz des Knotens, der Inhalt zusätzlich im Einweg-Umschlag.
+- Das Gateway meldet sich selbst an (`GatewayAnmelden`), rechnet seine Kanäle ab (`KanalAbrechnen`, erneut nach 60 s ohne Wirkung) und unterschreibt mit dem Kontoschlüssel in eigener Nummernfolge mit Lückenheilung. Je Anfrage wartet höchstens eine Frage beim Pod, höchstens 4 096 Anfragen, 600 s still.
+- Proben: Konfiguration des Gateways (sechs Widersprüche), der ganze Weg ohne Netz (Anzahlung, Stück nur vom befragten Knoten, Zahlung, letzte Zahlung, Abrechnung einmal), unbekannter Einstieg und Ablehnung des Pods.
+
+### v0.144.0 (2026-12-05): Die Geschichte aus Teilen, Gruppensätze in der Kettendatei, das Gremium der Teilwurzel, versiegelte Antworten (`myl-node` 0.144.0)
+
+- ⚑ **Aus `k` Teilen** (`teilsammlung`): Hat keine Gegenstelle die Blöcke, sammelt der Knoten Teile einer Gruppe bei den Splittern, die sie halten, prüft jeden sofort gegen die Teilwurzel im Zustand (ein Lügner wird gesperrt), setzt die Gruppe aus `k` zusammen und nimmt sie nur, wenn die neu kodierten Teile die Gruppenwurzel treffen. Zwei Wege: Ein **Nachrücker** setzt seinen eigenen Teil samt Beweis zusammen (`archiv_teil_aus_teilen`, `archiv_teil_zusammengesetzt`; bilden die genannten Teile kein Codewort, fällt die Stelle mit `archiv_teil_unvereinbar` aus dem Abruf). Eine **Kopie** lädt ihre Geschichte Gruppe für Gruppe aus Teilen (`archiv_aus_teilen`, `Archivabruf::gruppe_anschliessen`), nur wo sie lückenlos an das Geschriebene anschliesst; am Ende prüfen der Anschluss der Basis und der Nachbau der Historie in `geschichte_einfuegen` die ganze Datei.
+- **Splitter liefern ihren Teil aus der Ablage**, auch ohne die Blöcke dazu.
+- ⚑ **Kettendatei Fassung 3: Gruppensätze.** Beim Kürzen nach der Sperrfrist gehen aufeinanderfolgende gekürzte Blöcke, höchstens eine Gruppe der Historie, in einen Satz in der Archivform (Längenkopf mit Bit 31). Ein leerer Block wiegt dann rund 36 statt 122 Byte. Gruppiert wird nur, was sich genau so zurückliest, wie es einzeln dastünde; Block 1 und die Anker mit vollem Zertifikat bleiben einzeln. Zurückrollen in eine Gruppe hängt ihren Rest einzeln wieder an, Verdichten und Einfügen vorne behalten ganze Gruppen. Eine Datei der Fassung 2 liest sich weiter; ein älterer Knoten weist eine der Fassung 3 ab, statt sie falsch zu lesen. Dieselbe Gruppe gilt für Kopien, Halter und jeden, der alte Geschichte behält.
+- **Gremium der Teilwurzel:** Auch Splitter rechnen die Gruppenwurzeln in Scheiben und nennen die Teilwurzel (CONSENSUS 0.96.0).
+- ⚑ **Die Antwort einer Inferenz kommt versiegelt** (COMPUTE_PIPELINE 0.79.0): Der Rechenweg öffnet sie auf dem Kanal zum Shard, im Lauf selbst, damit wer auf dieselbe Rechnung wartet (Fund 727) das Geöffnete bekommt; ein Umschlag geht nur einmal auf. Einer, der nicht aufgeht, wird nicht abgerechnet. Über das Netz reicht der Knoten den Umschlag ungeöffnet weiter und zählt ihn als bearbeitet.
+- Proben: Sammlung (Lügner, Leere, nur Erfragtes), Gruppen aus Teilen mit bewiesenen Lieferungen gemischt, Gruppensätze (Kürzen, zweimal Kürzen, Zurückrollen, Verdichten, Einfügen, Fassung 2); in `tests/verdichtung.rs` lädt eine Kopie ihre Geschichte ein zweites Mal nur aus Teilen (je Gruppe die letzten `k` Splitter, ein Lügner davor), setzt diese Datei ein und liefert danach dieselben Hashes und Beweise wie die Quelle.
 
 ### v0.143.1 (2026-12-05): Nur der vorderste Bereich wird doppelt angefragt (`myl-node` 0.143.1)
 

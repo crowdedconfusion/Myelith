@@ -422,6 +422,7 @@ async fn die_zustandsaufnahme_frischt_die_kontraktabschrift_auf() {
         myl_ledger::state::Sitzung {
             kontrakt,
             zustand: myl_types::sitzung::Sitzungszustand::neu(),
+            kanal: None,
         },
     );
 

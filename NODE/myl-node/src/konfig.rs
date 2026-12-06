@@ -27,6 +27,14 @@ pub enum Rolle {
     /// Zusätzlich Relais und AutoNAT-Server. Setzt eine öffentlich
     /// erreichbare Adresse voraus (Fund 56).
     Relais,
+    /// ⚑ **Gateway der getrennten Kenntnis** (2026-12-05, Abwägung
+    /// Gatewayort, delegiert vom Projektinhaber): nimmt Anfragen fremder
+    /// Nutzer über das Netz an, führt ihre Kanäle und reicht an Pods weiter.
+    /// **Ausschliessend** wie bei Nym und aus dem Grund des Sentry-Musters:
+    /// Ein Gatewayknoten erzeugt keine Blöcke, stimmt nicht ab, rechnet
+    /// keinen Shard und hat keine Ortsleitung. Last gegen das Gateway trifft
+    /// so nie den Konsens (Einwand K0 bleibt gewahrt).
+    Gateway,
 }
 
 impl Rolle {
@@ -35,6 +43,7 @@ impl Rolle {
         match t {
             "teilnehmer" => Some(Rolle::Teilnehmer),
             "relais" => Some(Rolle::Relais),
+            "gateway" => Some(Rolle::Gateway),
             _ => None,
         }
     }
@@ -44,6 +53,7 @@ impl Rolle {
         match self {
             Rolle::Teilnehmer => "teilnehmer",
             Rolle::Relais => "relais",
+            Rolle::Gateway => "gateway",
         }
     }
 }
@@ -398,6 +408,14 @@ pub enum KonfigFehler {
     AusweisOhneOrtsleitung,
     /// Ein Blocktakt von null Millisekunden.
     BlocktaktNull,
+    /// ⚑ `--rolle gateway` zusammen mit einer Aufgabe des Konsenses oder des
+    /// Rechnens (genannt).
+    GatewayNichtAusschliesslich(&'static str),
+    /// `--rolle gateway` ohne Kontoschlüssel: ohne ihn unterschreibt es
+    /// keine Freigabe.
+    GatewayOhneKonto,
+    /// `--rolle gateway` ohne öffentliche Adresse: Nutzer erreichten es nicht.
+    GatewayOhneAdresse,
 }
 
 impl std::fmt::Display for KonfigFehler {
@@ -421,6 +439,13 @@ impl std::fmt::Display for KonfigFehler {
                 "--ortsausweis ohne --ortsleitung: ein Schluessel ohne Tuer"
             ),
             Self::BlocktaktNull => write!(f, "--blocktakt 0: der Erzeuger baute ohne Pause"),
+            Self::GatewayNichtAusschliesslich(was) => write!(
+                f,
+                "--rolle gateway zusammen mit {was}: ein Gateway nimmt Last von aussen an und \
+                 laeuft deshalb nie auf einer Maschine, die abstimmt, Bloecke erzeugt oder rechnet"
+            ),
+            Self::GatewayOhneKonto => write!(f, "--rolle gateway ohne --kontoschluessel: keine Freigabe ohne Unterschrift"),
+            Self::GatewayOhneAdresse => write!(f, "--rolle gateway ohne --oeffentlich: Nutzer erreichten es nicht"),
         }
     }
 }
@@ -537,6 +562,24 @@ impl KnotenKonfig {
         }
         if self.blocktakt_ms == Some(0) {
             return Err(KonfigFehler::BlocktaktNull);
+        }
+        if self.rolle == Rolle::Gateway {
+            let widerspruch = [
+                (self.erzeugt_bloecke, "--erzeuger"),
+                (self.konsensschluesseldatei.is_some(), "einem Konsensschluessel"),
+                (self.shard.is_some(), "einem Shard"),
+                (self.pod.is_some(), "einem Pod"),
+                (self.ortsleitung.is_some(), "einer Ortsleitung"),
+            ];
+            if let Some((_, was)) = widerspruch.iter().find(|(ja, _)| *ja) {
+                return Err(KonfigFehler::GatewayNichtAusschliesslich(was));
+            }
+            if self.kontoschluesseldatei.is_none() {
+                return Err(KonfigFehler::GatewayOhneKonto);
+            }
+            if self.nat.oeffentliche_adressen.is_empty() {
+                return Err(KonfigFehler::GatewayOhneAdresse);
+            }
         }
         Ok(())
     }
@@ -658,6 +701,32 @@ mod tests {
         // und die Prüfung liefe ins Leere.
         let k = KnotenKonfig { rolle: Rolle::Relais, ..Default::default() };
         assert!(matches!(k.pruefe(), Err(KonfigFehler::Nat(_))));
+    }
+
+    /// ⚑ **Ein Gateway ist ausschliesslich** (Abwägung Gatewayort): nie
+    /// zusammen mit Erzeugen, Abstimmen, Shard (samt Training), Pod,
+    /// Ortsleitung.
+    #[test]
+    fn ein_gateway_ist_ausschliesslich() {
+        let gut = KnotenKonfig {
+            rolle: Rolle::Gateway,
+            kontoschluesseldatei: Some(PathBuf::from("konto.key")),
+            nat: NatKonfig { oeffentliche_adressen: vec!["/ip4/203.0.113.5/tcp/4150".to_string()], ..Default::default() },
+            ..Default::default()
+        };
+        gut.pruefe().expect("gültig");
+        assert!(!gut.nat_mit_rolle().dient_als_relais);
+        let k = KnotenKonfig { erzeugt_bloecke: true, ..gut.clone() };
+        assert!(matches!(k.pruefe(), Err(KonfigFehler::GatewayNichtAusschliesslich("--erzeuger"))));
+        let k = KnotenKonfig { konsensschluesseldatei: Some(PathBuf::from("k")), ..gut.clone() };
+        assert!(matches!(k.pruefe(), Err(KonfigFehler::GatewayNichtAusschliesslich(_))));
+        let k = KnotenKonfig { pod: Some([1; 32]), ..gut.clone() };
+        assert!(matches!(k.pruefe(), Err(KonfigFehler::GatewayNichtAusschliesslich("einem Pod"))));
+        let k = KnotenKonfig { kontoschluesseldatei: None, ..gut.clone() };
+        assert!(matches!(k.pruefe(), Err(KonfigFehler::GatewayOhneKonto)));
+        let k = KnotenKonfig { nat: NatKonfig::default(), ..gut };
+        assert!(matches!(k.pruefe(), Err(KonfigFehler::GatewayOhneAdresse)));
+        assert_eq!(Rolle::aus_text("gateway"), Some(Rolle::Gateway));
     }
 
     #[test]

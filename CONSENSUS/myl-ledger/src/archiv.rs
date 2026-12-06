@@ -40,8 +40,10 @@
 //! Die Splitter einer Grenze halten je einen der 64 Reed-Solomon-Teile jeder
 //! Gruppe, die in der endenden Periode fertig wurde
 //! ([`myl_types::archivteile`]). Gegen welche **Teilwurzel** sie belegen,
-//! legen die Kopien fest: Jede rechnet sie aus ihren Blöcken nach und reicht
-//! sie ein; sie gilt, sobald [`UEBERGABE_MINDESTENS`] dieselbe genannt haben.
+//! legt das **Gremium** fest, Kopien und Splitter zusammen: Jedes Mitglied
+//! rechnet sie aus seinen Blöcken nach und reicht sie ein; sie gilt, sobald
+//! mehr als zwei Drittel des Gremiums dieselbe samt Grösse genannt haben
+//! ([`teilwurzel_nennen`]).
 //! Danach belegt jeder Splitter je Epoche einen gezogenen Teil. Splitter
 //! werden bei einem Verstoß nicht ersetzt, denn ihr Index ist ihr Teil; die
 //! Codierung verträgt 32 fehlende.
@@ -285,6 +287,20 @@ impl Archivstand {
     }
 
     /// Welcher Teil gehört `wer`? Der Index in der Liste der Splitter.
+    /// ⚑ **Im Gremium der Teilwurzel** (2026-12-05, Konzept Archiv,
+    /// offener Punkt 4): Kopien und Splitter.
+    pub fn im_teilgremium(&self, wer: &MinerId) -> bool {
+        self.ist_kopie(wer) || self.teilindex(wer).is_some()
+    }
+
+    /// Wie viele Mitglieder das Gremium der Teilwurzel hat.
+    pub fn teilgremium(&self) -> usize {
+        if !self.gezogen {
+            return 0;
+        }
+        self.kopien.len() + self.splitter.iter().filter(|m| !self.kopien.contains(m)).count()
+    }
+
     pub fn teilindex(&self, wer: &MinerId) -> Option<usize> {
         if !self.gezogen {
             return None;
@@ -538,21 +554,28 @@ pub fn archiv_belegen(
     Ok(())
 }
 
-/// **Eine Kopie nennt die Teilwurzel** des Abschnitts. Sie gilt, sobald
-/// [`UEBERGABE_MINDESTENS`] Kopien (bei weniger alle) dieselbe genannt
-/// haben; danach ist nichts mehr zu nennen.
+/// **Ein Mitglied des Gremiums nennt die Teilwurzel** des Abschnitts.
+///
+/// ⚑ **Das Gremium sind Kopien und Splitter** (2026-12-05, Konzept Archiv,
+/// offener Punkt 4). Die Teilwurzel gilt, sobald mehr als zwei Drittel von
+/// ihnen dieselbe samt Grösse genannt haben; danach ist nichts mehr zu
+/// nennen. 📌 Bis dahin genügten fünf der sieben Kopien: Ein Angreifer mit
+/// 30 % der Miner stellt fünf davon in rund 3 % der Perioden und hätte dann
+/// eine Teilwurzel gesetzt, gegen die kein ehrlicher Splitter belegen kann.
+/// Über das ganze Gremium braucht er mehr als zwei Drittel von bis zu 259.
+/// Erst damit lassen sich die Kopien später verringern.
 pub fn teilwurzel_nennen(state: &mut LedgerState, absender: &Address, wurzel: Hash, bytes: u64) -> Result<(), TransitionError> {
     let wer = MinerId::new(*absender.as_bytes());
     let a = &mut state.archiv;
-    if !a.ist_kopie(&wer) {
+    if !a.im_teilgremium(&wer) {
         return Err(TransitionError::NichtArchivkopie);
     }
     if a.teilwurzel.is_some() || a.teil_ab == a.teil_bis || a.teilstimmen.contains_key(&wer) {
         return Err(TransitionError::ArchivBereitsBelegt);
     }
     a.teilstimmen.insert(wer, (wurzel, bytes));
-    let gleich = a.teilstimmen.iter().filter(|(m, w)| **w == (wurzel, bytes) && a.kopien.contains(m)).count();
-    if gleich >= UEBERGABE_MINDESTENS.min(a.kopien.len()) {
+    let gleich = a.teilstimmen.iter().filter(|(m, w)| **w == (wurzel, bytes) && a.im_teilgremium(m)).count();
+    if 3 * gleich > 2 * a.teilgremium() {
         a.teilwurzel = Some(wurzel);
         a.teil_bytes = bytes;
         a.teilwurzel_epoche = state.epoch.0;
@@ -992,8 +1015,9 @@ mod tests {
         assert_eq!(z.verstoesse_im_fenster(&adr, crate::state::VERSTOSS_FENSTER), 0);
     }
 
-    /// ⚑ **Splitter**: Die Teilwurzel gilt erst bei fünf gleichen Stimmen
-    /// der Kopien; danach belegt ein Splitter seinen Teil der gezogenen
+    /// ⚑ **Splitter**: Die Teilwurzel gilt erst, wenn mehr als zwei Drittel
+    /// des Gremiums aus Kopien und Splittern dieselbe samt Grösse nennen
+    /// (offener Punkt 4); danach belegt ein Splitter seinen Teil der gezogenen
     /// Gruppe, ein fremder Teil fällt durch, und wer nach der Frist zweimal
     /// fehlt, verstößt, ohne ersetzt zu werden.
     #[test]
@@ -1015,17 +1039,30 @@ mod tests {
         // Die Teilwurzel gilt in Epoche 64: Ab da läuft die Frist der
         // Splitter, und sie muss kürzer sein als die der Kopien.
         z.epoch = myl_types::ids::EpochId(64);
-        // Eine abweichende Stimme und vier richtige: noch nicht.
+        // ⛔️ Wer weder Kopie noch Splitter ist, nennt nichts.
+        let fremd = MinerId::new([0xee; 32]);
+        assert_eq!(
+            teilwurzel_nennen(&mut z, &Address::new(*fremd.as_bytes()), tw, 1_000),
+            Err(TransitionError::NichtArchivkopie)
+        );
+        // Eine abweichende Stimme, eine mit anderer Grösse, fünf richtige
+        // Kopien: Was früher genügte, genügt nicht mehr.
         teilwurzel_nennen(&mut z, &Address::new(*kopien[0].as_bytes()), Hash::sha256(b"falsch"), 1_000).expect("Stimme");
-        for k in &kopien[1..4] {
-            teilwurzel_nennen(&mut z, &Address::new(*k.as_bytes()), tw, 1_000).expect("Stimme");
-        }
         // ⛔️ Dieselbe Wurzel mit anderer Grösse zählt nicht mit (D).
         teilwurzel_nennen(&mut z, &Address::new(*kopien[4].as_bytes()), tw, 999).expect("Stimme");
-        assert_eq!(z.archiv.teilwurzel, None, "vier gleiche Stimmen reichen nicht");
-        teilwurzel_nennen(&mut z, &Address::new(*kopien[5].as_bytes()), tw, 1_000).expect("Stimme");
-        assert_eq!(z.archiv.teilwurzel, None, "die abweichende Grösse zählte mit");
-        teilwurzel_nennen(&mut z, &Address::new(*kopien[6].as_bytes()), tw, 1_000).expect("Stimme");
+        for k in [1, 2, 3, 5, 6] {
+            teilwurzel_nennen(&mut z, &Address::new(*kopien[k].as_bytes()), tw, 1_000).expect("Stimme");
+        }
+        assert_eq!(z.archiv.teilwurzel, None, "fünf Kopien allein setzen sie");
+        // Das Gremium hat 80 Mitglieder: 54 gleiche Stimmen sind mehr als zwei
+        // Drittel, 53 nicht.
+        assert_eq!(z.archiv.teilgremium(), 80);
+        let splitter = z.archiv.splitter.clone();
+        for s in &splitter[..48] {
+            teilwurzel_nennen(&mut z, &Address::new(*s.as_bytes()), tw, 1_000).expect("Stimme");
+        }
+        assert_eq!(z.archiv.teilwurzel, None, "53 von 80 setzen sie");
+        teilwurzel_nennen(&mut z, &Address::new(*splitter[48].as_bytes()), tw, 1_000).expect("Stimme");
         assert_eq!(z.archiv.teil_bytes, 1_000);
         assert_eq!(z.archiv.teilwurzel, Some(tw));
         assert_eq!(z.archiv.teilwurzeln, vec![(3 * 1024 + 10, tw, 73)]);

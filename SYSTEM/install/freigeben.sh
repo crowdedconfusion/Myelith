@@ -12,8 +12,13 @@
 #   git config user.signingkey <pfad zum oeffentlichen Ed25519-Schluessel>
 #
 # Fragt zweimal: die Passphrase des Ed25519-Schluessels (ssh-agent oder
-# Eingabe) und die des PQ-Satzes. Bricht vor dem Push ab, wenn eine Pruefung
-# scheitert; dann steht der Commit lokal und kann neu signiert werden.
+# Eingabe) und die des PQ-Satzes (bis zu drei Versuche). Bricht vor dem Push
+# ab, wenn eine Pruefung scheitert; dann steht der Commit lokal.
+#
+# Wiederaufnahme: Derselbe Aufruf mit derselben Titeldatei macht dort weiter,
+# wo er stand. Traegt HEAD schon diesen Titel und ist noch nicht auf
+# origin/main, wird nicht neu committet; steht der Tag schon, wird er nur
+# geprueft.
 set -eu
 
 titel=${1:-}
@@ -36,10 +41,37 @@ if [ ! -x "$pruefer" ]; then
   (cd CLIENT/myl-freigabe && cargo build --release --quiet --locked --offline)
 fi
 
-git add -A
-git commit -S -F "$titel"
+# Steht der Commit schon (etwa nach einer falschen Passphrase fuer den
+# PQ-Satz), nicht noch einmal: `git commit` faende nichts und braeche ab.
+if [ "$(git log -1 --format=%B HEAD)" = "$(cat "$titel")" ] \
+  && ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+  echo "Commit $(git rev-parse --short HEAD) mit diesem Titel steht schon lokal; weiter mit der Signatur."
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "Hinweis: Aenderungen im Arbeitsbaum gehoeren nicht zu dieser Freigabe." >&2
+  fi
+else
+  git add -A
+  git commit -S -F "$titel"
+fi
 git -c gpg.ssh.allowedSignersFile=SYSTEM/install/freigabeschluessel verify-commit HEAD
-"$pruefer" signieren "$geheim"
-"$pruefer" pruefen SYSTEM/install/freigabeschluessel-pq HEAD
-git push --atomic origin main "refs/tags/freigabe/$(git rev-parse HEAD)"
+
+tag="freigabe/$(git rev-parse HEAD)"
+if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+  echo "Tag $tag steht schon; er wird geprueft."
+else
+  # Der Tag entsteht erst nach gelungener Signatur; ein Fehlversuch
+  # hinterlaesst nichts.
+  versuch=1
+  until "$pruefer" signieren "$geheim"; do
+    if [ "$versuch" -ge 3 ]; then
+      echo "Drei Versuche gescheitert; der Commit steht lokal. Derselbe Aufruf macht hier weiter." >&2
+      exit 1
+    fi
+    versuch=$((versuch + 1))
+    echo "Noch einmal (Versuch $versuch von 3)." >&2
+  done
+fi
+"$pruefer" pruefen SYSTEM/install/freigabeschluessel-pq HEAD || {
+  echo "Der Tag besteht die Pruefung nicht. Entfernen mit: git tag -d $tag" >&2; exit 1; }
+git push --atomic origin main "refs/tags/$tag"
 echo "Freigegeben: $(git rev-parse --short HEAD)"

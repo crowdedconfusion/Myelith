@@ -158,6 +158,10 @@ const ZWECK_RELAIS: u64 = 1 << 63;
 fn zweck_des_relais(kennung: u64) -> u64 {
     ZWECK_RELAIS | (kennung & !ZWECK_RELAIS)
 }
+/// ⚑ **Der Zweck einer Frage an ein Gateway für einen Klienten** (getrennte
+/// Kenntnis): das zweithöchste Bit und die Kennung; die Antwort trägt keine
+/// eigene Kennung und wird allein über den Zweck zugeordnet.
+const ZWECK_GATEWAY: u64 = 1 << 62;
 /// So viele Anfechter offener Streitfälle bekommen bei einem Validator
 /// Vorrang in den Verbindungsgrenzen.
 const VORRANG_SCHIED_HOECHSTENS: usize = 16;
@@ -439,6 +443,33 @@ pub struct Knoten {
     /// ⚑ **Geteilt, weil die Antwort in einer eigenen Aufgabe entsteht**
     /// und erst dort feststeht, ob der Shard rechnete oder ablehnte.
     inferenz_zaehler: Arc<Inferenzzaehler>,
+    /// ⚑ Getrennte Kenntnis: die anonymen Aufträge an den Pod dieses Knotens.
+    anonymdienst: crate::anonymdienst::Anonymdienst,
+    /// ⚑ Getrennte Kenntnis, Rolle `gateway` (Abwägung Gatewayort): die
+    /// Vermittlung für fremde Nutzer; nur auf einem Gatewayknoten.
+    gatewaydienst: Option<crate::gatewaydienst::Gatewaydienst>,
+    /// Die nächste Nummer für Transaktionen des Gateways (Kontoschlüssel) und
+    /// seit wann sie über der im Zustand steht.
+    gateway_nonce: u64,
+    gateway_luecke: Option<(u64, std::time::Instant)>,
+    /// Wann die Anmeldung als Gateway zuletzt gesendet wurde.
+    gateway_angemeldet: Option<std::time::Instant>,
+    /// ⚑ **Die Punkte des eigenen Shards** (getrennte Kenntnis): je Epoche
+    /// kündigt der Knoten sich dem Shard selbst an (der Shard dreht damit
+    /// seinen Schlüssel, auch ohne Tür), erfragt dessen Punkte und
+    /// unterschreibt sie für Nutzer. Die Aufgabe legt die Punkte hier ab.
+    shardpunkte: Arc<std::sync::Mutex<Option<(u64, myl_siegel::Gegenpunkte, myl_types::Hash)>>>,
+    /// Die unterschriebene Ankündigung der Punkte und der Pipeline-Stand des
+    /// Shards, je Epoche.
+    shardankuendigung: Option<(u64, Vec<u8>, myl_types::Hash)>,
+    /// ⚑ Fragen eines Klienten an ein Gateway, die auf Antwort warten (über
+    /// die Relaisleitung): an wen, der Rückweg, seit wann.
+    gatewayrelais: std::collections::HashMap<
+        u64,
+        (libp2p::PeerId, std::sync::mpsc::Sender<myl_types::relais::Relaisantwort>, std::time::Instant),
+    >,
+    /// Für welche Epoche die Ankündigung zuletzt angestossen wurde, und wann.
+    shard_angestossen: Option<(u64, std::time::Instant)>,
     /// Plaetze fuer Inferenzauftraege aus dem Netz, die beim Shard liegen
     /// (Fund 609, siehe [`INFERENZ_IN_ARBEIT_HOECHSTENS`]).
     inferenz_plaetze: Plaetze,
@@ -1164,6 +1195,7 @@ impl Knoten {
         // Namen nachrechenbar. Ein Startfehler waere hier falsch, denn
         // der Probelauf soll ohne Schluesseldatei laufen; **stumm
         // bleiben waere aber schlimmer**.
+        let ist_gateway = konfig.rolle == crate::konfig::Rolle::Gateway;
         let kontoschluessel = match konfig.kontoschluesseldatei.as_ref() {
             Some(pfad) => Some(
                 crate::schluessel::Konsensschluessel::aus_datei(pfad)
@@ -1708,6 +1740,19 @@ impl Knoten {
             letzte_inferenzantwort: None,
             ortsanschluss,
             inferenz_zaehler: Arc::new(Inferenzzaehler::default()),
+            anonymdienst: Default::default(),
+            gatewaydienst: if ist_gateway {
+                kontoschluessel.as_ref().and_then(|k| crate::gatewaydienst::Gatewaydienst::neu(k.bund()))
+            } else {
+                None
+            },
+            gateway_nonce: 0,
+            gateway_luecke: None,
+            gateway_angemeldet: None,
+            shardpunkte: Arc::new(std::sync::Mutex::new(None)),
+            shardankuendigung: None,
+            gatewayrelais: std::collections::HashMap::new(),
+            shard_angestossen: None,
             inferenz_plaetze: Plaetze::neu(INFERENZ_IN_ARBEIT_HOECHSTENS),
             drossel: crate::drossel::Drossel::default(),
             gedrosselt: 0,
@@ -2445,6 +2490,277 @@ impl Knoten {
         self.kommandos
             .send(NodeCommand::Anfrage { an, daten })
             .is_ok()
+    }
+
+    /// ⚑ **Ein anonymer Auftrag eines Gateways** (getrennte Kenntnis,
+    /// 2026-12-05): gegen die Kette geprüft ([`crate::anonymdienst`]), dann
+    /// an den eigenen Shard; die Antwort (das erste Stück oder die
+    /// Ablehnung) geht aus einer eigenen Aufgabe über dieselbe Marke.
+    fn anonym_starten(&mut self, marke: u64, a: myl_types::freigabe::Anonymauftrag) -> Option<(Nachlieferung, usize)> {
+        let sitzung = a.auftrag.sitzung;
+        let gateway = a.freigabe.zusage.gateway;
+        let abgelehnt = || Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung }), 0));
+        let schluessel = myl_ledger::getrennt::gateway(self.kette.zustand(), &gateway).map(|g| g.schluessel);
+        let deckung = myl_ledger::getrennt::deckung(self.kette.zustand(), &gateway);
+        if let Err(grund) = self.anonymdienst.annehmen(&a, schluessel.as_ref(), deckung, self.kette.zustand().epoch.0) {
+            self.protokoll.schreibe(Eintrag::neu("anonym_abgewiesen").zahl("anfrage", sitzung as i64).text("grund", format!("{grund:?}")));
+            return abgelehnt();
+        }
+        let Some(anschluss) = self.ortsanschluss.clone() else {
+            self.anonymdienst.verwerfen(&gateway, sitzung);
+            return abgelehnt();
+        };
+        let (sender, dienst) = (self.kommandos.clone(), self.anonymdienst.clone());
+        let frage = myl_types::ortsleitung::Ortsfrage::AnonymStarten { auftrag: a.auftrag, prompt_token: a.prompt_token };
+        tokio::spawn(async move {
+            let antwort = anonym_antwort(anschluss.frage(&frage).await, &dienst, &gateway, sitzung);
+            if let Some(bytes) = antwort.als_bytes() {
+                let _ = sender.send(NodeCommand::Antwort { marke, daten: bytes });
+            }
+        });
+        None
+    }
+
+    /// Das nächste Stück eines anonymen Auftrags, die davor bezahlt.
+    fn anonym_weiter(&mut self, marke: u64, w: myl_types::freigabe::Weiterauftrag) -> Option<(Nachlieferung, usize)> {
+        let (gateway, sitzung) = (w.gateway, w.anfrage);
+        let deckung = myl_ledger::getrennt::deckung(self.kette.zustand(), &gateway);
+        if let Err(grund) = self.anonymdienst.weiter(&w, deckung) {
+            self.protokoll.schreibe(Eintrag::neu("anonym_abgewiesen").zahl("anfrage", sitzung as i64).text("grund", format!("{grund:?}")));
+            return Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung }), 0));
+        }
+        let Some(anschluss) = self.ortsanschluss.clone() else {
+            return Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung }), 0));
+        };
+        let (sender, dienst) = (self.kommandos.clone(), self.anonymdienst.clone());
+        let frage = myl_types::ortsleitung::Ortsfrage::AnonymWeiter { sitzung, nummer: w.nummer };
+        tokio::spawn(async move {
+            let antwort = anonym_antwort(anschluss.frage(&frage).await, &dienst, &gateway, sitzung);
+            if let Some(bytes) = antwort.als_bytes() {
+                let _ = sender.send(NodeCommand::Antwort { marke, daten: bytes });
+            }
+        });
+        None
+    }
+
+    /// ⚑ **Rolle `gateway`: ein Nutzer beginnt eine Anfrage.** Geprüft und
+    /// weitergereicht im [`crate::gatewaydienst`]; die Antwort kommt, wenn der
+    /// Pod antwortet ([`Self::gateway_vom_pod`]).
+    fn getrennt_beginnen(&mut self, marke: u64, g: myl_types::freigabe::Getrenntauftrag) -> Option<(Nachlieferung, usize)> {
+        let anfrage = g.auftrag.sitzung;
+        let mut start = [0u8; 32];
+        if self.gatewaydienst.is_none() || getrandom::fill(&mut start).is_err() {
+            return Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung: anfrage }), 0));
+        }
+        let schritt = self.gatewaydienst.as_mut().map(|d| d.beginnen(self.kette.zustand(), marke, g, start))?;
+        self.gateway_schritt(anfrage, schritt)
+    }
+
+    /// Rolle `gateway`: ein Nutzer zahlt das gelesene Stück.
+    fn getrennt_zahlen(&mut self, marke: u64, anfrage: u64, index: u64, glied: &myl_types::Hash) -> Option<(Nachlieferung, usize)> {
+        let Some(d) = self.gatewaydienst.as_mut() else {
+            return Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung: anfrage }), 0));
+        };
+        let schritt = d.zahlen(marke, anfrage, index, glied);
+        self.gateway_schritt(anfrage, schritt)
+    }
+
+    fn gateway_schritt(&mut self, anfrage: u64, schritt: crate::gatewaydienst::Schritt) -> Option<(Nachlieferung, usize)> {
+        match schritt {
+            crate::gatewaydienst::Schritt::Antwort(l) => {
+                let grund = self.gatewaydienst.as_mut().and_then(|d| d.letzter_grund.take()).unwrap_or_default();
+                self.protokoll.schreibe(Eintrag::neu("gateway_geantwortet").zahl("anfrage", anfrage as i64).text("grund", grund));
+                Some((l, 0))
+            }
+            crate::gatewaydienst::Schritt::Warten => None,
+            crate::gatewaydienst::Schritt::AnPod { an, n } => {
+                if self.anfrage_senden(an, &n) {
+                    self.protokoll.schreibe(Eintrag::neu("gateway_weitergereicht").zahl("anfrage", anfrage as i64).text("an", an.to_string()));
+                    None
+                } else {
+                    Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung: anfrage }), 0))
+                }
+            }
+        }
+    }
+
+    /// Rolle `gateway`: gehört die Antwort einem wartenden Nutzer, geht sie
+    /// an ihn, und `true`.
+    fn gateway_vom_pod(&mut self, von: &libp2p::PeerId, daten: &[u8]) -> bool {
+        let Some(d) = self.gatewaydienst.as_mut() else {
+            return false;
+        };
+        let Some(l) = Nachlieferung::aus_bytes(daten) else {
+            return false;
+        };
+        let Some(alle) = d.vom_pod_alle(von, &l) else {
+            return false;
+        };
+        for (marke, antwort) in alle {
+            if let Some(bytes) = antwort.als_bytes() {
+                let _ = self.kommandos.send(NodeCommand::Antwort { marke, daten: bytes });
+            }
+        }
+        true
+    }
+
+    /// Die Antwort eines Gateways an den wartenden Klienten.
+    fn gatewayrelais_antwort(&mut self, von: libp2p::PeerId, kennung: u64, daten: &[u8]) {
+        use myl_types::relais::{Gatewayantwort, Relaisantwort};
+        if !self.gatewayrelais.get(&kennung).is_some_and(|(p, _, _)| *p == von) {
+            return;
+        }
+        let Some((_, rueck, _)) = self.gatewayrelais.remove(&kennung) else {
+            return;
+        };
+        let a = match Nachlieferung::aus_bytes(daten) {
+            Some(Nachlieferung::PodAnkuendigung { ankuendigung, pipeline, pod }) => Gatewayantwort::Ankuendigung { ankuendigung, pipeline, pod },
+            Some(Nachlieferung::Stueck(s)) => Gatewayantwort::Stueck(s),
+            Some(Nachlieferung::Bezahlt { anfrage }) => Gatewayantwort::Bezahlt { anfrage },
+            Some(Nachlieferung::Inferenz(_)) => Gatewayantwort::Abgelehnt,
+            _ => Gatewayantwort::Nichts,
+        };
+        let _ = rueck.send(Relaisantwort::Gateway(a));
+    }
+
+    /// ⚑ **Der Knoten kündigt sich seinem Shard je Epoche selbst an** und
+    /// unterschreibt dessen Punkte (getrennte Kenntnis). 📌 Bis zum
+    /// 2026-12-05 tat das nur die Tür (`main.rs`), und ein Pod-Knoten ohne
+    /// Tür drehte seinen Shard nie auf die neue Epoche: Ein anonymer Umschlag
+    /// ginge dort nicht auf. Kündigt die Tür in derselben Epoche nach, nimmt
+    /// der Shard das an, ohne erneut zu drehen.
+    fn shard_ankuendigen(&mut self) {
+        let (Some(anschluss), Some(k)) = (self.ortsanschluss.clone(), self.netzschluessel.as_ref()) else {
+            return;
+        };
+        let epoche = self.kette.zustand().epoch.0;
+        let fertig = self.shardpunkte.lock().ok().and_then(|g| g.clone());
+        if let Some((e, punkte, pipeline)) = fertig {
+            if e == epoche && self.shardankuendigung.as_ref().is_none_or(|(x, _, _)| *x != e) {
+                if let Ok(bytes) = k.shardankuendigung(myl_types::ids::EpochId(e), &punkte) {
+                    self.protokoll.schreibe(Eintrag::neu("shard_angekuendigt").zahl("epoche", e as i64));
+                    self.shardankuendigung = Some((e, bytes, pipeline));
+                }
+            }
+        }
+        if self.shardankuendigung.as_ref().is_some_and(|(e, _, _)| *e == epoche)
+            || self.shard_angestossen.is_some_and(|(e, t)| e == epoche && t.elapsed() < std::time::Duration::from_secs(30))
+        {
+            return;
+        }
+        let eigen = myl_siegel::Epochenschluessel::ziehe(myl_types::ids::EpochId(epoche));
+        let Ok(bytes) = k.epochenankuendigung(&eigen) else {
+            return;
+        };
+        self.shard_angestossen = Some((epoche, std::time::Instant::now()));
+        let ablage = self.shardpunkte.clone();
+        tokio::spawn(async move {
+            use myl_types::ortsleitung::{Ortsantwort, Ortsfrage};
+            if !matches!(anschluss.frage(&Ortsfrage::Ankuendigung(bytes)).await, Some(Ortsantwort::Angenommen)) {
+                return;
+            }
+            let Some(Ortsantwort::Gegenstelle { punkt, kapselpunkt, .. }) = anschluss.frage(&Ortsfrage::Gegenstelle).await else {
+                return;
+            };
+            let Ok(roh) = <[u8; myl_siegel::KAPSELPUNKT_LEN]>::try_from(kapselpunkt) else {
+                return;
+            };
+            let punkte = myl_siegel::Gegenpunkte {
+                punkt: myl_siegel::Epochenpunkt::aus_bytes(punkt),
+                kapselpunkt: myl_siegel::Kapselpunkt::aus_bytes(roh),
+            };
+            let Some(Ortsantwort::Lebenszeichen { pipeline, .. }) = anschluss.frage(&Ortsfrage::Lebenszeichen).await else {
+                return;
+            };
+            if let Ok(mut g) = ablage.lock() {
+                *g = Some((epoche, punkte, pipeline));
+            }
+        });
+    }
+
+    /// ⚑ **Rolle `gateway` im Takt**: still liegende Anfragen ablehnen, die
+    /// Anmeldung senden, solange die Kette das Gateway nicht kennt, und die
+    /// Kanäle abrechnen.
+    fn gateway_pflegen(&mut self) {
+        let Some(d) = self.gatewaydienst.as_mut() else {
+            return;
+        };
+        for (marke, l) in d.aufraeumen() {
+            if let Some(bytes) = l.als_bytes() {
+                let _ = self.kommandos.send(NodeCommand::Antwort { marke, daten: bytes });
+            }
+        }
+        let gateway = d.gateway();
+        let mut anweisungen = Vec::new();
+        // ⚑ Der Einsatz (`--einsatz`): Ohne ihn deckt das Gateway keinen
+        //   Kanal (Konzept 8.5), also hinterlegt es ihn, sobald das Guthaben
+        //   ihn trägt.
+        let konto = self.kette.konto(&gateway);
+        let fehlt = self.konfig.einsatz.unwrap_or(0).saturating_sub(konto.staked);
+        if fehlt > 0 && konto.balance > fehlt + PROBEHAHN_POLSTER / 4 && !self.schon_gesendet("gateway_einsatz") {
+            anweisungen.push(myl_consensus::block::Anweisung::EinsatzHinterlegen { betrag: fehlt });
+        }
+        if myl_ledger::getrennt::gateway(self.kette.zustand(), &gateway).is_none() {
+            if self.gateway_angemeldet.is_none_or(|t| t.elapsed() > crate::gatewaydienst::ABRECHNUNG_ERNEUT) {
+                if let Some(k) = self.kontoschluessel.as_ref() {
+                    self.gateway_angemeldet = Some(std::time::Instant::now());
+                    anweisungen.push(myl_consensus::block::Anweisung::GatewayAnmelden { schluessel: k.doppelschluessel(), netzadresse: self.netzadresse });
+                }
+            }
+        } else if let Some(d) = self.gatewaydienst.as_mut() {
+            anweisungen.extend(d.abrechnen(self.kette.zustand()));
+        }
+        for a in anweisungen {
+            let art = match a {
+                myl_consensus::block::Anweisung::GatewayAnmelden { .. } => "gateway_anmelden",
+                myl_consensus::block::Anweisung::EinsatzHinterlegen { .. } => "gateway_einsatz",
+                _ => "kanal_abrechnen",
+            };
+            if let Some(tx) = self.gateway_tx(a) {
+                self.protokoll.schreibe(Eintrag::neu(art));
+                self.tx_verbreiten(tx);
+            }
+        }
+    }
+
+    /// Eine Transaktion des Gateways mit dem Kontoschlüssel. ⚑ Steht die
+    /// Nummer im Zustand [`crate::gatewaydienst::ABRECHNUNG_ERNEUT`] lang
+    /// still, während eigene ausstehen, ist eine verloren: neu ab dem Zustand
+    /// (wie Fund 627 beim Netzschlüssel).
+    fn gateway_tx(&mut self, anweisung: myl_consensus::block::Anweisung) -> Option<myl_consensus::block::Transaktion> {
+        let k = self.kontoschluessel.as_ref()?;
+        if !self.kette.konto_bekannt(&k.adresse()) {
+            return None;
+        }
+        let im_zustand = self.kette.konto(&k.adresse()).nonce;
+        if self.gateway_nonce > im_zustand {
+            match self.gateway_luecke {
+                Some((n, t)) if n == im_zustand && t.elapsed() > crate::gatewaydienst::ABRECHNUNG_ERNEUT => {
+                    self.gateway_nonce = im_zustand;
+                    self.gateway_luecke = None;
+                }
+                Some((n, _)) if n == im_zustand => {}
+                _ => self.gateway_luecke = Some((im_zustand, std::time::Instant::now())),
+            }
+        } else {
+            self.gateway_luecke = None;
+        }
+        let nonce = self.gateway_nonce.max(im_zustand);
+        let tx = k.transaktion(&self.kette.netzwert(), nonce, anweisung).ok()?;
+        self.gateway_nonce = nonce + 1;
+        Some(tx)
+    }
+
+    /// ⚑ **Belegt fertige anonyme Aufträge** auf der Kette
+    /// (`FreigabeBelegen`): Die Gegenrechnung braucht die Seite des Pods.
+    fn anonym_belegen(&mut self) {
+        for (freigabe, index, glied) in self.anonymdienst.zu_belegen() {
+            let anfrage = freigabe.zusage.anfrage;
+            if let Some(tx) = self.netz_tx(myl_consensus::block::Anweisung::FreigabeBelegen { freigabe, index, glied }) {
+                self.protokoll.schreibe(Eintrag::neu("freigabe_belegt").zahl("anfrage", anfrage as i64).zahl("index", index as i64));
+                self.tx_verbreiten(tx);
+            }
+        }
     }
 
     /// Inferenzauftraege aus dem Netz: bearbeitet und abgelehnt.
@@ -3641,9 +3957,14 @@ impl Knoten {
             .retain(|n| !haengt(n) && n.seit.elapsed() <= myl_net::anfrage::ANFRAGEFRIST + Duration::from_secs(5));
         self.weiter_nachfordern(None);
         self.stille_pruefen();
+        // ⚑ Getrennte Kenntnis: fertige anonyme Aufträge belegen.
+        self.anonym_belegen();
+        self.gateway_pflegen();
+        self.shard_ankuendigen();
         // Eine weitergereichte Shardanfrage ohne Antwort nach der Frist der
         // Leitung gilt als verloren; die Leitung hat dann schon aufgegeben.
         self.shardrelais.retain(|_, (_, _, seit)| seit.elapsed() <= crate::relais::FRIST);
+        self.gatewayrelais.retain(|_, (_, _, seit)| seit.elapsed() <= crate::relais::FRIST);
         self.abzug_arbeit();
         self.eigenen_abzug_melden();
         self.wechselbeleg_melden();
@@ -4640,6 +4961,35 @@ impl Knoten {
                         Some((Nachlieferung::Uebernahme { kennung, fehler }, 0))
                     }
                     Some(Nachforderung::Ping) => Some((Nachlieferung::Pong, 0)),
+                    // ⚑ **Getrennte Kenntnis** (2026-12-05): geprüft gegen
+                    //   die Kette, dann an den Shard; die Antwort geht aus
+                    //   einer eigenen Aufgabe über dieselbe Marke.
+                    Some(Nachforderung::AnonymStarten(a)) => self.anonym_starten(marke, *a),
+                    Some(Nachforderung::AnonymWeiter(w)) => self.anonym_weiter(marke, w),
+                    // ⚑ **Rolle `gateway`**: ein Nutzer beginnt oder zahlt.
+                    Some(Nachforderung::GetrenntBeginnen(g)) => self.getrennt_beginnen(marke, *g),
+                    Some(Nachforderung::GetrenntZahlen { anfrage, index, glied }) => self.getrennt_zahlen(marke, anfrage, index, &glied),
+                    Some(Nachforderung::PodAnkuendigung) => {
+                        let epoche = self.kette.zustand().epoch.0;
+                        Some((
+                            match (&self.shardankuendigung, self.konfig.pod) {
+                                (Some((e, b, p)), Some(pod)) if *e == epoche => Nachlieferung::PodAnkuendigung {
+                                    ankuendigung: b.clone(),
+                                    pipeline: *p,
+                                    pod: myl_types::ids::PodId::new(pod),
+                                },
+                                _ => Nachlieferung::Nichts,
+                            },
+                            0,
+                        ))
+                    }
+                    Some(Nachforderung::GetrenntAnkuendigung { einstieg }) => match self.gatewaydienst.as_mut() {
+                        Some(d) => {
+                            let schritt = d.ankuendigung(self.kette.zustand(), marke, einstieg);
+                            self.gateway_schritt(0, schritt)
+                        }
+                        None => Some((Nachlieferung::Nichts, 0)),
+                    },
                     // ⚑ **Ein Stück eines eigenen Abzugs** (2026-10-22).
                     Some(Nachforderung::Abzug { hoehe, ab }) => {
                         Some((self.abzug_stueck(hoehe, ab).unwrap_or(Nachlieferung::Nichts), 0))
@@ -4662,14 +5012,21 @@ impl Knoten {
                     //   die geltende Teilwurzel des laufenden Abschnitts, und
                     //   erst, wenn die Gruppenwurzeln fertig sind; bis dahin
                     //   rechnet jede Anfrage eine Scheibe weiter.
+                    //   ⚑ **Ohne die Blöcke aus der eigenen Ablage** (2026-12-05,
+                    //   offener Punkt 1): Ein Splitter liefert seinen Teil, damit
+                    //   andere ihre Gruppe aus `k` Teilen zusammensetzen.
                     Some(Nachforderung::Teil { grenze, stelle, teil }) => {
-                        if self.kette.gruppenwurzeln_vorarbeiten(GRUPPENWURZELN_JE_AUFNAHME) {
-                            match self.kette.teilstueck(grenze, stelle, teil) {
-                                Some((stueck, beweis)) => Some((Nachlieferung::Teil { grenze, stueck, beweis }, 0)),
-                                None => Some((Nachlieferung::Nichts, 0)),
-                            }
+                        let aus_bloecken = if self.kette.gruppenwurzeln_vorarbeiten(GRUPPENWURZELN_JE_AUFNAHME) {
+                            self.kette.teilstueck(grenze, stelle, teil)
                         } else {
-                            Some((Nachlieferung::Nichts, 0))
+                            None
+                        };
+                        let aus_ablage = || {
+                            self.kette.teilablage().and_then(|a| a.lesen(grenze, stelle)).filter(|(_, b)| b.teil == teil)
+                        };
+                        match aus_bloecken.or_else(aus_ablage) {
+                            Some((stueck, beweis)) => Some((Nachlieferung::Teil { grenze, stueck, beweis }, 0)),
+                            None => Some((Nachlieferung::Nichts, 0)),
                         }
                     }
                     // ⚑ **Ein Stück einer Datei des Netzmodells** (P11): nur,
@@ -4861,6 +5218,16 @@ impl Knoten {
             }
             // Die nachgeforderten Blöcke sind da.
             NodeEvent::AntwortEingegangen { von, daten, zweck } => {
+                // ⚑ **Getrennte Kenntnis**: die Antwort eines Gateways an einen
+                //   Klienten dieses Knotens (über die Relaisleitung).
+                if let Some(z) = zweck.filter(|z| z & ZWECK_GATEWAY != 0 && z & ZWECK_RELAIS == 0) {
+                    return self.gatewayrelais_antwort(von, z & !ZWECK_GATEWAY, &daten);
+                }
+                // ⚑ **Rolle `gateway`**: Die Antwort eines Pods auf eine
+                //   weitergereichte Anfrage geht an den wartenden Nutzer.
+                if self.gateway_vom_pod(&von, &daten) {
+                    return;
+                }
                 // ⚑ **Antworten der Netzarbeit** (Stufe 4) berühren die
                 //   Blocknachforderung nicht, wie die Inferenzantwort.
                 match Nachlieferung::aus_bytes(&daten) {
@@ -5031,6 +5398,9 @@ impl Knoten {
                         myl_types::inferenzauftrag::Inferenzantwort::Ungedeckt { sitzung, prompt_token } => {
                             (format!("nicht gedeckt ({prompt_token} Prompt-Token)"), *sitzung)
                         }
+                        myl_types::inferenzauftrag::Inferenzantwort::Versiegelt { sitzung, umschlag } => {
+                            (format!("versiegelt ({} Byte)", umschlag.len()), *sitzung)
+                        }
                     };
                     self.letzte_inferenzantwort = Some(antwort);
                     self.protokoll.schreibe(
@@ -5129,6 +5499,14 @@ impl Knoten {
                     .zahl("hoehe_vorher", vorher as i64)
                     .zahl("hoehe_nachher", self.kette.hoehe() as i64)
             }
+            NodeEvent::AnfrageGescheitert { an, grund, zweck: Some(z) } if z & ZWECK_GATEWAY != 0 && z & ZWECK_RELAIS == 0 => {
+                if let Some((p, rueck, _)) = self.gatewayrelais.remove(&(z & !ZWECK_GATEWAY)) {
+                    if p == an {
+                        let _ = rueck.send(myl_types::relais::Relaisantwort::Fehler(format!("Gateway nicht erreicht: {grund}")));
+                    }
+                }
+                Eintrag::neu("gatewayrelais_gescheitert").text("an", an.to_string()).text("grund", grund)
+            }
             NodeEvent::AnfrageGescheitert { an, grund, zweck: Some(z) } if z & ZWECK_RELAIS != 0 => {
                 self.shardrelais_scheitern(z & !ZWECK_RELAIS, &an, &grund);
                 Eintrag::neu("shardrelais_gescheitert").text("an", an.to_string()).text("grund", grund)
@@ -5165,6 +5543,17 @@ impl Knoten {
                 // für die Hintergrundprüfung; der Fehlschlag gibt beide frei.
                 if let Some(h) = self.hintergrund.as_mut() {
                     h.laufend.retain(|n| n.an != an);
+                }
+                for s in [
+                    self.abruf.as_mut().and_then(|r| r.sammlung.as_mut()),
+                    self.teilabruf.as_mut().and_then(|t| t.sammlung.as_mut()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if s.fragt(&an) {
+                        s.nichts(&an);
+                    }
                 }
                 // 📌 **Fund 715: Ein Stau ist sofort wieder ein Stau.** Ohne
                 //    Sperre fragte der Knoten gleich die nächste Gegenstelle
@@ -6102,23 +6491,25 @@ impl Knoten {
         }
     }
 
-    /// ⚑ **Die Gruppenwurzeln in Scheiben** (Archivknoten): Kopien und
-    /// Halter, bei denen Splitter ihre Teile holen, rechnen sie je Aufnahme
-    /// höchstens [`GRUPPENWURZELN_JE_AUFNAHME`] weiter, statt einmal je
-    /// Periode den Ereignisweg für Sekunden anzuhalten.
+    /// ⚑ **Die Gruppenwurzeln in Scheiben** (Archivknoten): das Gremium der
+    /// Teilwurzel (Kopien und Splitter, seit 2026-12-05) und Halter, bei
+    /// denen Splitter ihre Teile holen, rechnen sie je Aufnahme höchstens
+    /// [`GRUPPENWURZELN_JE_AUFNAHME`] weiter, statt einmal je Periode den
+    /// Ereignisweg für Sekunden anzuhalten.
     fn gruppenwurzeln_vorarbeiten(&mut self, ich: &myl_types::ids::MinerId) {
         let a = &self.kette.zustand().archiv;
-        if a.teil_ab == a.teil_bis || !(a.ist_kopie(ich) || a.halter.contains(ich)) || self.kette.gruppenwurzeln_bereit() {
+        if a.teil_ab == a.teil_bis || !(a.im_teilgremium(ich) || a.halter.contains(ich)) || self.kette.gruppenwurzeln_bereit() {
             return;
         }
         self.kette.gruppenwurzeln_vorarbeiten(GRUPPENWURZELN_JE_AUFNAHME);
     }
 
     /// ⚑ **Die Teilwurzel nennen** (Stufe A7): einmal je Abschnitt, als
-    /// Kopie mit Geschichte, sobald die Gruppenwurzeln fertig sind.
+    /// Mitglied des Gremiums (Kopie oder Splitter) mit den Blöcken, sobald
+    /// die Gruppenwurzeln fertig sind.
     fn teilwurzel_nennen(&mut self, ich: &myl_types::ids::MinerId) {
         let a = &self.kette.zustand().archiv;
-        if !a.ist_kopie(ich) || a.teilwurzel.is_some() || a.teilstimmen.contains_key(ich) {
+        if !a.im_teilgremium(ich) || a.teilwurzel.is_some() || a.teilstimmen.contains_key(ich) {
             return;
         }
         if !self.kette.gruppenwurzeln_bereit() {
@@ -6239,6 +6630,7 @@ impl Knoten {
                 reihum: 0,
                 gemeldet: None,
                 vorgaenger,
+                sammlung: None,
             });
         }
         if let Some(t) = self.teilabruf.as_mut() {
@@ -6248,7 +6640,88 @@ impl Knoten {
     }
 
     fn teilabruf_bei(&self, von: &libp2p::PeerId) -> bool {
-        self.teilabruf.as_ref().is_some_and(|t| t.laufend.iter().any(|(p, _, _)| p == von))
+        self.teilabruf
+            .as_ref()
+            .is_some_and(|t| t.laufend.iter().any(|(p, _, _)| p == von) || t.sammlung.as_ref().is_some_and(|s| s.fragt(von)))
+    }
+
+    /// Die Splitter des Abschnitts der Grenze `grenze`: des laufenden oder
+    /// eines vergangenen.
+    fn splitter_des_abschnitts(&self, grenze: u64) -> Option<Vec<myl_types::ids::MinerId>> {
+        let a = &self.kette.zustand().archiv;
+        if a.grenze == grenze {
+            return Some(a.splitter.clone());
+        }
+        a.alte.iter().find(|ab| ab.grenze == grenze).map(|ab| ab.splitter.clone())
+    }
+
+    /// ⚑ **Der Abschnitt der Gruppe `g`** (offener Punkt 1): Grenze, Stelle
+    /// der Gruppe, Teilwurzel und Code; nur, wo eine Teilwurzel gilt.
+    fn abschnitt_der_gruppe(&self, g: u64) -> Option<(u64, u64, myl_types::hash::Hash, myl_types::archivteile::Code)> {
+        let a = &self.kette.zustand().archiv;
+        let (grenze, ab, wurzel, n) = match a.teilwurzel {
+            Some(w) if (a.teil_ab..a.teil_bis).contains(&g) => (a.grenze, a.teil_ab, w, a.splitter.len()),
+            _ => {
+                let x = a.alte.iter().find(|x| (x.teil_ab..x.teil_bis).contains(&g))?;
+                (x.grenze, x.teil_ab, x.wurzel, x.splitter.len())
+            }
+        };
+        Some((grenze, g - ab, wurzel, myl_types::archivteile::Code::fuer(n)?))
+    }
+
+    /// Die verbundenen Halter der Teile des Abschnitts `grenze` als (Index,
+    /// Gegenstelle), ohne `ausser` und ohne Gegenstellen, bei denen gerade
+    /// eine andere Lieferung läuft: Ein `Nichts` trägt keine Marke.
+    fn freie_halter(&self, grenze: u64, ausser: Option<usize>) -> Vec<(usize, libp2p::PeerId)> {
+        let Some(splitter) = self.splitter_des_abschnitts(grenze) else {
+            return Vec::new();
+        };
+        let z = self.kette.zustand();
+        splitter
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != ausser)
+            .filter_map(|(i, m)| Some((i, myl_net::peer_id_aus_bytes(&z.miner.get(m)?.netzadresse).ok()?)))
+            .filter(|(_, p)| {
+                self.gegenstellen.contains(p)
+                    && !self.nachforderungen.iter().any(|n| n.an == *p)
+                    && !self.hintergrund_bei(p)
+                    && !self.abzug_bei(p)
+                    && self.abruf.as_ref().is_none_or(|r| !r.laufend.iter().any(|n| n.an == *p))
+                    && self.teilabruf.as_ref().is_none_or(|t| !t.laufend.iter().any(|(q, _, _)| q == p))
+                    && !self.ueberfaellig.contains_key(p)
+            })
+            .collect()
+    }
+
+    /// Fragt die nächsten Teile einer Sammlung an.
+    fn sammlung_anfragen(&mut self, fuer_abruf: bool) {
+        let (grenze, ausser) = match (fuer_abruf, &self.abruf, &self.teilabruf) {
+            (true, Some(r), _) => match &r.sammlung {
+                Some(s) => (s.grenze, None),
+                None => return,
+            },
+            (false, _, Some(t)) if t.sammlung.is_some() => (t.grenze, Some(t.teil as usize)),
+            _ => return,
+        };
+        let halter = self.freie_halter(grenze, ausser);
+        loop {
+            let s = if fuer_abruf {
+                self.abruf.as_mut().and_then(|r| r.sammlung.as_mut())
+            } else {
+                self.teilabruf.as_mut().and_then(|t| t.sammlung.as_mut())
+            };
+            let Some(s) = s else {
+                return;
+            };
+            let stelle = s.stelle;
+            let Some((i, peer)) = s.naechste(&halter) else {
+                return;
+            };
+            if !self.anfrage_senden(peer, &Nachforderung::Teil { grenze, stelle, teil: i as u64 }) {
+                return;
+            }
+        }
     }
 
     fn teilabruf_anfragen(&mut self) {
@@ -6279,7 +6752,18 @@ impl Knoten {
             let Some(peer) =
                 vorgaenger.or_else(|| naechste_gegenstelle(&frei, &mut t.gesperrt, &mut t.reihum, &mut t.gemeldet))
             else {
-                return;
+                // ⚑ **Niemand hat die Blöcke** (offener Punkt 1): Hat jede
+                //   Gegenstelle abgewinkt und läuft nichts mehr, kommt der
+                //   eigene Teil aus `k` fremden.
+                if t.laufend.is_empty() && t.sammlung.is_none() && !self.gegenstellen.is_empty() {
+                    if let (Some(code), Some(&stelle)) = (myl_types::archivteile::Code::fuer(t.teile), t.fehlend.first()) {
+                        t.sammlung = Some(crate::teilsammlung::Teilsammlung::neu(t.grenze, stelle, t.wurzel, code));
+                        self.protokoll.schreibe(
+                            Eintrag::neu("archiv_teil_aus_teilen").zahl("grenze", t.grenze as i64).zahl("stelle", stelle as i64),
+                        );
+                    }
+                }
+                return self.sammlung_anfragen(false);
             };
             let (grenze, teil) = (t.grenze, t.teil);
             if !self.anfrage_senden(peer, &Nachforderung::Teil { grenze, stelle, teil }) {
@@ -6293,8 +6777,87 @@ impl Knoten {
 
     fn teilabruf_nichts(&mut self, von: libp2p::PeerId) {
         if let Some(t) = self.teilabruf.as_mut() {
+            if let Some(s) = t.sammlung.as_mut().filter(|s| s.fragt(&von)) {
+                s.nichts(&von);
+                return self.sammlung_anfragen(false);
+            }
             t.laufend.retain(|(p, _, _)| *p != von);
             t.gesperrt.insert(von);
+        }
+        self.teilabruf_anfragen();
+    }
+
+    /// Ob bei `von` eine Sammlung fragt, des Abrufs oder des eigenen Teils.
+    fn sammlung_fragt(&self, von: &libp2p::PeerId) -> bool {
+        self.abruf.as_ref().and_then(|r| r.sammlung.as_ref()).is_some_and(|s| s.fragt(von))
+            || self.teilabruf.as_ref().and_then(|t| t.sammlung.as_ref()).is_some_and(|s| s.fragt(von))
+    }
+
+    /// ⚑ **Ein Teil für eine Sammlung** (offener Punkt 1). `false`, wenn ihn
+    /// keine Sammlung erfragt hat.
+    fn sammlung_teil(&mut self, von: libp2p::PeerId, grenze: u64, stueck: Vec<u8>, beweis: &myl_types::archivteile::Teilbeweis) -> bool {
+        let fuer_abruf = self.abruf.as_ref().and_then(|r| r.sammlung.as_ref()).is_some_and(|s| s.fragt(&von));
+        let fuer_teil = self.teilabruf.as_ref().and_then(|t| t.sammlung.as_ref()).is_some_and(|s| s.fragt(&von));
+        let s = if fuer_abruf {
+            self.abruf.as_mut().and_then(|r| r.sammlung.as_mut())
+        } else if fuer_teil {
+            self.teilabruf.as_mut().and_then(|t| t.sammlung.as_mut())
+        } else {
+            return false;
+        };
+        let Some(s) = s else {
+            return false;
+        };
+        match s.aufnehmen(&von, grenze, stueck, beweis) {
+            None => return false,
+            Some(false) => {
+                self.protokoll.schreibe(Eintrag::neu("archiv_teil_abgelehnt").text("von", von.to_string()));
+            }
+            Some(true) if s.genug() => {
+                if fuer_abruf {
+                    self.abruf_gruppe_fertig();
+                } else {
+                    self.eigenen_teil_zusammensetzen();
+                }
+                return true;
+            }
+            Some(true) => {}
+        }
+        self.sammlung_anfragen(fuer_abruf);
+        true
+    }
+
+    /// Der eigene Teil aus der fertigen Sammlung: zusammensetzen, belegen,
+    /// ablegen; dann die nächste Stelle.
+    fn eigenen_teil_zusammensetzen(&mut self) {
+        let ablage = self.kette.teilablage();
+        let Some(t) = self.teilabruf.as_mut() else {
+            return;
+        };
+        let Some(s) = t.sammlung.take() else {
+            return;
+        };
+        let teil = t.teil as usize;
+        let eigener = s.zusammensetzen().and_then(|(alle, _)| {
+            let bw = s.beweis_fuer(&alle, teil)?;
+            let stueck = alle.into_iter().nth(teil)?;
+            bw.pruefen(&t.wurzel, &stueck, t.teile).then_some((stueck, bw))
+        });
+        // ⛔️ Bilden die genannten Teile kein Codewort, ist die Stelle nicht
+        //    zu retten; sie fällt aus diesem Abruf, statt ihn endlos zu
+        //    wiederholen.
+        t.fehlend.retain(|x| *x != s.stelle);
+        let eintrag = match eigener {
+            Some((stueck, bw)) if ablage.as_ref().is_some_and(|a| a.ablegen(s.grenze, s.stelle, &stueck, &bw).is_ok()) => {
+                Eintrag::neu("archiv_teil_zusammengesetzt")
+            }
+            _ => Eintrag::neu("archiv_teil_unvereinbar"),
+        };
+        self.protokoll.schreibe(eintrag.zahl("grenze", s.grenze as i64).zahl("stelle", s.stelle as i64).zahl("teile", s.anzahl() as i64));
+        if t.fehlend.is_empty() {
+            self.teilabruf = None;
+            self.protokoll.schreibe(Eintrag::neu("archiv_teile_vollstaendig").zahl("grenze", s.grenze as i64));
+            return;
         }
         self.teilabruf_anfragen();
     }
@@ -6308,6 +6871,10 @@ impl Knoten {
         stueck: Vec<u8>,
         beweis: myl_types::archivteile::Teilbeweis,
     ) {
+        if self.sammlung_fragt(&von) {
+            self.sammlung_teil(von, grenze, stueck, &beweis);
+            return;
+        }
         let ablage = self.kette.teilablage();
         let Some(t) = self.teilabruf.as_mut() else {
             return;
@@ -6859,6 +7426,31 @@ impl Knoten {
             }
             // ⚑ **Der Stand einer Sitzung** (Fund 707): was ein Klient
             //   braucht, um innerhalb des Budgets nachzukaufen.
+            // ⚑ **Getrennte Kenntnis**: an das Gateway laut Kette; die
+            //   Antwort wird über den Zweck zugeordnet.
+            Relaisfrage::Gateway { gateway, frage } => {
+                let Some(angaben) = myl_ledger::getrennt::gateway(self.kette.zustand(), &gateway) else {
+                    let _ = rueck.send(Relaisantwort::Fehler("kein angemeldetes Gateway".into()));
+                    return;
+                };
+                let Ok(peer) = myl_net::peer_id_aus_bytes(&angaben.netzadresse) else {
+                    let _ = rueck.send(Relaisantwort::Fehler("Gateway ohne gültige Netzadresse".into()));
+                    return;
+                };
+                let n = match frage {
+                    myl_types::relais::Gatewayfrage::Ankuendigung { einstieg } => Nachforderung::GetrenntAnkuendigung { einstieg },
+                    myl_types::relais::Gatewayfrage::Beginnen(g) => Nachforderung::GetrenntBeginnen(g),
+                    myl_types::relais::Gatewayfrage::Zahlen { anfrage, index, glied } => Nachforderung::GetrenntZahlen { anfrage, index, glied },
+                };
+                let Some(daten) = n.als_bytes() else {
+                    let _ = rueck.send(Relaisantwort::Fehler("Anfrage nicht serialisierbar".into()));
+                    return;
+                };
+                let kennung = self.relais_kennung & !(ZWECK_GATEWAY | ZWECK_RELAIS);
+                self.relais_kennung = self.relais_kennung.wrapping_add(1);
+                self.gatewayrelais.insert(kennung, (peer, rueck, std::time::Instant::now()));
+                let _ = self.kommandos.send(NodeCommand::AnfrageVorrang { an: peer, daten, zweck: ZWECK_GATEWAY | kennung });
+            }
             Relaisfrage::Sitzung { id } => {
                 let antwort = sitzungsstand(self.kette.zustand(), self.kette.hoehe(), self.konfig.netz.slot_ms, &id)
                     .map(Relaisantwort::Sitzung)
@@ -7870,6 +8462,7 @@ impl Knoten {
             miner: z.miner.contains_key(&myl_types::ids::MinerId::new(*adresse.as_bytes())),
             auszahlung_fuer: z.auszahlung.values().filter(|k| *k == adresse).count() as u64,
             hinterlegt: z.hinterlegungen.values().filter(|(wer, _)| wer == adresse).map(|(_, b)| *b).sum(),
+            einsatz: z.account(adresse).staked,
         }
     }
 
@@ -8590,7 +9183,10 @@ impl Inferenzzaehler {
     pub fn zaehlen(&self, antwort: &myl_types::inferenzauftrag::Inferenzantwort) {
         use std::sync::atomic::Ordering;
         match antwort {
-            myl_types::inferenzauftrag::Inferenzantwort::Ergebnis { .. } => self.bearbeitet.fetch_add(1, Ordering::Relaxed),
+            // ⚑ Ein versiegeltes Ergebnis ist ein bearbeiteter Auftrag
+            //   (2026-12-05); lesen kann es nur der Fragende.
+            myl_types::inferenzauftrag::Inferenzantwort::Ergebnis { .. }
+            | myl_types::inferenzauftrag::Inferenzantwort::Versiegelt { .. } => self.bearbeitet.fetch_add(1, Ordering::Relaxed),
             _ => self.abgelehnt.fetch_add(1, Ordering::Relaxed),
         };
     }
@@ -8791,6 +9387,9 @@ struct Abruf {
     reihum: usize,
     gemeldet: Option<std::time::Instant>,
     vorgaenger: Vec<libp2p::PeerId>,
+    /// ⚑ Hat keine Gegenstelle die Blöcke, die Gruppe aus den Teilen der
+    /// Splitter (2026-12-05, offener Punkt 1).
+    sammlung: Option<crate::teilsammlung::Teilsammlung>,
 }
 
 /// ⚑ **Das Holen der Teile eines Splitters** (Stufe A7): je Stelle eine
@@ -8808,6 +9407,9 @@ struct Teilabruf {
     reihum: usize,
     gemeldet: Option<std::time::Instant>,
     vorgaenger: Vec<libp2p::PeerId>,
+    /// ⚑ Hat keine Gegenstelle die Blöcke, der eigene Teil aus `k` fremden
+    /// (2026-12-05, offener Punkt 1).
+    sammlung: Option<crate::teilsammlung::Teilsammlung>,
 }
 
 /// Das Nachladen einer Kopie, der die Geschichte vor ihrer Basis fehlt;
@@ -8829,12 +9431,36 @@ fn archiv_abruf(kette: &Kette) -> Option<Abruf> {
         .iter()
         .filter_map(|adresse| myl_net::peer_id_aus_bytes(adresse).ok())
         .collect();
-    Some(Abruf { a, laufend: Vec::new(), gesperrt: Default::default(), reihum: 0, gemeldet: None, vorgaenger })
+    Some(Abruf { a, laufend: Vec::new(), gesperrt: Default::default(), reihum: 0, gemeldet: None, vorgaenger, sammlung: None })
 }
 
 /// Eine Gegenstelle reihum, die nicht gesperrt ist. Sind alle gesperrt, wird
 /// nach einer Minute neu begonnen: Eine Gegenstelle, die eben nichts hatte,
 /// kann inzwischen etwas haben. `None` heisst: jetzt nicht fragen.
+/// Die Antwort des Shards auf einen anonymen Auftrag als Nachlieferung, und
+/// was der Dienst sich davon merkt.
+fn anonym_antwort(
+    antwort: Option<myl_types::ortsleitung::Ortsantwort>,
+    dienst: &crate::anonymdienst::Anonymdienst,
+    gateway: &myl_types::ids::Address,
+    sitzung: u64,
+) -> Nachlieferung {
+    match antwort {
+        Some(myl_types::ortsleitung::Ortsantwort::Stueck(s)) => {
+            dienst.geliefert(gateway, sitzung, &s);
+            Nachlieferung::Stueck(s)
+        }
+        Some(myl_types::ortsleitung::Ortsantwort::Inferenz(i)) => {
+            dienst.verwerfen(gateway, sitzung);
+            Nachlieferung::Inferenz(i)
+        }
+        _ => {
+            dienst.verwerfen(gateway, sitzung);
+            Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung })
+        }
+    }
+}
+
 fn naechste_gegenstelle(
     gegenstellen: &[libp2p::PeerId],
     gesperrt: &mut std::collections::HashSet<libp2p::PeerId>,
@@ -8919,7 +9545,9 @@ impl Knoten {
     }
 
     fn abruf_anzahl_bei(&self, von: &libp2p::PeerId) -> usize {
-        self.abruf.as_ref().map_or(0, |r| r.laufend.iter().filter(|n| n.an == *von).count())
+        self.abruf.as_ref().map_or(0, |r| {
+            r.laufend.iter().filter(|n| n.an == *von).count() + usize::from(r.sammlung.as_ref().is_some_and(|s| s.fragt(von)))
+        })
     }
 
     /// Füllt die Lieferungen des Nachladens bis [`ARCHIV_ZUGLEICH`] auf,
@@ -8938,6 +9566,7 @@ impl Knoten {
                     !self.nachforderungen.iter().any(|n| n.an == **p)
                         && !self.hintergrund_bei(p)
                         && !self.abzug_bei(p)
+                        && !self.sammlung_fragt(p)
                         && self.abruf_anzahl_bei(p) < ARCHIV_JE_GEGENSTELLE
                 })
                 .copied()
@@ -8955,7 +9584,7 @@ impl Knoten {
             let Some(peer) =
                 vorgaenger.or_else(|| naechste_gegenstelle(&frei, &mut r.gesperrt, &mut r.reihum, &mut r.gemeldet))
             else {
-                return;
+                return self.abruf_aus_teilen();
             };
             let anzahl = r.a.anzahl();
             if !self.anfrage_senden(peer, &Nachforderung::Archiv { ab, bis, anzahl }) {
@@ -8969,10 +9598,81 @@ impl Knoten {
 
     fn abruf_nichts(&mut self, von: libp2p::PeerId) {
         if let Some(r) = self.abruf.as_mut() {
+            if let Some(s) = r.sammlung.as_mut().filter(|s| s.fragt(&von)) {
+                s.nichts(&von);
+                return self.sammlung_anfragen(true);
+            }
             r.laufend.retain(|n| n.an != von);
             r.gesperrt.insert(von);
         }
         self.abruf_anfragen();
+    }
+
+    /// ⚑ **Die Geschichte aus Teilen** (2026-12-05, offener Punkt 1): Hat
+    /// jede Gegenstelle abgewinkt und läuft keine Lieferung mehr, kommt die
+    /// Gruppe der nächsten fehlenden Höhe aus den Teilen ihrer Splitter.
+    fn abruf_aus_teilen(&mut self) {
+        let naechste = match self.abruf.as_ref() {
+            Some(r) if r.sammlung.is_none() && r.laufend.is_empty() && !self.gegenstellen.is_empty() => r.a.geschrieben() + 1,
+            Some(r) if r.sammlung.is_some() => return self.sammlung_anfragen(true),
+            _ => return,
+        };
+        let g = naechste / myl_types::archivteile::GRUPPE_HOEHEN;
+        let Some((grenze, stelle, wurzel, code)) = self.abschnitt_der_gruppe(g) else {
+            return;
+        };
+        if let Some(r) = self.abruf.as_mut() {
+            r.sammlung = Some(crate::teilsammlung::Teilsammlung::neu(grenze, stelle, wurzel, code));
+        }
+        self.protokoll.schreibe(
+            Eintrag::neu("archiv_aus_teilen").zahl("grenze", grenze as i64).zahl("stelle", stelle as i64).zahl("ab", naechste as i64),
+        );
+        self.sammlung_anfragen(true);
+    }
+
+    /// Die fertige Sammlung des Abrufs: zusammensetzen, aus der Archivform
+    /// lesen, anschliessen.
+    fn abruf_gruppe_fertig(&mut self) {
+        let Some(r) = self.abruf.as_mut() else {
+            return;
+        };
+        let Some(s) = r.sammlung.take() else {
+            return;
+        };
+        let bloecke = s.zusammensetzen().and_then(|(_, gruppe)| {
+            let mut aus = Vec::new();
+            for bytes in gruppe {
+                aus.extend(myl_consensus::archivform::dekodieren(&bytes)?);
+            }
+            Some(aus)
+        });
+        let ergebnis = match bloecke {
+            Some(b) => r.a.gruppe_anschliessen(b).map_err(|e| e.to_string()),
+            None => Err("die Teile ergeben keine Gruppe".to_string()),
+        };
+        let eintrag = match &ergebnis {
+            Ok(bis) => Eintrag::neu("archiv_gruppe_zusammengesetzt").zahl("bis", *bis as i64),
+            Err(grund) => Eintrag::neu("archiv_gruppe_unvereinbar").text("grund", grund.clone()),
+        };
+        self.protokoll.schreibe(eintrag.zahl("grenze", s.grenze as i64).zahl("stelle", s.stelle as i64));
+        if self.abruf.as_ref().is_some_and(|r| r.a.fertig()) {
+            return self.abruf_abschliessen();
+        }
+        self.abruf_anfragen();
+    }
+
+    /// Schliesst ein fertiges Nachladen ab und setzt die Geschichte vor die
+    /// Kette.
+    fn abruf_abschliessen(&mut self) {
+        let Some(r) = self.abruf.take() else {
+            return;
+        };
+        let ziel = r.a.anzahl();
+        let eintrag = match r.a.abschliessen().and_then(|pfad| self.kette.geschichte_einfuegen(&pfad)) {
+            Ok(n) => Eintrag::neu("archiv_vollstaendig").zahl("bloecke", n as i64).zahl("bis", ziel as i64),
+            Err(e) => Eintrag::neu("archiv_fehler").text("grund", e),
+        };
+        self.protokoll.schreibe(eintrag);
     }
 
     /// **Eine Lieferung der Geschichte**: nur von einer Gegenstelle, die
@@ -9012,15 +9712,7 @@ impl Knoten {
         if !r.a.fertig() {
             return self.abruf_anfragen();
         }
-        let Some(r) = self.abruf.take() else {
-            return;
-        };
-        let ziel = r.a.anzahl();
-        let eintrag = match r.a.abschliessen().and_then(|pfad| self.kette.geschichte_einfuegen(&pfad)) {
-            Ok(n) => Eintrag::neu("archiv_vollstaendig").zahl("bloecke", n as i64).zahl("bis", ziel as i64),
-            Err(e) => Eintrag::neu("archiv_fehler").text("grund", e),
-        };
-        self.protokoll.schreibe(eintrag);
+        self.abruf_abschliessen();
     }
 
     fn abzug_bei(&self, von: &libp2p::PeerId) -> bool {

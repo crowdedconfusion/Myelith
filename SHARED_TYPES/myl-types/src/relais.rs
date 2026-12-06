@@ -136,6 +136,41 @@ pub enum Relaisfrage {
         /// Welche Sitzung.
         id: crate::ids::SitzungId,
     },
+    /// ⚑ **Getrennte Kenntnis** (2026-12-05, Abwägung Gatewayort): Reiche
+    /// diese Frage an das Gateway mit dieser Adresse (Netzadresse aus seiner
+    /// Anmeldung auf der Kette). Versiegelt und bezahlt hat der Klient; der
+    /// Knoten reicht nur weiter. Angehängt.
+    Gateway {
+        gateway: crate::ids::Address,
+        frage: Gatewayfrage,
+    },
+}
+
+/// Was ein Klient über seinen Knoten ein Gateway fragt.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum Gatewayfrage {
+    /// Die Ankündigung dieses Einstiegs (die Punkte seines Shards).
+    Ankuendigung { einstieg: crate::ids::MinerId },
+    /// Eine Anfrage beginnen.
+    Beginnen(Box<crate::freigabe::Getrenntauftrag>),
+    /// Das gelesene Stück zahlen.
+    Zahlen { anfrage: u64, index: u64, glied: crate::hash::Hash },
+}
+
+/// Was das Gateway antwortet.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum Gatewayantwort {
+    /// Die Ankündigung (Borsh einer `Epochenankuendigung`) und der
+    /// Pipeline-Stand des Shards.
+    Ankuendigung { ankuendigung: Vec<u8>, pipeline: crate::hash::Hash, pod: crate::ids::PodId },
+    /// Ein Stück der Antwort.
+    Stueck(crate::freigabe::Stueckmeldung),
+    /// Die letzte Zahlung ist angenommen.
+    Bezahlt { anfrage: u64 },
+    /// Abgelehnt (ohne Grund).
+    Abgelehnt,
+    /// Nichts da.
+    Nichts,
 }
 
 /// So gross ist ein Stück einer Spurablage höchstens, unter der Grenze
@@ -160,6 +195,8 @@ pub enum Relaisantwort {
     Konto(Kontostand),
     /// Die Antwort auf [`Relaisfrage::Sitzung`]. Angehängt.
     Sitzung(Sitzungsstand),
+    /// Die Antwort auf [`Relaisfrage::Gateway`]. Angehängt.
+    Gateway(Gatewayantwort),
 }
 
 /// Eine Sitzung, wie der Knoten sie in der Kette sieht, samt dem, was ein

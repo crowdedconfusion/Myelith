@@ -179,6 +179,18 @@ pub enum TransitionError {
     ArchivBereitsBelegt,
     /// Der Archivbeleg trägt nicht: Zahl, Stellen, Blöcke oder Beweise.
     ArchivbelegUngueltig,
+    /// ⚑ Getrennte Kenntnis (2026-12-05): Das genannte Konto ist kein
+    /// angemeldetes Gateway, oder seine Schlüssel passen nicht.
+    GatewayUnbekannt,
+    /// ⚑ Getrennte Kenntnis (2026-12-05, Konzept 8.5): Der Einsatz des
+    /// Gateways deckt die Kanäle nicht, die bei ihm offen wären.
+    GatewayUngedeckt,
+    /// Der Kanal fehlt, besteht schon, gehört einem anderen oder die Angaben
+    /// tragen nicht (Glied, Frist, Länge, Empfängerliste).
+    KanalUngueltig,
+    /// Die Freigabe trägt nicht: Unterschrift, Epoche, Glied oder schon
+    /// belegt.
+    FreigabeUngueltig,
 }
 
 impl std::fmt::Display for TransitionError {
@@ -247,6 +259,12 @@ impl std::fmt::Display for TransitionError {
             }
             Self::NichtArchivkopie => f.write_str("der Absender ist nicht Archivkopie der laufenden Periode"),
             Self::ArchivBereitsBelegt => f.write_str("diese Kopie hat in dieser Epoche schon belegt"),
+            Self::GatewayUnbekannt => f.write_str("das Konto ist kein angemeldetes Gateway, oder seine Schluessel passen nicht"),
+            Self::GatewayUngedeckt => f.write_str("der Einsatz des Gateways deckt seine offenen Kanaele nicht"),
+            Self::KanalUngueltig => f.write_str(
+                "der Kanal fehlt, besteht schon oder gehoert einem anderen, oder Glied, Frist, Laenge oder Empfaengerliste tragen nicht",
+            ),
+            Self::FreigabeUngueltig => f.write_str("die Freigabe traegt nicht: Unterschrift, Epoche, Glied, oder schon belegt"),
             Self::ArchivbelegUngueltig => f.write_str(
                 "der Archivbeleg traegt nicht: Zahl und Stellen der Stichproben, Bloecke und Beweise \
                  gegen die Historienwurzel der Grenze muessen stimmen",
@@ -762,7 +780,7 @@ pub fn sitzung_eroeffnen(
     state.sitzungsablauf.entry(weg_in).or_default().push(adresse);
     state
         .sitzungen
-        .insert(adresse, Sitzung { kontrakt, zustand: Sitzungszustand::neu() });
+        .insert(adresse, Sitzung { kontrakt, zustand: Sitzungszustand::neu(), kanal: None });
     Ok(adresse)
 }
 
@@ -1827,7 +1845,13 @@ pub fn sitzung_aufraeumen_hoechstens(state: &mut LedgerState, hoechstens: usize)
         for id in state.sitzungsablauf.remove(&fach).unwrap_or_default() {
             if weg.len() >= hoechstens {
                 uebrig.push(id);
-            } else if state.sitzungen.remove(&id).is_some() {
+            } else if let Some(s) = state.sitzungen.remove(&id) {
+                // ⚑ Getrennte Kenntnis (2026-12-05): Ein Kanal geht nicht
+                //   mit seinen gesperrten Credits unter; der Rest geht an
+                //   den Inhaber zurück.
+                if let Some(k) = s.kanal {
+                    crate::getrennt::rest_zurueck(state, &s.kontrakt.inhaber, &k);
+                }
                 weg.push(id);
             }
         }

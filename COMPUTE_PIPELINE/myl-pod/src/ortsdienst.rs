@@ -96,6 +96,18 @@ pub trait Rechenwerk: Send + Sync {
     /// Gegenstelle, und „nein" ist darauf die ehrliche Antwort. Wer
     /// hier `true` zurückgäbe, ohne etwas zu prüfen, machte aus der
     /// Ankündigung eine Höflichkeitsfloskel.
+    /// ⚑ **Getrennte Kenntnis** (2026-12-05): einen anonymen Auftrag
+    /// beginnen; das erste Stück oder die Ablehnung. Vorgabe: abgelehnt.
+    fn anonym_starten(&self, auftrag: &Inferenzauftrag, _prompt_token: u64) -> Ortsantwort {
+        Ortsantwort::Inferenz(Inferenzantwort::Abgelehnt { sitzung: auftrag.sitzung })
+    }
+
+    /// Stück `nummer` eines anonymen Auftrags; die davor sind bezahlt.
+    /// Vorgabe: abgelehnt.
+    fn anonym_weiter(&self, sitzung: u64, _nummer: u32) -> Ortsantwort {
+        Ortsantwort::Inferenz(Inferenzantwort::Abgelehnt { sitzung })
+    }
+
     fn ankuendigung_annehmen(&self, _roh: &[u8]) -> bool {
         false
     }
@@ -357,6 +369,14 @@ impl Ortsdienst {
                 }
                 Ortsantwort::Inferenz(self.werk.rechne(&auftrag))
             }
+            // ⚑ Getrennte Kenntnis: dieselbe Formprüfung vor dem Rechenwerk.
+            Ortsfrage::AnonymStarten { auftrag, prompt_token } => {
+                if auftrag.pruefe_form().is_err() {
+                    return Ortsantwort::Inferenz(Inferenzantwort::Abgelehnt { sitzung: auftrag.sitzung });
+                }
+                self.werk.anonym_starten(&auftrag, prompt_token)
+            }
+            Ortsfrage::AnonymWeiter { sitzung, nummer } => self.werk.anonym_weiter(sitzung, nummer),
         }
     }
 }

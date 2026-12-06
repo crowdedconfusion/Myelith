@@ -439,7 +439,7 @@ fn der_sitzungsstand_trennt_geltende_und_haltbare_credits() {
     let mut zustand = Sitzungszustand::neu();
     zustand.verbraucht_credits = 120;
     zustand.hoechste_abrechnung = 2;
-    z.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k, zustand });
+    z.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k, zustand, kanal: None });
     let je = myl_consensus::block::BLOECKE_JE_EPOCHE;
     let s = sitzungsstand(&z, 3 * je + 1, 2_000, &id).expect("Stand");
     assert_eq!((s.credits, s.credits_haltbar), (900, 500));

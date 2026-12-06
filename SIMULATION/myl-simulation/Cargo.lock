@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "myl-consensus"
-version = "0.55.0"
+version = "0.56.0"
 dependencies = [
  "borsh",
  "myl-ledger",
@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "myl-governance"
-version = "0.18.0"
+version = "0.20.0"
 dependencies = [
  "myl-consensus",
  "myl-tokenomics",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "myl-ledger"
-version = "0.64.0"
+version = "0.66.0"
 dependencies = [
  "borsh",
  "myl-types",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "myl-pod"
-version = "0.69.0"
+version = "0.71.0"
 dependencies = [
  "borsh",
  "getrandom 0.2.17",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "myl-siegel"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "borsh",
  "chacha20poly1305",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "myl-tokenomics"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "borsh",
  "myl-ledger",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.79.0"
+version = "0.81.0"
 dependencies = [
  "blst",
  "borsh",

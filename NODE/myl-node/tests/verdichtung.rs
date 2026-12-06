@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use myl_node::abzug::{Ablage, LANGZEIT_EPOCHEN};
 use myl_node::kette::Kette;
 use myl_node::speicher::Kettenspeicher;
+use myl_node::teilsammlung::Teilsammlung;
 use myl_consensus::block::BLOECKE_JE_EPOCHE;
 use myl_scheduler::miner_filter::{HardwareClass, MinerRegistration};
 use myl_consensus::block::Transaktion;
@@ -282,6 +283,13 @@ fn die_geschichte_kommt_zurueck() {
 /// Lieferung für Lieferung gegen die Historie ihrer Basis geprüft, setzt
 /// sie vor und kann danach selbst liefern. Eine verdichtete Kette liefert
 /// nichts.
+///
+/// ⚑ **Und aus den Teilen allein** (2026-12-05, offener Punkt 1): Dieselbe
+/// Geschichte kommt ein zweites Mal, jede Gruppe des Abschnitts aus `k` der
+/// `n` Teile (die übrigen Splitter fort, ein Lügner darunter), nur der Rest
+/// hinter dem Abschnitt mit Beweisen. Eingesetzt wird diese zweite Datei;
+/// `geschichte_einfuegen` vergleicht sie mit der Historie des Zustands.
+/// Ein Nachrücker setzt seinen Teil ebenso aus `k` fremden zusammen.
 #[test]
 fn eine_kopie_laedt_ihre_geschichte_mit_beweisen() {
     use myl_node::archivabruf::Archivabruf;
@@ -292,6 +300,18 @@ fn eine_kopie_laedt_ihre_geschichte_mit_beweisen() {
     quelle.budget_setzen(0);
     let mut kopie = kette(&d, 30, None);
     while quelle.hoehe() < 2 * PERIODE + 10 {
+        // Die Kopien nennen die Teilwurzel des ersten Abschnitts, einen
+        // Block nach ihren Belegen (sonst zweimal dieselbe Nummer).
+        if quelle.hoehe() == PERIODE + 1 {
+            for b in 1..=30 {
+                if let Some(anweisung) = quelle.teilwurzel_anweisung(&kennung(b)) {
+                    let nonce = quelle.zustand().account(&probekonto(b)).nonce;
+                    quelle.aufnehmen(
+                        Transaktion::signiere(&Kette::startwert(), &probeschluessel(b), nonce, anweisung).expect("tx"),
+                    );
+                }
+            }
+        }
         if quelle.hoehe() == PERIODE {
             assert_eq!(belegen(&mut quelle), 7, "die Quelle belegt für alle Kopien");
         } else if quelle.hoehe() > PERIODE && quelle.hoehe().is_multiple_of(BLOECKE_JE_EPOCHE) {
@@ -320,13 +340,73 @@ fn eine_kopie_laedt_ihre_geschichte_mit_beweisen() {
     }
     assert!(lieferungen >= PERIODE / 512);
     let pfad = a.abschliessen().expect("abschliessen");
+
+    // Aus den Teilen: der Abschnitt der ersten Grenze, je Gruppe nur die
+    // letzten `k` Splitter und davor ein Lügner, der den Teil eines anderen
+    // liefert.
+    let alte = kopie.zustand().archiv.alte.clone();
+    assert_eq!(alte.len(), 1, "kein vergangener Abschnitt");
+    let ab = &alte[0];
+    let code = myl_types::archivteile::Code::fuer(ab.splitter.len()).expect("Code");
+    let peers: Vec<libp2p::PeerId> = (0..code.n).map(|_| libp2p::PeerId::random()).collect();
+    let luegner = code.n - code.k - 1;
+    let halter: Vec<(usize, libp2p::PeerId)> = (luegner..code.n).map(|i| (i, peers[i])).collect();
+    let mut t = Archivabruf::neu(
+        &d.join("aus-teilen.archiv"),
+        kopie.netz().startwert_hash(),
+        ablage.lesen(PERIODE).expect("Basis").0.block,
+        &zustand.historie,
+    )
+    .expect("Abruf");
+    for stelle in 0..ab.teil_bis - ab.teil_ab {
+        let mut s = Teilsammlung::neu(ab.grenze, stelle, ab.wurzel, code);
+        while let Some((i, p)) = s.naechste(&halter) {
+            let echt = if i == luegner { i + 1 } else { i };
+            let (stueck, _) = quelle.teilstueck(ab.grenze, stelle, echt as u64).expect("Teil");
+            let (_, bw) = quelle.teilstueck(ab.grenze, stelle, i as u64).expect("Beweis");
+            assert_eq!(s.aufnehmen(&p, ab.grenze, stueck, &bw), Some(i != luegner));
+        }
+        assert!(s.genug(), "Stelle {stelle}: nicht genug Teile");
+        let (alle, gruppe) = s.zusammensetzen().expect("zusammensetzen");
+        if stelle == 0 {
+            // Der Nachrücker auf Teil 2: derselbe Teil, derselbe Beweis wie
+            // aus den Blöcken.
+            let bw = s.beweis_fuer(&alle, 2).expect("Beweis");
+            assert_eq!(Some((alle[2].clone(), bw)), quelle.teilstueck(ab.grenze, 0, 2));
+        }
+        let bloecke = myl_consensus::archivform::dekodieren(&gruppe[0]).expect("Archivform");
+        t.gruppe_anschliessen(bloecke).expect("schliesst an");
+    }
+    assert_eq!(t.geschrieben(), (ab.teil_bis * 1024) - 1, "der Abschnitt reicht bis zu seiner letzten Gruppe");
+    while let Some((von, bis)) = naechster_bereich(t.geschrieben(), &[], |x| t.wartet(x), t.ziel()) {
+        let (bloecke, beweis) = quelle.archivlieferung(von, bis, t.anzahl()).expect("Lieferung");
+        t.lieferung(bloecke, &beweis).expect("geprüft");
+    }
+    let aus_teilen = t.abschliessen().expect("abschliessen");
+    let lesen = |p: &Path| {
+        let (mut s, _) = Kettenspeicher::oeffnen(p, kopie.netz().startwert_hash()).expect("öffnen");
+        s.alle_saetze().expect("lesen").iter().map(|b| b.hash()).collect::<Vec<_>>()
+    };
+    assert_eq!(lesen(&aus_teilen), lesen(&pfad), "aus Teilen andere Blöcke als mit Beweisen");
+    std::fs::remove_file(&pfad).expect("aufräumen");
+
     let wurzel = kopie.zustandswurzel();
-    assert_eq!(kopie.geschichte_einfuegen(&pfad).expect("einfügen"), PERIODE);
+    assert_eq!(kopie.geschichte_einfuegen(&aus_teilen).expect("einfügen"), PERIODE);
     assert_eq!(kopie.zustandswurzel(), wurzel);
-    // Und jetzt liefert die Kopie selbst, mit demselben Beweis wie die Quelle.
+    // Und jetzt liefert die Kopie selbst, aus den Teilen in gekürzter Form:
+    // dieselben Hashes und für dieselbe letzte Höhe derselbe Beweis wie die
+    // Quelle. Gekürzt passen mehr Blöcke in eine Antwort als voll; die
+    // Lieferungen sind deshalb verschieden lang.
     let n = kopie.hoehe() - 5;
-    assert_eq!(kopie.archivlieferung(3000, 3100, n), quelle.archivlieferung(3000, 3100, n));
-    assert!(kopie.archivlieferung(3000, 3100, n).is_some());
+    let (kb, kbw) = kopie.archivlieferung(3000, 3100, n).expect("die Kopie liefert");
+    let letzte = kb.last().expect("Blöcke").header.height;
+    let (_, qbw) = quelle.archivlieferung(letzte, letzte, n).expect("die Quelle liefert");
+    assert_eq!(kbw, qbw);
+    for b in &kb {
+        let h = b.header.height;
+        assert_eq!(Some(b.hash()), quelle.bloecke_von_bis(h, h).pop().map(|q| q.hash()), "Höhe {h}");
+    }
+    assert!(kb.iter().all(|b| *b == b.gekuerzt()), "die Kopie hält die gekürzte Form");
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&dq);
 }

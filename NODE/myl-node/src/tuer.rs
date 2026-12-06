@@ -344,6 +344,7 @@ mod tests {
             myl_ledger::state::Sitzung {
                 kontrakt: k.clone(),
                 zustand: Sitzungszustand::neu(),
+                kanal: None,
             },
         );
 
@@ -365,7 +366,7 @@ mod tests {
         zustand.epoch = EpochId(4);
         let k = kontrakt(5);
         let id = k.adresse();
-        zustand.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k.clone(), zustand: Sitzungszustand::neu() });
+        zustand.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k.clone(), zustand: Sitzungszustand::neu(), kanal: None });
         let konto = zustand.account_mut(&k.inhaber);
         konto.credits.push(myl_types::InferenceCredit { owner: k.inhaber, vtfe: 100, expiry: EpochId(5) });
         konto.credits.push(myl_types::InferenceCredit { owner: k.inhaber, vtfe: 50, expiry: EpochId(3) });
@@ -377,7 +378,7 @@ mod tests {
         // Die Kette kennt die Nummer jetzt und hat abgebucht.
         let mut s = Sitzungszustand::neu();
         s.hoechste_abrechnung = 1;
-        zustand.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k.clone(), zustand: s });
+        zustand.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k.clone(), zustand: s, kanal: None });
         zustand.account_mut(&k.inhaber).credits[0].vtfe = 40;
         a.setzen(&zustand);
         assert_eq!(a.guthaben(&k.inhaber), Some(40), "die erledigte Abrechnung wurde doppelt abgezogen");
@@ -396,6 +397,7 @@ mod tests {
             myl_ledger::state::Sitzung {
                 kontrakt: k,
                 zustand: Sitzungszustand::neu(),
+                kanal: None,
             },
         );
         let a = Kontraktabschrift::neu();
@@ -469,6 +471,7 @@ mod tests {
             myl_ledger::state::Sitzung {
                 kontrakt,
                 zustand: Sitzungszustand::neu(),
+                kanal: None,
             },
         );
 
@@ -630,7 +633,7 @@ mod tests {
                 vtfe: 1_000_000,
                 expiry: EpochId(1_000),
             });
-            zustand.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k, zustand: Sitzungszustand::neu() });
+            zustand.sitzungen.insert(id, myl_ledger::state::Sitzung { kontrakt: k, zustand: Sitzungszustand::neu(), kanal: None });
             tokens.push(Vollmacht::ausstellen(&sk, &sk_k.pq, vec![Vorbehalt::NurSitzung(id), Vorbehalt::GueltigBis(EpochId(9))], [4u8; 32]).expect("ausstellen").als_bearer());
         }
         let a = Kontraktabschrift::neu();
