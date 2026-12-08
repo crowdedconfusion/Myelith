@@ -1,6 +1,6 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.11.6
+> **Version:** 0.11.7
 > **Datum:** 2026-12-08
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
@@ -46,6 +46,10 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.11.7 (2026-12-08): Lizenztexte mit `serde_json` 1.0.157
+
+- 📌 **Befund (CI zu 0.16.0, „DRITTLIZENZEN entspricht den Quellen“):** Mit `NOTICES.md` war `DRITTLIZENZEN.txt` nicht neu erzeugt worden; sie nannte noch `serde_json` 1.0.151 und 1.0.154. Neu erzeugt mit `python3 COMPLIANCE/werkzeuge/lizenztexte.py`, jetzt 1.0.157 unter MIT und Apache; `--pruefe` PASSED.
 
 ### v0.11.6 (2026-12-08): Lizenzliste mit `serde_json` 1.0.157
 
