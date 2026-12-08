@@ -155,7 +155,15 @@ pub enum Gatewayfrage {
     Beginnen(Box<crate::freigabe::Getrenntauftrag>),
     /// Das gelesene Stück zahlen.
     Zahlen { anfrage: u64, index: u64, glied: crate::hash::Hash },
+    /// ⚑ **Nachholen**, nach [`Gatewayantwort::Laeuft`] oder einer Anfrage,
+    /// die im Netz verloren ging: Das Gateway gibt das liegende Stück oder
+    /// fragt den Pod erneut (Fund 734, 735). Angehängt.
+    Abholen { anfrage: u64 },
 }
+
+/// So beginnt die Absage des Knotens, wenn das Gateway im Netz nicht
+/// antwortete. Der Klient holt dann nach, statt aufzugeben (Fund 737).
+pub const GATEWAY_NICHT_ERREICHT: &str = "Gateway nicht erreicht";
 
 /// Was das Gateway antwortet.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -171,6 +179,10 @@ pub enum Gatewayantwort {
     Abgelehnt,
     /// Nichts da.
     Nichts,
+    /// ⚑ **Der Pod rechnet noch**: nach [`crate::freigabe::HALTEN_HOECHSTENS`]
+    /// ohne Stück; der Nutzer holt mit [`Gatewayfrage::Abholen`] nach.
+    /// Angehängt.
+    Laeuft { anfrage: u64 },
 }
 
 /// So gross ist ein Stück einer Spurablage höchstens, unter der Grenze
@@ -239,6 +251,12 @@ pub struct Sitzungsstand {
     pub gueltig_bis: u64,
     /// Vom Inhaber widerrufen.
     pub widerrufen: bool,
+    /// 📌 **Fund 742 (2026-12-06): das Gateway des Kanals**, falls auf dieser
+    /// Sitzung einer eröffnet ist. Daran sieht der Klient, dass sein Kanal in
+    /// der Kette steht; die gestiegene Nonce sagte nur, dass eine Transaktion
+    /// ankam, und ein Gateway, das den Kanal nicht kannte, lehnte den Beginn
+    /// ab (`KanalUnbekannt`).
+    pub kanal_gateway: Option<crate::ids::Address>,
 }
 
 /// Ein Konto, wie der Knoten es sieht, und was eine Unterschrift braucht.
@@ -257,9 +275,10 @@ pub struct Kontostand {
     pub netzwert: crate::hash::Hash,
     /// Das Konto dieses Knotens (Empfänger, wenn er eine Tür betreibt).
     pub betreiber: crate::ids::Address,
-    /// ⚑ **Gebühren** (2026-10-27): der Grundpreis je Byte des nächsten
-    /// Blocks, ...
-    pub grundpreis_je_byte: u64,
+    /// ⚑ **Gebühren** (2026-10-27): der Grundpreis des nächsten Blocks je
+    /// Gebühreneinheit, in Tausendsteln eines Kleinstbetrags (seit dem
+    /// 2026-12-08; Gebühr = Preis mal Einheiten durch 1 000, aufgerundet) ...
+    pub grundpreis_milli: u64,
     /// ... ob das Konto schon im Zustand steht (an ein neues zahlt der
     /// Absender den Aufschlag) ...
     pub bekannt: bool,
@@ -311,6 +330,79 @@ pub struct Podmitglied {
     /// Der Ebenenbereich, den die Kette ihm zuteilt, `von..bis`.
     pub von: u32,
     pub bis: u32,
+    /// ⚑ **Sein Lebenszeichen** (Entscheidung vom 2026-12-07, S5): die Höhe
+    /// des jüngsten Prüfpunkts, für den der antwortende Knoten eine geprüfte
+    /// Stimme dieses Miners hat, aus Zertifikaten oder aus dem Netz; null,
+    /// wenn keine. Keine neue Datenlast: Gestimmt wird ohnehin. Angehängt.
+    pub stimme: u64,
+}
+
+/// ⚑ **So lange gilt eine Stimme als frisch**: 150 Blöcke, drei Abstände
+/// der Prüfpunkte (50 Blöcke seit CONSENSUS 0.102.0). Ein Miner, der zwei
+/// Prüfpunkte hintereinander nicht gestimmt hat, gilt als still.
+pub const STIMME_FRISCH_BLOECKE: u64 = 150;
+
+impl Podmitglied {
+    /// ⚑ Ob er laut dem antwortenden Knoten lebt: eine Stimme, höchstens
+    /// [`STIMME_FRISCH_BLOECKE`] unter `hoehe`.
+    pub fn lebt(&self, hoehe: u64) -> bool {
+        self.stimme > 0 && self.stimme.saturating_add(STIMME_FRISCH_BLOECKE) >= hoehe
+    }
+}
+
+/// ⚑ **Ein Pod für die Paarwahl** (Fund 746): Index, Kennung, Zwilling.
+/// So legt die Kette die Pods der vorigen Epoche ab, und so wählt jeder
+/// dasselbe Paar wie der Ortsdienst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Paarglied {
+    /// Sein Index in der Zuteilung.
+    pub pod_index: u32,
+    /// Seine Kennung.
+    pub kennung: crate::ids::PodId,
+    /// Der Index seines Zwillings, falls er einen hat.
+    pub zwilling: Option<u32>,
+}
+
+/// ⚑ **Das Paar, das eine Sitzung rechnet** (Whitepaper 6.4, Stufe 1 je
+/// Sitzung; gemeinsam seit Fund 746): gelost aus allen Kennungen der Epoche
+/// und der Sitzungsnummer, unter den Paaren nach Index. Ohne Paar der erste
+/// Pod allein. Der erste Pod des Paars ist der **kanonische**: Nur für ihn
+/// nimmt die Kette eine Zahlung dieser Sitzung an.
+///
+/// Rein und deterministisch: Ortsdienst, Gateway, Kette und jedes Mitglied
+/// kommen auf dasselbe Paar.
+pub fn paar_zulosen(pods: &[Paarglied], sitzung: u64) -> Option<(Paarglied, Option<Paarglied>)> {
+    let finden = |i: u32| pods.iter().find(|p| p.pod_index == i).copied();
+    let mut paare: Vec<(Paarglied, Paarglied)> = pods
+        .iter()
+        .filter_map(|p| p.zwilling.filter(|&z| z > p.pod_index).and_then(finden).map(|z| (*p, z)))
+        .collect();
+    if paare.is_empty() {
+        return pods.first().map(|p| (*p, None));
+    }
+    paare.sort_by_key(|(p, _)| p.pod_index);
+    let mut h = <sha2::Sha256 as sha2::Digest>::new();
+    sha2::Digest::update(&mut h, b"myelith-paarwahl-v1");
+    for p in pods {
+        sha2::Digest::update(&mut h, p.kennung.as_bytes());
+    }
+    sha2::Digest::update(&mut h, sitzung.to_le_bytes());
+    let d = sha2::Digest::finalize(h);
+    let zahl = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
+    let (p, z) = paare[(zahl % paare.len() as u64) as usize];
+    Some((p, Some(z)))
+}
+
+/// Der kanonische Pod einer Sitzung ([`paar_zulosen`]).
+pub fn kanonischer_pod(pods: &[Paarglied], sitzung: u64) -> Option<crate::ids::PodId> {
+    paar_zulosen(pods, sitzung).map(|(p, _)| p.kennung)
+}
+
+impl Podbild {
+    /// Die Pods als Paarglieder, in derselben Folge.
+    pub fn paarglieder(&self) -> Vec<Paarglied> {
+        self.pods.iter().map(|p| Paarglied { pod_index: p.pod_index, kennung: p.kennung, zwilling: p.zwilling }).collect()
+    }
 }
 
 impl Relaisfrage {
@@ -375,18 +467,54 @@ pub fn fragen(
 mod tests {
     use super::*;
 
+    /// ⚑ **Frisch ist, wer innerhalb von drei Prüfpunkten gestimmt hat**
+    /// (Entscheidung vom 2026-12-07); ohne Stimme lebt niemand.
+    #[test]
+    fn ein_mitglied_lebt_mit_frischer_stimme() {
+        let m = |stimme: u64| Podmitglied { miner: crate::ids::MinerId::new([1; 32]), netzadresse: PeerIdBytes([2; 32]), von: 0, bis: 1, stimme };
+        assert!(!m(0).lebt(0), "ohne Stimme");
+        assert!(m(100).lebt(100 + STIMME_FRISCH_BLOECKE));
+        assert!(!m(100).lebt(101 + STIMME_FRISCH_BLOECKE), "still");
+        assert!(m(u64::MAX).lebt(u64::MAX), "kein Überlauf");
+    }
+
+    fn glied(i: u32, zwilling: Option<u32>) -> Paarglied {
+        Paarglied { pod_index: i, kennung: crate::pod_kennung(4, i), zwilling }
+    }
+
+    /// ⚑ **Die Paarwahl** (Fund 746): nur Paare, solange es welche gibt,
+    /// deterministisch, und der kanonische Pod ist das erste Glied; ohne
+    /// Paar der erste Pod allein.
+    #[test]
+    fn paar_zulosen_waehlt_nur_paare_und_ist_kanonisch() {
+        let pods = [glied(0, Some(1)), glied(1, Some(0)), glied(2, Some(3)), glied(3, Some(2)), glied(4, None)];
+        let mut gesehen = std::collections::BTreeSet::new();
+        for s in 0..200u64 {
+            let (p, z) = paar_zulosen(&pods, s).expect("ein Paar");
+            let z = z.expect("Zwilling");
+            assert_eq!(p.zwilling, Some(z.pod_index));
+            assert!(p.pod_index < z.pod_index && p.pod_index != 4, "Bereitschaft wird nicht gewählt");
+            assert_eq!(paar_zulosen(&pods, s), Some((p, Some(z))), "deterministisch");
+            assert_eq!(kanonischer_pod(&pods, s), Some(p.kennung));
+            gesehen.insert(p.pod_index);
+        }
+        assert_eq!(gesehen.len(), 2, "beide Paare kommen dran");
+        assert_eq!(paar_zulosen(&[glied(7, None)], 3).map(|(p, z)| (p.pod_index, z)), Some((7, None)));
+        assert_eq!(paar_zulosen(&[], 3), None);
+    }
+
     #[test]
     fn fragen_und_antworten_gehen_hin_und_zurueck() {
         let f = Relaisfrage::Shard { an: PeerIdBytes([7; 32]), anfrage: vec![1, 2, 3] };
         assert_eq!(Relaisfrage::aus_bytes(&f.als_bytes().unwrap()), Some(f));
         let bild = Podbild {
             epoche: 3,
-            hoehe: 5400,
-            bloecke_je_epoche: 1800,
+            hoehe: 1800,
+            bloecke_je_epoche: 600,
             pods: vec![Podeintrag {
                 pod_index: 0,
                 kennung: crate::miner::pod_kennung(3, 0),
-                mitglieder: vec![Podmitglied { miner: crate::ids::MinerId::new([1; 32]), netzadresse: PeerIdBytes([2; 32]), von: 0, bis: 14 }],
+                mitglieder: vec![Podmitglied { miner: crate::ids::MinerId::new([1; 32]), netzadresse: PeerIdBytes([2; 32]), von: 0, bis: 14, stimme: 50 }],
                 zwilling: Some(1),
                 reserve: Vec::new(),
             }],
@@ -394,10 +522,10 @@ mod tests {
         let a = Relaisantwort::Podbild(bild);
         assert_eq!(Relaisantwort::aus_bytes(&a.als_bytes().unwrap()), Some(a));
         let s = Relaisantwort::Sitzung(Sitzungsstand {
-            hoehe: 5401,
+            hoehe: 1801,
             epoche: 3,
-            bloecke_bis_wechsel: 1799,
-            slot_ms: 2000,
+            bloecke_bis_wechsel: 599,
+            slot_ms: 6000,
             credit_preis: 67,
             inhaber: crate::ids::Address::new([4; 32]),
             credits: 900,
@@ -409,6 +537,7 @@ mod tests {
             hoechste_abrechnung: 2,
             gueltig_bis: 9,
             widerrufen: false,
+            kanal_gateway: Some(crate::ids::Address::new([5; 32])),
         });
         assert_eq!(Relaisantwort::aus_bytes(&s.als_bytes().unwrap()), Some(s));
         let mut mit_rest = Relaisfrage::Podbild.als_bytes().unwrap();

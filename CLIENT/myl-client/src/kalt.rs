@@ -218,6 +218,11 @@ mod tests {
     /// Der ganze Weg: Auftrag als Text, unterschrieben, als Text, gelesen
     /// und geprüft; heraus kommt dieselbe Transaktion wie direkt
     /// unterschrieben.
+    ///
+    /// ⚑ Seit ML-DSA hedged unterschreibt (SHARED_TYPES 0.85.0), sind zwei
+    /// Unterschriften derselben Botschaft verschieden. Verglichen wird
+    /// deshalb, was unterschrieben ist, und dass beide gelten; der Weg über
+    /// den Text muss weiter genau dieselben Bytes liefern.
     #[test]
     fn der_weg_ueber_zwei_dateien_ergibt_dieselbe_transaktion() {
         let sk = schluessel(1);
@@ -226,7 +231,8 @@ mod tests {
         assert_eq!(gelesen, a);
         let tx = gelesen.unterschreiben(&sk).unwrap();
         let direkt = Transaktion::signiere_mit_grenze(&a.netzwert, &sk, a.nonce, a.max_gebuehr, a.anweisung.clone()).unwrap();
-        assert_eq!(tx, direkt);
+        assert_eq!(tx.bytes_zum_signieren(&a.netzwert), direkt.bytes_zum_signieren(&a.netzwert));
+        assert!(tx.clone().pruefe(&a.netzwert).is_ok() && direkt.pruefe(&a.netzwert).is_ok());
         let (netz, zurueck) = unterschrift_aus_text(&unterschrift_als_text(&a.netzwert, &tx)).unwrap();
         assert_eq!(netz, a.netzwert);
         assert_eq!(zurueck, tx);

@@ -1069,7 +1069,16 @@ mod tests {
         crate::kette::Kette::startwert()
     }
 
+    /// ⚑ Einmal gebaut je Höhe: Seit ML-DSA hedged unterschreibt
+    /// (SHARED_TYPES 0.85.0), wäre ein zweites Mal ein anderer Block.
     fn block(hoehe: u64) -> Block {
+        type Ablage = std::sync::Mutex<std::collections::BTreeMap<u64, Block>>;
+        static SCHON: std::sync::OnceLock<Ablage> = std::sync::OnceLock::new();
+        let mut m = SCHON.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        m.entry(hoehe).or_insert_with(|| block_bauen(hoehe)).clone()
+    }
+
+    fn block_bauen(hoehe: u64) -> Block {
         let mut b = Block::new(BlockHeader {
             height: hoehe,
             epoch: myl_consensus::block::epoche_fuer_hoehe(hoehe),

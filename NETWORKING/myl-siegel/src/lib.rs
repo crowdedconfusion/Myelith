@@ -137,7 +137,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
 use myl_types::bls::{BlsPublicKey, BlsSignature, BLS_PK_LEN};
-use myl_types::pq::{kontext, Kennschluessel, MlDsaSchluessel, MlDsaSignatur, Schluesselbund};
+use myl_types::pq::{kontext, Kennschluessel, MlDsaGeheimnis, MlDsaSchluessel, MlDsaSignatur, Schluesselbund};
 use myl_types::ids::{EpochId, PodId};
 use sha2::{Digest, Sha256};
 use ml_kem::array::Array;
@@ -153,8 +153,19 @@ pub const SITZUNG_KENNUNG: &str = "myelith-sitzung-1";
 
 /// ⚑ **Das Verfahrenskennzeichen** (NETWORKING 3b.4, 2026-11-19): ein Byte
 /// vorn in jeder Botschaft, die über die Leitung geht ([`Kopf`], [`Kapsel`],
-/// [`Epochenankuendigung`]). `2` heißt X25519 und ML-KEM-1024 hybrid,
-/// HKDF-SHA256 mit [`SITZUNG_KENNUNG`], ChaCha20-Poly1305.
+/// [`Epochenankuendigung`]). `4` heißt X25519 und ML-KEM-1024 hybrid,
+/// HKDF-SHA256 mit [`SITZUNG_KENNUNG`], ChaCha20-Poly1305, jede Kapsel mit
+/// ML-DSA-87 unterschrieben.
+///
+/// ⚑ **Seit 2026-12-07 `4`** (Durchsicht der Sicherheit, S1 und S6; `3` ist
+/// das Byte des Einweg-Umschlags und bleibt frei, damit sich beide nie
+/// verwechseln lassen): Die
+/// Empfangsrichtung eines Kanals hing allein am statischen X25519; wer es
+/// mit einem Quantenrechner bricht, konnte im Namen der Gegenstelle
+/// schreiben. Jetzt trägt jede Kapsel eine ML-DSA-87-Unterschrift mit dem
+/// Prüfschlüssel der Epoche über die ganze Abschrift (beide Punktsätze und
+/// das Chiffrat), und die Ableitung bindet dieselbe Abschrift (Giacon,
+/// Heuer, Poettering 2018). `2` wird abgewiesen.
 ///
 /// ⚑ **Seit 2026-12-04 `2`, vorher `1` mit ML-KEM-768.** Nach der Warnung
 /// von NSA, CISA und ONCD vom 2026-12-02 vor Entdeckungen gegen eingesetzte
@@ -173,7 +184,7 @@ pub const SITZUNG_KENNUNG: &str = "myelith-sitzung-1";
 /// sprechen, bis alle umgestellt sind. Kopf und Ankündigung tragen es
 /// authentisiert (Daten des AEAD, Signatur), sodass niemand eine Nachricht
 /// auf ein schwächeres Verfahren herunterschreiben kann.
-pub const VERFAHREN: u8 = 2;
+pub const VERFAHREN: u8 = 4;
 
 /// Länge eines abgeleiteten Sitzungsschlüssels.
 pub const SCHLUESSEL_LEN: usize = 32;
@@ -186,6 +197,19 @@ pub const KAPSEL_LEN: usize = 1568;
 
 /// Trenner für die Ableitung der KEM-Saat aus der Sitzungssaat.
 const KEM_SAAT_INFO: &[u8] = b"myelith-sitzung-kem-saat-v1";
+
+/// Trenner für die Ableitung der Saat des Prüfschlüssels aus der
+/// Sitzungssaat (nur [`Epochenschluessel::probe`]).
+const DSA_SAAT_INFO: &[u8] = b"myelith-sitzung-dsa-saat-v1";
+
+/// Trenner des Abdrucks eines Punktsatzes ([`Gegenpunkte::abdruck`]).
+const DST_PUNKTE: &[u8] = b"myelith-punkte-v1\0";
+
+/// Trenner der Botschaft, die eine Kapsel unterschreibt.
+const DST_KAPSEL: &[u8] = b"myelith-kapsel-v1\0";
+
+/// Länge der Unterschrift einer Kapsel (ML-DSA-87).
+pub const KAPSELSIGNATUR_LEN: usize = myl_types::pq::ML_DSA_87_SIG_LEN;
 
 /// Länge des Poly1305-Tags, das `encrypt` an den Geheimtext hängt.
 pub const TAG_LEN: usize = 16;
@@ -403,6 +427,74 @@ pub struct Gegenpunkte {
     pub punkt: Epochenpunkt,
     /// Der ML-KEM-Punkt.
     pub kapselpunkt: Kapselpunkt,
+    /// ⚑ Der ML-DSA-87-Prüfschlüssel der Epoche (2026-12-07, S1): Mit ihm
+    /// unterschreibt die Gegenstelle ihre Kapseln. Er gehört zum Satz, nicht
+    /// zur Identität: Auch ein Shard, der den Konsensschlüssel seines Knotens
+    /// nie sieht, hat einen.
+    pub pruefschluessel: MlDsaSchluessel,
+}
+
+impl Gegenpunkte {
+    /// ⚑ **Aus rohen Bytes**, wie sie die Ortsleitung trägt
+    /// (`Ortsantwort::Gegenstelle`). `None`, wenn eine Länge nicht passt oder
+    /// der Prüfschlüssel kein gültiger ML-DSA-87-Schlüssel ist.
+    pub fn aus_roh(punkt: [u8; 32], kapselpunkt: &[u8], pruefschluessel: &[u8]) -> Option<Self> {
+        let roh: [u8; KAPSELPUNKT_LEN] = kapselpunkt.try_into().ok()?;
+        Some(Self {
+            punkt: Epochenpunkt::aus_bytes(punkt),
+            kapselpunkt: Kapselpunkt::aus_bytes(roh),
+            pruefschluessel: MlDsaSchluessel::aus_bytes(pruefschluessel).ok()?,
+        })
+    }
+
+    /// ⚑ **Der Abdruck des ganzen Satzes** (S6): SHA-256 über Trenner,
+    /// Punkt, Kapselpunkt und den Fingerabdruck des Prüfschlüssels. Geht in
+    /// die Unterschrift der Kapsel und in die Ableitung der Schlüssel ein.
+    pub fn abdruck(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(DST_PUNKTE);
+        h.update(self.punkt.bytes());
+        h.update(self.kapselpunkt.bytes());
+        h.update(self.pruefschluessel.fingerabdruck());
+        h.finalize().into()
+    }
+}
+
+/// ⚑ **Die Botschaft, die eine Kapsel unterschreibt** (S1): alles, was den
+/// Kanal ausmacht, in fester Reihenfolge. `von_satz` und `an_satz` sind die
+/// Abdrücke der Punktsätze von Absender und Empfänger.
+#[allow(clippy::too_many_arguments)]
+fn kapselbotschaft(
+    verfahren: u8,
+    epoche: EpochId,
+    pod: &PodId,
+    von: &Endpunkt,
+    an: &Endpunkt,
+    von_satz: &[u8; 32],
+    an_satz: &[u8; 32],
+    chiffrat: &[u8; KAPSEL_LEN],
+) -> Vec<u8> {
+    let mut m = Vec::with_capacity(DST_KAPSEL.len() + 1 + 8 + 5 * 32 + KAPSEL_LEN);
+    m.extend_from_slice(DST_KAPSEL);
+    m.push(verfahren);
+    m.extend_from_slice(&epoche.0.to_le_bytes());
+    m.extend_from_slice(pod.as_bytes());
+    m.extend_from_slice(von.bytes());
+    m.extend_from_slice(an.bytes());
+    m.extend_from_slice(von_satz);
+    m.extend_from_slice(an_satz);
+    m.extend_from_slice(chiffrat);
+    m
+}
+
+/// ⚑ **Die Abschrift für die Ableitung** (S6): beide Punktsätze und das
+/// Chiffrat, in der Reihenfolge der Richtung.
+fn abschrift(von_satz: &[u8; 32], an_satz: &[u8; 32], chiffrat: &[u8; KAPSEL_LEN]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(von_satz);
+    h.update(an_satz);
+    h.update(chiffrat);
+    h.finalize().into()
 }
 
 /// Das Chiffrat, das eine Senderichtung eröffnet.
@@ -418,7 +510,18 @@ pub struct Gegenpunkte {
 /// Jede Seite kapselt für ihre **eigene Senderichtung**. Die Kapsel ist
 /// öffentlich; sie zu lesen nützt niemandem, sie zu verändern führt beim
 /// Empfänger auf einen anderen Schlüssel und damit auf einen
-/// fehlschlagenden Tag. **Sie braucht deshalb keine eigene Signatur.**
+/// fehlschlagenden Tag.
+///
+/// ⛔️ **Und sie trägt seit dem 2026-12-07 eine Unterschrift** (S1). 📌 Bis
+/// dahin hiess es hier, sie brauche keine. Das stimmte für die
+/// Vertraulichkeit, nicht für die Herkunft: Kapseln gegen den eigenen,
+/// öffentlichen Kapselpunkt kann jeder erzeugen; dass eine von der
+/// Gegenstelle kam, belegte allein der statische X25519-Austausch. Wer ihn
+/// mit einem Quantenrechner bricht (Shor), schrieb im Namen der
+/// Gegenstelle. Die Unterschrift mit dem Prüfschlüssel der Epoche schliesst
+/// das (eine Kapsel gegen den statischen Schlüssel der Gegenstelle
+/// leistete dasselbe, braucht aber einen Umlauf, den der einmalige
+/// Umschlag nicht hat).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Kapsel {
     verfahren: u8,
@@ -427,6 +530,7 @@ pub struct Kapsel {
     von: Endpunkt,
     an: Endpunkt,
     chiffrat: Box<[u8; KAPSEL_LEN]>,
+    signatur: MlDsaSignatur,
 }
 
 impl Kapsel {
@@ -460,7 +564,8 @@ impl Kapsel {
         self.verfahren
     }
 
-    /// Auf die Leitung: `verfahren ‖ epoche ‖ pod ‖ von ‖ an ‖ chiffrat`.
+    /// Auf die Leitung: `verfahren ‖ epoche ‖ pod ‖ von ‖ an ‖ chiffrat ‖
+    /// signatur`.
     pub fn zu_bytes(&self) -> Vec<u8> {
         let mut roh = Vec::with_capacity(KAPSELRAHMEN_LEN);
         roh.push(self.verfahren);
@@ -469,13 +574,14 @@ impl Kapsel {
         roh.extend_from_slice(self.von.bytes());
         roh.extend_from_slice(self.an.bytes());
         roh.extend_from_slice(&self.chiffrat[..]);
+        roh.extend_from_slice(self.signatur.bytes());
         roh
     }
 
     /// Von der Leitung.
     pub fn aus_bytes(roh: &[u8]) -> Result<Self, SitzungsFehler> {
         const KOPF: usize = 1 + 8 + 32 + 32 + 32;
-        if roh.len() != KOPF + KAPSEL_LEN {
+        if roh.len() != KAPSELRAHMEN_LEN {
             return Err(SitzungsFehler::UnleserlicherRahmen);
         }
         // Zuerst das Verfahren: Unter einem anderen haben die Bytes danach
@@ -493,7 +599,8 @@ impl Kapsel {
         let mut an = [0u8; 32];
         an.copy_from_slice(&roh[72..104]);
         let mut chiffrat = Box::new([0u8; KAPSEL_LEN]);
-        chiffrat.copy_from_slice(&roh[KOPF - 1..]);
+        chiffrat.copy_from_slice(&roh[KOPF - 1..KOPF - 1 + KAPSEL_LEN]);
+        let signatur = MlDsaSignatur::aus_bytes(&roh[KOPF - 1 + KAPSEL_LEN..]).map_err(|_| SitzungsFehler::UnleserlicherRahmen)?;
         Ok(Self {
             verfahren: VERFAHREN,
             epoche: EpochId(u64::from_le_bytes(acht)),
@@ -501,6 +608,7 @@ impl Kapsel {
             von: Endpunkt::aus_bytes(von),
             an: Endpunkt::aus_bytes(an),
             chiffrat,
+            signatur,
         })
     }
 }
@@ -522,6 +630,9 @@ pub struct Epochenschluessel {
     oeffentlich: Epochenpunkt,
     kem_geheim: DecapsulationKey1024,
     kem_oeffentlich: Kapselpunkt,
+    /// ⚑ Der ML-DSA-87-Schlüssel der Epoche, mit dem die eigenen Kapseln
+    /// unterschrieben werden (S1, 2026-12-07).
+    dsa: MlDsaGeheimnis,
     herkunft: Herkunft,
 }
 
@@ -556,12 +667,15 @@ impl Epochenschluessel {
         let mut kem_saat = Zeroizing::new([0u8; 64]);
         rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, kem_saat.as_mut());
         let (kem_geheim, kem_oeffentlich) = kem_paar(&kem_saat);
+        let mut dsa_saat = Zeroizing::new([0u8; myl_types::pq::ML_DSA_SAAT_LEN]);
+        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, dsa_saat.as_mut());
         Self {
             epoche,
             geheim,
             oeffentlich,
             kem_geheim,
             kem_oeffentlich,
+            dsa: MlDsaGeheimnis::aus_saat(&dsa_saat),
             herkunft: Herkunft::Gezogen,
         }
     }
@@ -582,14 +696,29 @@ impl Epochenschluessel {
         hk.expand(KEM_SAAT_INFO, kem_saat.as_mut())
             .expect("64 Bytes liegen weit unter der HKDF-Grenze");
         let (kem_geheim, kem_oeffentlich) = kem_paar(&kem_saat);
+        let mut dsa_saat = Zeroizing::new([0u8; myl_types::pq::ML_DSA_SAAT_LEN]);
+        hk.expand(DSA_SAAT_INFO, dsa_saat.as_mut())
+            .expect("32 Bytes liegen weit unter der HKDF-Grenze");
         Self {
             epoche,
             geheim,
             oeffentlich,
             kem_geheim,
             kem_oeffentlich,
+            dsa: MlDsaGeheimnis::aus_saat(&dsa_saat),
             herkunft: Herkunft::Probelauf,
         }
+    }
+
+    /// Der ML-DSA-87-Prüfschlüssel dieser Epoche (S1).
+    pub fn pruefschluessel(&self) -> MlDsaSchluessel {
+        self.dsa.oeffentlich().clone()
+    }
+
+    /// ⚑ **Der eigene Punktsatz**, wie ihn eine Ankündigung verbürgt:
+    /// Punkt, Kapselpunkt, Prüfschlüssel.
+    pub fn gegenpunkte(&self) -> Gegenpunkte {
+        Gegenpunkte { punkt: self.punkt(), kapselpunkt: self.kapselpunkt(), pruefschluessel: self.pruefschluessel() }
     }
 
     /// Der öffentliche ML-KEM-Punkt dieser Epoche.
@@ -891,6 +1020,9 @@ pub struct Epochenankuendigung {
     epoche: EpochId,
     punkt: Epochenpunkt,
     kapselpunkt: Kapselpunkt,
+    /// ⚑ Der Prüfschlüssel der Epoche (S1, seit Verfahren 4), verbürgt von
+    /// beiden Konsensschlüsseln über seinen Fingerabdruck.
+    pruefschluessel: MlDsaSchluessel,
     pubkey: BlsPublicKey,
     signatur: BlsSignature,
     pq_schluessel: MlDsaSchluessel,
@@ -899,26 +1031,22 @@ pub struct Epochenankuendigung {
 
 /// Die Bytes, über die unterschrieben wird.
 ///
-/// Aufbau: `DST ‖ verfahren ‖ u64_le(epoche) ‖ pubkey ‖ pq_fingerabdruck ‖ punkt ‖ kapselpunkt`.
+/// Aufbau: `DST ‖ verfahren ‖ u64_le(epoche) ‖ pubkey ‖ pq_fingerabdruck ‖ punkt ‖ kapselpunkt ‖
+/// fingerabdruck(pruefschluessel)`.
 /// Der eigene öffentliche Schlüssel steht mit darin, damit die Nachricht
 /// ohne Nebenwissen eindeutig ist; das Verfahren, damit niemand eine
 /// Ankündigung einem anderen Verfahren unterschiebt.
-fn ankuendigungsbytes(
-    verfahren: u8,
-    epoche: EpochId,
-    kenn: &Kennschluessel,
-    punkt: &Epochenpunkt,
-    kapselpunkt: &Kapselpunkt,
-) -> Vec<u8> {
+fn ankuendigungsbytes(verfahren: u8, epoche: EpochId, kenn: &Kennschluessel, punkte: &Gegenpunkte) -> Vec<u8> {
     let mut msg =
-        Vec::with_capacity(DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN + 32 + 32 + KAPSELPUNKT_LEN);
+        Vec::with_capacity(DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN + 32 + 32 + KAPSELPUNKT_LEN + 32);
     msg.extend_from_slice(DST_EPOCHENPUNKT);
     msg.push(verfahren);
     msg.extend_from_slice(&epoche.0.to_le_bytes());
     msg.extend_from_slice(&kenn.bls.0);
     msg.extend_from_slice(&kenn.pq);
-    msg.extend_from_slice(punkt.bytes());
-    msg.extend_from_slice(kapselpunkt.bytes());
+    msg.extend_from_slice(punkte.punkt.bytes());
+    msg.extend_from_slice(punkte.kapselpunkt.bytes());
+    msg.extend_from_slice(&punkte.pruefschluessel.fingerabdruck());
     msg
 }
 
@@ -929,7 +1057,7 @@ impl Epochenankuendigung {
         konsens: &Schluesselbund,
         schluessel: &Epochenschluessel,
     ) -> Result<Self, SitzungsFehler> {
-        Self::fuer_punkte(konsens, schluessel.epoche(), schluessel.punkt(), schluessel.kapselpunkt())
+        Self::fuer_punkte(konsens, schluessel.epoche(), &schluessel.gegenpunkte())
     }
 
     /// ⚑ **Kündigt öffentliche Punkte an, deren Geheimnis woanders liegt**
@@ -937,15 +1065,10 @@ impl Epochenankuendigung {
     /// beiden Konsensschlüsseln für die Punkte **seines Shards**, damit ein
     /// Nutzer, der den Shard nie erreicht, für ihn versiegeln kann. Geprüft
     /// wird wie jede Ankündigung gegen die Kennung des Miners.
-    pub fn fuer_punkte(
-        konsens: &Schluesselbund,
-        epoche: EpochId,
-        punkt: Epochenpunkt,
-        kapselpunkt: Kapselpunkt,
-    ) -> Result<Self, SitzungsFehler> {
+    pub fn fuer_punkte(konsens: &Schluesselbund, epoche: EpochId, punkte: &Gegenpunkte) -> Result<Self, SitzungsFehler> {
         let kenn = konsens.kennschluessel().map_err(|_| SitzungsFehler::SignierenGescheitert)?;
         let schluessel_epoche = epoche;
-        let bytes = ankuendigungsbytes(VERFAHREN, schluessel_epoche, &kenn, &punkt, &kapselpunkt);
+        let bytes = ankuendigungsbytes(VERFAHREN, schluessel_epoche, &kenn, punkte);
         let signatur = konsens
             .bls
             .sign(&bytes)
@@ -954,8 +1077,9 @@ impl Epochenankuendigung {
         Ok(Self {
             verfahren: VERFAHREN,
             epoche: schluessel_epoche,
-            punkt,
-            kapselpunkt,
+            punkt: punkte.punkt,
+            kapselpunkt: punkte.kapselpunkt.clone(),
+            pruefschluessel: punkte.pruefschluessel.clone(),
             pubkey: kenn.bls,
             signatur,
             pq_schluessel: konsens.pq.oeffentlich().clone(),
@@ -1022,7 +1146,12 @@ impl Epochenankuendigung {
                 bekommen,
             });
         }
-        let bytes = ankuendigungsbytes(self.verfahren, self.epoche, &kenn, &self.punkt, &self.kapselpunkt);
+        let punkte = Gegenpunkte {
+            punkt: self.punkt,
+            kapselpunkt: self.kapselpunkt.clone(),
+            pruefschluessel: self.pruefschluessel.clone(),
+        };
+        let bytes = ankuendigungsbytes(self.verfahren, self.epoche, &kenn, &punkte);
         if !self.pubkey.verify(&bytes, &self.signatur) {
             return Err(SitzungsFehler::SignaturStimmtNicht);
         }
@@ -1030,10 +1159,7 @@ impl Epochenankuendigung {
         if !self.pq_schluessel.gilt(kontext::ANKUENDIGUNG, &bytes, &self.signatur_pq) {
             return Err(SitzungsFehler::SignaturStimmtNicht);
         }
-        Ok(Gegenpunkte {
-            punkt: self.punkt,
-            kapselpunkt: self.kapselpunkt.clone(),
-        })
+        Ok(punkte)
     }
 }
 
@@ -1056,6 +1182,12 @@ fn salz(epoche: EpochId, pod: &PodId) -> [u8; 32] {
 /// Die Reihenfolge im `info` ist die ganze Richtungstrennung. Zwei
 /// Aufrufe mit vertauschten Endpunkten geben zwei verschiedene
 /// Schlüssel, und damit hat jede Richtung ihren eigenen Nonce-Raum.
+///
+/// ⚑ **Mit der Abschrift im `info`** (S6, seit Verfahren 4): beide
+/// Punktsätze und das Chiffrat ([`abschrift`]). Giacon, Heuer, Poettering
+/// (PKC 2018) nehmen Chiffrat und Schlüssel in die Ableitung,
+/// damit der Kombinierer auch dann robust bleibt, wenn nur ein Zweig hält.
+#[allow(clippy::too_many_arguments)]
 fn richtungsschluessel(
     geheim: &StaticSecret,
     gegenstelle: &Epochenpunkt,
@@ -1064,6 +1196,7 @@ fn richtungsschluessel(
     pod: &PodId,
     von: &Endpunkt,
     an: &Endpunkt,
+    abschrift: &[u8; 32],
 ) -> Result<Zeroizing<[u8; SCHLUESSEL_LEN]>, SitzungsFehler> {
     let punkt = PublicKey::from(*gegenstelle.bytes());
     let gemeinsam = geheim.diffie_hellman(&punkt);
@@ -1074,9 +1207,10 @@ fn richtungsschluessel(
         return Err(SitzungsFehler::PunktOhneBeitrag);
     }
 
-    let mut info = Vec::with_capacity(64);
+    let mut info = Vec::with_capacity(96);
     info.extend_from_slice(von.bytes());
     info.extend_from_slice(an.bytes());
+    info.extend_from_slice(abschrift);
 
     // ⚑ **Beide Geheimnisse in einen Eingang, und die Reihenfolge ist
     // Teil des Vertrags.** Der hybride Schutz beruht darauf, dass ein
@@ -1228,6 +1362,13 @@ impl Kanal {
         let mut roh = Box::new([0u8; KAPSEL_LEN]);
         roh.copy_from_slice(&chiffrat[..]);
 
+        // ⚑ S1 und S6: die eigene Kapsel über die ganze Abschrift
+        //   unterschreiben, dieselbe Abschrift in die Ableitung.
+        let (mein_satz, ihr_satz) = (eigener.gegenpunkte().abdruck(), gegenpunkte.abdruck());
+        let signatur = eigener.dsa.signiere(
+            kontext::KAPSEL,
+            &kapselbotschaft(VERFAHREN, epoche, &pod, &ich, &gegenstelle, &mein_satz, &ihr_satz, &roh),
+        );
         let sende_schluessel = richtungsschluessel(
             &eigener.geheim,
             &gegenpunkte.punkt,
@@ -1236,6 +1377,7 @@ impl Kanal {
             &pod,
             &ich,
             &gegenstelle,
+            &abschrift(&mein_satz, &ihr_satz, &roh),
         )?;
         Ok(Self {
             epoche,
@@ -1256,6 +1398,7 @@ impl Kanal {
                 von: ich,
                 an: gegenstelle,
                 chiffrat: roh,
+                signatur,
             },
             sende_zaehler: 0,
             empfangen_bis: None,
@@ -1263,12 +1406,9 @@ impl Kanal {
         })
     }
 
-    /// Die eigene Kapsel, die zur Gegenstelle muss.
-    ///
-    /// Sie ist öffentlich und braucht keine eigene Signatur: Wer sie
-    /// verändert, führt die Gegenstelle auf einen anderen Schlüssel, und
-    /// der Tag der ersten Nachricht schlägt fehl. Wer sie mitliest,
-    /// gewinnt nichts, denn das Geheimnis steckt nicht darin.
+    /// Die eigene Kapsel, die zur Gegenstelle muss, unterschrieben mit dem
+    /// Prüfschlüssel der Epoche (S1). Wer sie mitliest, gewinnt nichts,
+    /// denn das Geheimnis steckt nicht darin.
     pub fn eigene_kapsel(&self) -> &Kapsel {
         &self.eigene_kapsel
     }
@@ -1305,6 +1445,16 @@ impl Kanal {
         if self.abgeloest.contains(&abdruck) {
             return Err(SitzungsFehler::KapselAbgeloest);
         }
+        // ⛔️ S1: Nur eine Kapsel, die der Prüfschlüssel der Gegenstelle
+        //   über die ganze Abschrift unterschrieben hat. Vor dem Entkapseln:
+        //   Eine fremde Kapsel kommt so nicht einmal als Angebot herein
+        //   (vgl. Fund 608).
+        let (ihr_satz, mein_satz) = (self.gegenpunkte.abdruck(), eigener.gegenpunkte().abdruck());
+        let botschaft =
+            kapselbotschaft(kapsel.verfahren, kapsel.epoche, &kapsel.pod, &kapsel.von, &kapsel.an, &ihr_satz, &mein_satz, &kapsel.chiffrat);
+        if !self.gegenpunkte.pruefschluessel.gilt(kontext::KAPSEL, &botschaft, &kapsel.signatur) {
+            return Err(SitzungsFehler::SignaturStimmtNicht);
+        }
         let feld = Array::try_from(&kapsel.chiffrat[..])
             .map_err(|_| SitzungsFehler::UnleserlicherRahmen)?;
         let roh = eigener.kem_geheim.decapsulate(&feld);
@@ -1318,6 +1468,7 @@ impl Kanal {
             &self.pod,
             &self.gegenstelle,
             &self.ich,
+            &abschrift(&ihr_satz, &mein_satz, &kapsel.chiffrat),
         )?;
         if self.angebote.len() == ANGEBOTE_HOECHSTENS {
             self.angebote.remove(0);
@@ -1550,6 +1701,12 @@ impl Sitzungen {
         self.eigener.kapselpunkt()
     }
 
+    /// ⚑ Der eigene Punktsatz samt Prüfschlüssel (S1), wie ihn die
+    /// Ankündigung verbürgt.
+    pub fn gegenpunkte(&self) -> Gegenpunkte {
+        self.eigener.gegenpunkte()
+    }
+
     /// Woher das eigene Material stammt.
     pub fn herkunft(&self) -> Herkunft {
         self.eigener.herkunft()
@@ -1649,8 +1806,9 @@ impl Sitzungen {
     }
 }
 
-/// Länge des Kapselvorspanns: `verfahren ‖ epoche ‖ pod ‖ von ‖ an ‖ chiffrat`.
-pub const KAPSELRAHMEN_LEN: usize = 1 + 8 + 32 + 32 + 32 + KAPSEL_LEN;
+/// Länge des Kapselvorspanns: `verfahren ‖ epoche ‖ pod ‖ von ‖ an ‖ chiffrat ‖
+/// signatur` (seit Verfahren 4 mit der Unterschrift, S1).
+pub const KAPSELRAHMEN_LEN: usize = 1 + 8 + 32 + 32 + 32 + KAPSEL_LEN + KAPSELSIGNATUR_LEN;
 
 /// Kapsel und versiegelte Nachricht in einem Stück.
 ///
@@ -1673,7 +1831,9 @@ pub const KAPSELRAHMEN_LEN: usize = 1 + 8 + 32 + 32 + 32 + KAPSEL_LEN;
 /// Längenangabe.
 ///
 /// ⚑ **Sie geht jeder Nachricht voran und nicht nur der ersten.** Das
-/// kostet 1568 Byte je Nachricht und ist die einfachere Wahrheit: Wer
+/// kostet 1568 Byte je Nachricht, seit der Unterschrift (S1) 6 195, und ist
+/// die einfachere Wahrheit: Geprüft wird die Unterschrift nur bei einer
+/// neuen Kapsel, eine bekannte erkennt der Kanal am Abdruck. Wer
 /// sie nur einmal sendet, muss wissen, ob die Gegenstelle sie schon
 /// hat, und das weiss ein zustandsloser Auftrag nicht.
 pub struct Umschlag;
@@ -1732,10 +1892,7 @@ mod tests {
     /// ausschließlich aus [`Epochenankuendigung::pruefe`], weil erst die
     /// Signatur es an einen Endpunkt bindet.
     fn punkte(s: &Epochenschluessel) -> Gegenpunkte {
-        Gegenpunkte {
-            punkt: s.punkt(),
-            kapselpunkt: s.kapselpunkt(),
-        }
+        s.gegenpunkte()
     }
 
     fn paar(epoche: u64) -> (Kanal, Kanal) {
@@ -1834,7 +1991,8 @@ mod tests {
         let mut b = Kanal::neu(&b_s, &punkte(&a_s), pod(7), endpunkt(0xbb), endpunkt(0xaa)).expect("Kanal B");
         let mut falsch = a.eigene_kapsel().clone();
         falsch.chiffrat[0] ^= 0xff;
-        b.nimm_kapsel(&b_s, &falsch).expect("die Fälschung ist nicht erkennbar");
+        // ⚑ Seit Verfahren 4 (S1) erkennbar: Die Unterschrift trägt nicht.
+        assert_eq!(b.nimm_kapsel(&b_s, &falsch), Err(SitzungsFehler::SignaturStimmtNicht));
         b.nimm_kapsel(&b_s, &a.eigene_kapsel().clone()).expect("die echte Kapsel");
         let hin = a.versiegle(b"trotzdem lesbar").expect("versiegeln");
         assert_eq!(b.oeffne(&hin).expect("oeffnen"), b"trotzdem lesbar");
@@ -2017,6 +2175,7 @@ mod tests {
             &Gegenpunkte {
                 punkt: Epochenpunkt::aus_bytes([0u8; 32]),
                 kapselpunkt: schluessel.kapselpunkt(),
+                pruefschluessel: schluessel.pruefschluessel(),
             },
             pod(1),
             endpunkt(1),
@@ -2109,10 +2268,46 @@ mod tests {
                 .expect("Kanal B");
             let mut kapsel = a.eigene_kapsel().clone();
             kapsel.chiffrat[0] ^= 0xff;
-            b.nimm_kapsel(&b_s, &kapsel)
-                .expect("wird angenommen, denn die Fälschung ist nicht erkennbar");
+            // ⚑ Seit Verfahren 4 (S1) fällt die Fälschung an der
+            //   Unterschrift auf, vor dem Entkapseln.
+            assert_eq!(b.nimm_kapsel(&b_s, &kapsel), Err(SitzungsFehler::SignaturStimmtNicht));
             let hin = a.versiegle(b"Inhalt").expect("versiegeln");
-            assert!(matches!(b.oeffne(&hin), Err(SitzungsFehler::TagStimmtNicht)));
+            assert!(matches!(b.oeffne(&hin), Err(SitzungsFehler::EmpfangNochNichtBereit)));
+        }
+
+        /// ⛔️ **S1: Wer das X25519-Geheimnis der Gegenstelle hat, schreibt
+        /// trotzdem nicht in ihrem Namen** (2026-12-07). Der Angreifer nach
+        /// einem Bruch der Kurve (Shor) hält As X25519-Geheimnis, kapselt
+        /// selbst gegen Bs Kapselpunkt und kennt damit beide Eingänge der
+        /// Ableitung. Vor Verfahren 4 nahm B diese Kapsel an, und die
+        /// Nachricht bestand den Tag. Jetzt fehlt ihm As Prüfschlüssel.
+        #[test]
+        fn ein_angreifer_mit_dem_x25519_geheimnis_schreibt_nicht_im_namen_der_gegenstelle() {
+            let a_s = Epochenschluessel::probe(EpochId(1), [1u8; 32]);
+            let b_s = Epochenschluessel::probe(EpochId(1), [2u8; 32]);
+            let fremd = Epochenschluessel::probe(EpochId(1), [66u8; 32]);
+            let angreifer = Epochenschluessel {
+                epoche: EpochId(1),
+                geheim: a_s.geheim.clone(),
+                oeffentlich: a_s.punkt(),
+                kem_geheim: fremd.kem_geheim,
+                kem_oeffentlich: fremd.kem_oeffentlich,
+                dsa: fremd.dsa,
+                herkunft: Herkunft::Probelauf,
+            };
+            let mut boese = Kanal::neu(&angreifer, &punkte(&b_s), pod(7), endpunkt(0xaa), endpunkt(0xbb)).expect("Kanal des Angreifers");
+            let mut b = Kanal::neu(&b_s, &punkte(&a_s), pod(7), endpunkt(0xbb), endpunkt(0xaa)).expect("Kanal B");
+            assert_eq!(b.nimm_kapsel(&b_s, boese.eigene_kapsel()), Err(SitzungsFehler::SignaturStimmtNicht));
+            let gefaelscht = boese.versiegle(b"gefaelschte Antwort").expect("versiegeln");
+            assert!(b.oeffne(&gefaelscht).is_err(), "nichts im Namen von A");
+            // Gegenprobe: Glaubte B dem ganzen Satz des Angreifers, nähme
+            // er an und läse. Der Schutz ruht also genau auf der Bindung
+            // des Prüfschlüssels an die Ankündigung, die beide
+            // Konsensschlüssel unterschreiben.
+            let mut b2 = Kanal::neu(&b_s, &angreifer.gegenpunkte(), pod(7), endpunkt(0xbb), endpunkt(0xaa)).expect("Kanal B2");
+            b2.nimm_kapsel(&b_s, boese.eigene_kapsel()).expect("mit dem Satz des Angreifers");
+            let zweite = boese.versiegle(b"gelesen").expect("versiegeln");
+            assert_eq!(b2.oeffne(&zweite).expect("oeffnen"), b"gelesen");
         }
 
         /// ⚑ **Der Kapselpunkt hängt an der Signatur.** Ohne diese
@@ -2155,6 +2350,7 @@ mod tests {
                     &pod(7),
                     &endpunkt(0xaa),
                     &endpunkt(0xbb),
+                    &[0; 32],
                 )
                 .expect("ableiten")
                 .to_vec()
@@ -2182,7 +2378,8 @@ mod tests {
             let a = Kanal::neu(&a_s, &punkte(&b_s), pod(7), endpunkt(0xaa), endpunkt(0xbb))
                 .expect("Kanal A");
             let roh = a.eigene_kapsel().zu_bytes();
-            assert_eq!(roh.len(), 1 + 8 + 32 + 32 + 32 + KAPSEL_LEN);
+            assert_eq!(roh.len(), 1 + 8 + 32 + 32 + 32 + KAPSEL_LEN + KAPSELSIGNATUR_LEN);
+            assert_eq!(roh.len(), KAPSELRAHMEN_LEN);
             assert_eq!(roh[0], VERFAHREN, "das Verfahren steht vorn");
             // ⚑ 3b.4: Ein anderes Verfahren wird benannt, nicht als kaputter
             //   Rahmen gelesen.
@@ -2248,13 +2445,12 @@ mod tests {
         // ein anderes Geheimnis. ML-KEM lehnt dabei nicht sichtbar ab,
         // sondern liefert einen pseudozufälligen Wert; der Fehlschlag
         // kommt erst am Tag, und genau so soll es sein.
-        c.nimm_kapsel(&c_schluessel, &a_kapsel)
-            .expect("die Kapsel ist an C adressiert und wird angenommen");
-        assert!(c.empfangsbereit(), "C hält sich für empfangsbereit");
-        assert!(matches!(
-            c.oeffne(&versiegelt),
-            Err(SitzungsFehler::TagStimmtNicht)
-        ));
+        //
+        // ⚑ Seit Verfahren 4 (S1) scheitert C schon vorher: Die Kapsel ist
+        // über Bs Punktsatz unterschrieben, C prüft gegen seinen eigenen.
+        assert_eq!(c.nimm_kapsel(&c_schluessel, &a_kapsel), Err(SitzungsFehler::SignaturStimmtNicht));
+        assert!(!c.empfangsbereit());
+        assert!(c.oeffne(&versiegelt).is_err());
     }
 
     #[test]
@@ -2487,7 +2683,7 @@ mod tests {
         assert_eq!(fremd.pruefe(ich, EpochId(9)), Err(SitzungsFehler::UnbekanntesVerfahren { verfahren: 1 }));
         // Gegenprobe der Unterschrift: Die Bytes, über die unterschrieben
         // wurde, enthalten das Verfahren; mit einem anderen passt sie nicht.
-        let bytes = ankuendigungsbytes(1, echt.epoche, &echt.kennschluessel(), &echt.punkt, &echt.kapselpunkt);
+        let bytes = ankuendigungsbytes(1, echt.epoche, &echt.kennschluessel(), &schluessel.gegenpunkte());
         assert!(!echt.pubkey.verify(&bytes, &echt.signatur));
     }
 
@@ -2501,10 +2697,7 @@ mod tests {
         assert_eq!(ankuendigung.behaupteter_endpunkt(), mein_endpunkt);
         assert_eq!(
             ankuendigung.pruefe(mein_endpunkt, EpochId(9)).expect("prüfen"),
-            Gegenpunkte {
-                punkt: schluessel.punkt(),
-                kapselpunkt: schluessel.kapselpunkt(),
-            }
+            schluessel.gegenpunkte()
         );
     }
 
@@ -2588,6 +2781,7 @@ mod tests {
             epoche: EpochId(9),
             punkt: s.punkt(),
             kapselpunkt: s.kapselpunkt(),
+            pruefschluessel: s.pruefschluessel(),
             pubkey: kaputt,
             signatur: BlsSignature([0u8; 96]),
             pq_schluessel: pq.oeffentlich().clone(),
@@ -2655,6 +2849,7 @@ mod tests {
             epoche: EpochId(9),
             punkt,
             kapselpunkt: schluessel.kapselpunkt(),
+            pruefschluessel: schluessel.pruefschluessel(),
             pubkey,
             signatur: sk.bls.sign(&ohne_kennung).expect("signieren"),
             pq_schluessel: sk.pq.oeffentlich().clone(),
@@ -2668,25 +2863,25 @@ mod tests {
         // vormacht: Wer ein Feld einschiebt, bekommt hier einen roten
         // Test statt einer stillen Formatänderung.
         let kapselpunkt = schluessel.kapselpunkt();
-        let msg = ankuendigungsbytes(VERFAHREN, EpochId(9), &kenn, &punkt, &kapselpunkt);
+        let msg = ankuendigungsbytes(VERFAHREN, EpochId(9), &kenn, &schluessel.gegenpunkte());
         assert!(msg.starts_with(DST_EPOCHENPUNKT));
         // ⚑ Direkt hinter der Kennung das Verfahren (3b.4).
         assert_eq!(msg[DST_EPOCHENPUNKT.len()], VERFAHREN);
         assert_eq!(
             msg.len(),
-            DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN + 32 + 32 + KAPSELPUNKT_LEN
+            DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN + 32 + 32 + KAPSELPUNKT_LEN + 32
         );
         // ⚑ Hinter dem BLS-Schlüssel der Fingerabdruck des ML-DSA-Schlüssels.
         let ab = DST_EPOCHENPUNKT.len() + 1 + 8 + BLS_PK_LEN;
         assert_eq!(&msg[ab..ab + 32], &kenn.pq[..]);
-        // ⚑ Der Kapselpunkt steht **hinten und mit drin**: Ohne ihn wäre
-        // der zweite Zweig des Austauschs ungedeckt, und ein Angreifer
-        // könnte ihn austauschen, ohne die Signatur zu brechen.
-        assert_eq!(&msg[msg.len() - KAPSELPUNKT_LEN..], &kapselpunkt.bytes()[..]);
-        assert_eq!(
-            &msg[msg.len() - KAPSELPUNKT_LEN - 32..msg.len() - KAPSELPUNKT_LEN],
-            punkt.bytes()
-        );
+        // ⚑ Der Kapselpunkt steht **mit drin**: Ohne ihn wäre der zweite
+        // Zweig des Austauschs ungedeckt, und ein Angreifer könnte ihn
+        // austauschen, ohne die Signatur zu brechen. Dahinter, seit
+        // Verfahren 4, der Fingerabdruck des Prüfschlüssels (S1), ebenso.
+        let ende = msg.len() - 32;
+        assert_eq!(&msg[ende..], &schluessel.pruefschluessel().fingerabdruck()[..]);
+        assert_eq!(&msg[ende - KAPSELPUNKT_LEN..ende], &kapselpunkt.bytes()[..]);
+        assert_eq!(&msg[ende - KAPSELPUNKT_LEN - 32..ende - KAPSELPUNKT_LEN], punkt.bytes());
     }
 
     #[test]
@@ -2700,10 +2895,7 @@ mod tests {
         assert_eq!(zurueck, ankuendigung);
         assert_eq!(
             zurueck.pruefe(mein_endpunkt, EpochId(9)).expect("prüfen"),
-            Gegenpunkte {
-                punkt: schluessel.punkt(),
-                kapselpunkt: schluessel.kapselpunkt(),
-            }
+            schluessel.gegenpunkte()
         );
     }
 
@@ -2728,7 +2920,7 @@ mod tests {
         // Epoche, Pod und Richtung** prüft und nicht die Zufälligkeit
         // der Kapselung.
         let kem = [9u8; SCHLUESSEL_LEN];
-        let ableiten = |epoche, pod_nr, von, an| {
+        let ableiten_mit = |epoche, pod_nr, von, an, abschrift: [u8; 32]| {
             richtungsschluessel(
                 &a.geheim,
                 &punkt,
@@ -2737,14 +2929,18 @@ mod tests {
                 &pod(pod_nr),
                 &endpunkt(von),
                 &endpunkt(an),
+                &abschrift,
             )
             .expect("ableiten")
         };
+        let ableiten = |epoche, pod_nr, von, an| ableiten_mit(epoche, pod_nr, von, an, [0; 32]);
 
         let grund = ableiten(1, 7, 1, 2);
         assert_ne!(*grund, *ableiten(2, 7, 1, 2), "die Epoche steht nicht im Salz");
         assert_ne!(*grund, *ableiten(1, 8, 1, 2), "der Pod steht nicht im Salz");
         assert_ne!(*grund, *ableiten(1, 7, 2, 1), "die Richtung steht nicht im info");
+        // ⚑ S6: die Abschrift (Punktsätze und Chiffrat) steht im info.
+        assert_ne!(*grund, *ableiten_mit(1, 7, 1, 2, [1; 32]), "die Abschrift steht nicht im info");
     }
 
     #[test]
@@ -2811,6 +3007,7 @@ mod tests {
             &pod(7),
             &endpunkt(0xaa),
             &endpunkt(0xbb),
+            &[3; 32],
         )
         .expect("ableiten");
         let bei_b = richtungsschluessel(
@@ -2821,6 +3018,7 @@ mod tests {
             &pod(7),
             &endpunkt(0xaa),
             &endpunkt(0xbb),
+            &[3; 32],
         )
         .expect("ableiten");
         assert_eq!(*bei_a, *bei_b);
@@ -3036,7 +3234,12 @@ mod tests {
         let boese = konsens(66);
         let mut mittelsmann = echt.clone();
         mittelsmann.pq_schluessel = boese.pq.oeffentlich().clone();
-        let bytes = ankuendigungsbytes(VERFAHREN, EpochId(9), &mittelsmann.kennschluessel(), &mittelsmann.punkt, &mittelsmann.kapselpunkt);
+        let satz = Gegenpunkte {
+            punkt: mittelsmann.punkt,
+            kapselpunkt: mittelsmann.kapselpunkt.clone(),
+            pruefschluessel: mittelsmann.pruefschluessel.clone(),
+        };
+        let bytes = ankuendigungsbytes(VERFAHREN, EpochId(9), &mittelsmann.kennschluessel(), &satz);
         mittelsmann.signatur_pq = boese.pq.signiere(kontext::ANKUENDIGUNG, &bytes);
         mittelsmann.signatur = sk.bls.sign(&bytes).expect("BLS, wie nach einem Bruch");
         assert!(matches!(mittelsmann.pruefe(ich, EpochId(9)), Err(SitzungsFehler::EndpunktPasstNicht { .. })));

@@ -509,6 +509,12 @@ fn eine_laufende_kette_greift_ineinander() {
     }
 
     // ---- 8. Ein uneiniges Paar bewegt nichts ------------------------
+    // 📌 Eine Epoche weiter, ohne Nachfrage aus Station 7 (2026-12-07): Seit
+    //   eine Epoche 600 statt 1 800 Blöcke hat, ist die Kapazität je Pod auf
+    //   dem Probenetz (500 ms je Slot) ein Drittel; die gerollten 45 Pässe
+    //   senkten den Trainingsanteil auf 7 000 bp, und von zwei Pods trainierte
+    //   einer, ohne Paar. Im Betrieb bleibt die Kapazität (6 s je Slot).
+    epoche_weiter(&mut k);
     let zuteilung2 = Kette::zuteilung_der_laufenden_epoche(k.zustand());
     let plan2 = k.trainingsplan();
     let epoche2 = k.zustand().epoch.0;

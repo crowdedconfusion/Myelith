@@ -282,6 +282,17 @@ pub enum Inferenzantwort {
         /// fällt dort auf und nicht hier. Wer den Text gegen die Token
         /// prüfen will, braucht den Wortschatz und prüft dann selbst.
         text: String,
+        /// ⚑ **Die Epoche des Koordinators, der geliefert hat** (Fund 747).
+        /// Endet die Epoche im Auftrag, rechnet ihn der Pod der neuen; bezahlt
+        /// wird der kanonische Pod dieser Epoche, nicht der, bei dem die
+        /// Anfrage begann. Angehängt.
+        epoche: u64,
+        /// ⚑ **Die Vorwärtspässe, die der Pod für diese Antwort beansprucht**
+        /// (2026-12-06): ein Credit je Pass. Bei einer fertigen Antwort
+        /// [`preis`] aus Prompt und neuen Token; bei einer, die der Nutzer
+        /// abbrach, was bis dahin gerechnet war, auch ein Teil des Prompts.
+        /// Null heisst: nichts zu bezahlen. Angehängt.
+        durchlaeufe: u64,
     },
     /// Nichts gerechnet, und der Grund bleibt beim Pod.
     ///
@@ -367,6 +378,8 @@ mod tests {
             segment: crate::ids::SegmentId::new([4; 32]),
             prompt_token: 5,
             text: "drei".to_string(),
+            epoche: 0,
+            durchlaeufe: 0,
         };
         let roh = borsh::to_vec(&ergebnis).expect("kodieren");
         assert_eq!(Inferenzantwort::aus_klartext(7, &roh), Some(ergebnis.clone()));
@@ -459,6 +472,8 @@ mod tests {
             segment: SegmentId::new([9; 32]),
             prompt_token: 5,
             text: "Paris".to_string(),
+            epoche: 0,
+            durchlaeufe: 0,
         };
         let roh = borsh::to_vec(&e).expect("kodieren");
         assert_eq!(borsh::from_slice::<Inferenzantwort>(&roh).expect("dekodieren"), e);

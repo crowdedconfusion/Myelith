@@ -1,7 +1,7 @@
 # GOVERNANCE: wer was ändern darf (`myl-governance`)
 
-> **Version:** 0.20.0
-> **Datum:** 2026-12-05
+> **Version:** 0.21.0
+> **Datum:** 2026-12-07
 > **Status:** Parameter-Registry mit Rang (änderbar oder Verfassungsrang,
 > technisch durchgesetzt), Invarianten zwischen Parametern,
 > Abstimmungsmechanik und Modellmanifest. **Offen:** die Shadow-Phase und
@@ -127,6 +127,12 @@ richtige Fassung vorhanden und lief nicht.
 Er hat sich beim ersten Lauf bezahlt gemacht, siehe Fund 50.
 
 ## Changelog
+
+### v0.21.0 (2026-12-07): Die Blockzeit ist 6 s (`myl-governance` 0.21.0)
+
+- ⚑ `Parameter::Blockzeit` 2 000 → **6 000** ms (Entscheidung des Projektinhabers vom 2026-12-07). Ein voller Block von 1 MB braucht weltweit rund 2,3 s bis zu allen Knoten; bei 2 s entstehen vor der Endgültigkeit regelmässig Gabeln (Podlauf `lang-s4g`), ein teuer zu prüfender Block drängt die Prüfung über den Slot, und eine Uhrabweichung von einer Sekunde ist ein halber Slot.
+- Die Probe `bloecke_je_epoche_stimmen_mit_epochenlaenge_und_blockzeit` hält die Zahl gegen `BLOECKE_JE_EPOCHE` (jetzt 600); die Herkunft nennt die Entscheidung; der harmlose Vorschlag der Abstimmungsproben hebt jetzt 6 s auf 8 s.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei.
 
 ### v0.20.0 (2026-12-05): Der Anteil der Gateways ist ein Parameter (`myl-governance` 0.20.0)
 

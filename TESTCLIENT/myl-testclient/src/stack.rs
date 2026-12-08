@@ -463,8 +463,10 @@ fn stufe_double_signing() -> Stufe {
 
 fn stufe_block() -> Stufe {
     let meta = BlockHeader {
+        // 600 Blöcke je Epoche seit der Blockzeit von 6 s (CONSENSUS
+        // 0.102.0): Höhe 75 600 beginnt Epoche 126.
         height: 75_600,
-        epoch: 42,
+        epoch: 126,
         prev_block_hash: Hash::sha256(b"prev"),
         timestamp_ms: 1_700_000_000_000,
         state_root: Hash::sha256(b"state"),
@@ -488,6 +490,12 @@ fn stufe_block() -> Stufe {
     if tx.clone().pruefe(&myl_node::kette::Kette::startwert()).is_err() {
         return Stufe::fehler("block", "die eigene Unterschrift wurde nicht anerkannt");
     }
+    // ⚑ Der Wert der Stufe deckt den unterschriebenen Inhalt, nicht die
+    //   Unterschrift (2026-12-07). 📌 Seit ML-DSA hedged unterschreibt
+    //   (FIPS 204, Abschnitt 3.4), ist dieselbe Transaktion in jedem Lauf
+    //   anders unterschrieben, und der Blockhash bindet die Unterschrift über
+    //   den Zeugenhash; der Gesamtwert war über Läufe nicht mehr stabil.
+    let inhalt = tx.bytes_zum_signieren(&myl_node::kette::Kette::startwert()).unwrap_or_default();
     block.add_transaction(tx);
     let h1 = block.hash();
 
@@ -532,9 +540,10 @@ fn stufe_block() -> Stufe {
         Ok(b) => b,
         Err(e) => return Stufe::fehler("block", e),
     };
+    let wert = [Block::new(block.header.clone()).hash().as_bytes().as_slice(), &inhalt].concat();
     Stufe::ok(
         "block",
-        sha256_hex(h1.as_bytes()),
+        sha256_hex(&wert),
         format!(
             "{} Einträge, Borsh-Rundtrip {} Bytes, state_root wirksam, \
              Höhe {} in Epoche {} ({} Blöcke je Epoche)",

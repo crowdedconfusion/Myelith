@@ -1,7 +1,7 @@
 # AGENT_LAYER: vom Modell zum Agenten (`myl-agent`, `myl-local-agent`, `book2skill`)
 
-> **Version:** 0.74.2 (`myl-agent` 0.10.0, `myl-local-agent` 0.58.1, `book2skill` 0.7.0)
-> **Datum:** 2026-11-18
+> **Version:** 0.74.3 (`myl-agent` 0.10.0, `myl-local-agent` 0.58.2, `book2skill` 0.7.0)
+> **Datum:** 2026-12-08
 > **Status:** Der Agent auf dem eigenen Rechner läuft: Werkzeuge,
 > Werkzeugkisten, Skills, Loop, Notaus, Gedächtnis, und Befehle wie
 > Schreibzugriffe unter der Sandbox des Betriebssystems. Für das Netz
@@ -81,6 +81,10 @@ umbenannt, weil er in jedem `use` steht.
   was die Ausgabe eines Schritts einer geltenden Kette ist.
 
 ## Changelog
+
+### v0.74.3 (2026-12-08): `serde_json` 1.0.157 (`myl-local-agent` 0.58.2)
+
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei (mit der Fuzz-Kiste), dazu die Fassung.
 
 ### v0.74.2 (2026-11-20): Abschnitte und Berichtigungen getrennt gezählt (Fund 718, `myl-local-agent` 0.58.1)
 

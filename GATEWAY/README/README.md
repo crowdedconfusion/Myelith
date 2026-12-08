@@ -1,7 +1,7 @@
 # GATEWAY: die Tür zum Netzmodell (`myl-gateway`)
 
-> **Version:** 0.19.0
-> **Datum:** 2026-12-05
+> **Version:** 0.21.1
+> **Datum:** 2026-12-08
 > **Status:** Die eigene Tür eines Knotens auf der Rückschleife
 > (Vorgabe `127.0.0.1:4160`): `/v1/models`, `/v1/completions` und
 > `/v1/chat/completions`. Zugang über eine Vollmacht aus einem
@@ -99,6 +99,23 @@ Sitzungen nicht denselben Wert bekommt und eine Bindung nicht
 übertragbar ist.
 
 ## Changelog
+
+### v0.21.1 (2026-12-08): Eine Anzahlung ohne Stück wird nicht abgerechnet (`myl-gateway` 0.21.1)
+
+- ⛔️ `Vermittlung::abzurechnen` rechnet je Kanal höchstens bis zum Stand vor der ältesten Anzahlung ab, für die noch kein Stück kam. 📌 Im Podlauf rechnete das Gateway die Anzahlung 0,6 s nach dem Beginn auf der Kette ab; der Pod lehnte danach ab (ein Mitglied war nicht erreichbar), die Rücknahme aus 0.21.0 griff nicht mehr, weil schon darüber abgerechnet war, der Nutzer setzte seine Kette trotzdem zurück, und jede weitere Frage auf dem Kanal scheiterte mit `ZuWenig { verlangt: 6, gezahlt: 0 }`, bis er verfiel.
+- Probe `eine_anzahlung_ohne_stueck_wird_nicht_abgerechnet` mit Gegenprobe.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei.
+
+### v0.21.0 (2026-12-07): Ohne Stück abgelehnt, Anzahlung zurück (`myl-gateway` 0.21.0)
+
+- ⛔️ **`Vermittlung::zuruecknehmen`:** Lehnt der Pod einen Beginn ab, bevor ein Stück kam, vergisst das Gateway die Anfrage und setzt das bekannte Glied des Kanals auf den Stand vor der Anzahlung zurück, wie der Nutzer seine Kette. Nur wenn seither keine andere Zahlung auf dem Kanal kam und nichts darüber abgerechnet ist.
+- 📌 Bis dahin blieb die Anzahlung verbucht. Der Klient setzte seine Kette nach jedem abgelehnten Beginn zurück („nicht angenommen heisst nicht bezahlt“), zahlte danach ab einem Glied hinter dem bekannten, und jede weitere Frage auf dem Kanal scheiterte. Seit ein Pod nur in der Epoche seiner Zusage rechnet (COMPUTE_PIPELINE 0.86.0), trifft das am Epochenrand jedes Gateway, das hinter der Kette steht und noch eine Zusage der alten Epoche ausstellt.
+- Probe `ohne_stueck_abgelehnt_wird_die_anzahlung_zurueckgenommen` mit Gegenproben (nach einem Stück, nach einer späteren Zahlung).
+
+### v0.20.0 (2026-12-07): Ein Kanal wird auch über lange Strecken abgerechnet (`myl-gateway` 0.20.0)
+
+- ⛔️ **Befund:** `Vermittlung::abzurechnen` liess einen Kanal liegen, sobald der Nutzer mehr als 4 096 Glieder auf einmal offenlegte. Die Doku nahm an, das Gateway kenne ein Zwischenglied nur nach einer eigenen Offenlegung; aus `w_k` folgt aber jedes Glied darunter durch Hashen. Abgerechnet wurde dann nie, und der Kanal löste sich mit allem Gesperrten zum Nutzer zurück auf.
+- Jetzt gibt `abzurechnen` je Kanal die ganze Strecke in Stufen `(sitzung, von, index, glied)` aus `myl_types::hashkette::stufen` (Entscheidung 7, CONSENSUS 0.103.0); der Knoten schickt alle Stufen mit aufeinanderfolgenden Nonces.
 
 ### v0.19.0 (2026-12-05): Die Vermittlung bei getrennter Kenntnis (`myl-gateway` 0.19.0)
 

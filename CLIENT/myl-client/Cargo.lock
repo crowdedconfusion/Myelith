@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.93.0"
+version = "0.93.1"
 dependencies = [
  "itertools 0.13.0",
  "objc2",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-runtime"
-version = "0.107.1"
+version = "0.108.0"
 dependencies = [
  "integer-llm-kernels",
  "libc",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "myl-client"
-version = "0.147.0"
+version = "0.150.2"
 dependencies = [
  "aes",
  "borsh",
@@ -1560,7 +1560,7 @@ dependencies = [
 
 [[package]]
 name = "myl-consensus"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "borsh",
  "myl-ledger",
@@ -1570,7 +1570,7 @@ dependencies = [
 
 [[package]]
 name = "myl-dispatcher"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "libc",
  "serde",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "myl-freigabe"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "myl-ledger"
-version = "0.66.0"
+version = "0.72.0"
 dependencies = [
  "borsh",
  "myl-types",
@@ -1603,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "myl-local-agent"
-version = "0.58.1"
+version = "0.58.2"
 dependencies = [
  "libc",
  "myl-agent",
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "myl-module"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "hex",
  "myl-freigabe",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "myl-scan"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "hayro",
  "image",
@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "myl-senses"
-version = "0.47.0"
+version = "0.47.1"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "myl-siegel"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "borsh",
  "chacha20poly1305",
@@ -1664,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "myl-store"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "borsh",
  "myl-types",
@@ -1675,11 +1675,12 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.81.0"
+version = "0.88.0"
 dependencies = [
  "blst",
  "borsh",
  "curve25519-dalek",
+ "getrandom 0.2.17",
  "hex",
  "ml-dsa",
  "sha2 0.10.9",
@@ -2462,9 +2463,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -2749,7 +2750,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys",

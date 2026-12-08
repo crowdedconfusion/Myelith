@@ -75,6 +75,9 @@ fn zufall<const N: usize>() -> Result<[u8; N], String> {
 /// ⚑ **Baut eine anonyme Anfrage**: zieht Nummer und Salz, versiegelt den
 /// Inhalt für den geprüften Pod und bindet ihn gesalzen. Gibt den Auftrag und
 /// den Rückweg, mit dem nur dieser Klient die Antwort öffnet.
+///
+/// `praefix`: bei einer Übergabe am Epochenrand die schon gelieferten Token
+/// (D5); `prompt_token` zählt sie dann mit.
 #[allow(clippy::too_many_arguments)]
 pub fn anfrage_bauen(
     punkte: &Gegenpunkte,
@@ -85,10 +88,11 @@ pub fn anfrage_bauen(
     max_token: u32,
     pipeline: Hash,
     hoechstens: u64,
+    praefix: &[u32],
 ) -> Result<(Inferenzauftrag, Rueckweg), String> {
     let nummer = u64::from_le_bytes(zufall::<8>()?);
     let salz = zufall::<32>()?;
-    let inhalt = Anfrageinhalt { nummer, salz, prompt: prompt.to_vec(), prompt_token, max_token };
+    let inhalt = Anfrageinhalt { nummer, salz, prompt: prompt.to_vec(), prompt_token, max_token, praefix: praefix.to_vec() };
     let klartext = borsh::to_vec(&inhalt).map_err(|e| e.to_string())?;
     let (umschlag, rueckweg) = anfrage_schliessen(punkte, epoche, pod, &klartext).map_err(|e| e.to_string())?;
     let auftrag = Inferenzauftrag {
@@ -216,6 +220,28 @@ impl Kanalablage {
         }
             myl_types::geheimdatei::schreiben(&p, &borsh::to_vec(self).map_err(|e| e.to_string())?).map(|_| ()).map_err(|e| e.to_string())
     }
+
+    /// ⚑ **Die Ausfälle eines Gateways** (Entscheidung vom 2026-12-07, S5):
+    /// wie oft es einen Einstieg, der laut eigenem Knoten stimmte, nicht
+    /// erreicht haben wollte. Neben der Ablage des Kanals, damit ein Wechsel
+    /// des Kanals die Zählung nicht löscht.
+    pub fn ausfaelle(inhaber: &myl_types::ids::Address, gateway: &myl_types::ids::Address) -> u64 {
+        std::fs::read(Self::pfad(inhaber, gateway).with_extension("ausfaelle"))
+            .ok()
+            .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
+            .map_or(0, u64::from_le_bytes)
+    }
+
+    /// Einen Ausfall zählen; gibt die neue Zahl.
+    pub fn ausfall_zaehlen(inhaber: &myl_types::ids::Address, gateway: &myl_types::ids::Address) -> u64 {
+        let n = Self::ausfaelle(inhaber, gateway).saturating_add(1);
+        let p = Self::pfad(inhaber, gateway).with_extension("ausfaelle");
+        if let Some(o) = p.parent() {
+            let _ = std::fs::create_dir_all(o);
+        }
+        let _ = myl_types::geheimdatei::schreiben(&p, &n.to_le_bytes());
+        n
+    }
 }
 
 /// Wartet bis zu `sekunden`, bis `bedingung` gilt.
@@ -227,18 +253,6 @@ fn warten_auf(mut bedingung: impl FnMut() -> bool, sekunden: u64) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     false
-}
-
-/// Wartet, bis die Nummer des Kontos `ziel` erreicht (die eigenen
-/// Transaktionen stehen in der Kette).
-fn warten_auf_nonce(leitung: &crate::bezahlen::Knotenleitung, w: &crate::wallet::Wallet, ziel: u64) -> Result<(), String> {
-    for _ in 0..240 {
-        if leitung.kontostand(&w.adresse)?.nonce >= ziel {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    Err("die Transaktionen kamen nicht in die Kette".into())
 }
 
 /// ⚑ **Eröffnet Sitzung und Kanal zu einem Gateway**: ein Kontrakt mit dem
@@ -293,13 +307,33 @@ pub fn kanal_eroeffnen(
         laenge,
         laeuft_bis: stand.epoche + epochen,
     };
-    let vorher = leitung.kontostand(&w.adresse)?.nonce;
-    crate::bezahlen::senden(leitung, w, myl_consensus::block::Anweisung::KanalEroeffnen { eroeffnung })?;
-    warten_auf_nonce(leitung, w, vorher + 1)?;
+    // 📌 Fund 742: Gewartet wird auf den Kanal selbst (wie oben auf die
+    //    Sitzung), nicht auf die Nonce; bis zu drei Versuche.
+    let mut versuche = 0;
+    loop {
+        versuche += 1;
+        crate::bezahlen::senden(leitung, w, myl_consensus::block::Anweisung::KanalEroeffnen { eroeffnung: eroeffnung.clone() })?;
+        if warten_auf(|| kanal_steht(leitung, sitzung, gateway), 90) {
+            break;
+        }
+        if versuche >= 3 {
+            return Err("der Kanal kam nicht in die Kette".into());
+        }
+    }
     let k = Kanalablage { inhaber: w.adresse, sitzung, gateway, start, laenge, offen: 0, verfall: stand.epoche + 1 };
     k.ablegen()?;
     Ok(k)
 }
+
+/// Ob die Kette auf dieser Sitzung einen Kanal zu diesem Gateway führt
+/// (Fund 742).
+pub fn kanal_steht(leitung: &crate::bezahlen::Knotenleitung, sitzung: myl_types::ids::SitzungId, gateway: myl_types::ids::Address) -> bool {
+    leitung.sitzungsstand(sitzung).is_ok_and(|s| s.kanal_gateway == Some(gateway))
+}
+
+/// So lange wird ein abgelehnter Beginn wiederholt: Das Gateway kennt einen
+/// frischen Kanal erst, wenn es den Block mit ihm hat.
+pub const BEGINN_WARTEN: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// Was eine getrennte Frage ergab.
 #[derive(Debug, Clone)]
@@ -309,8 +343,166 @@ pub struct Ergebnis {
     pub gezahlt: u64,
     pub stuecke: u32,
     pub abweichungen: u32,
+    /// Der Pod und der Einstieg des letzten Abschnitts.
     pub pod: PodId,
     pub einstieg: MinerId,
+    /// Wie oft am Epochenrand mit Präfix übergeben wurde (D5).
+    pub uebergaben: u32,
+}
+
+/// ⚑ Höchstens so oft wird eine Antwort am Epochenrand übergeben (D5). Eine
+/// Epoche dauert im Betrieb eine Stunde (600 Blöcke zu 6 s), länger als jede
+/// Antwort; schon die zweite Übergabe in einer Antwort ist ungewöhnlich.
+pub const UEBERGABEN_HOECHSTENS: u32 = 3;
+
+/// So lange wartet der Klient nach einer Ablehnung mitten in der Antwort,
+/// bis sein Knoten die neue Epoche sieht (D5); sieht er sie nicht, war es
+/// kein Epochenrand.
+pub const UEBERGABE_WARTEN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Was ein Abschnitt einer Antwort ergab: ein Pod in einer Epoche.
+struct Abschnitt {
+    token: Vec<u32>,
+    text: String,
+    stuecke: u32,
+    abweichungen: u32,
+    pod: PodId,
+    einstieg: MinerId,
+    /// Das letzte Stück ist gelesen.
+    fertig: bool,
+}
+
+/// Ein gefundener Einstieg: Miner, geprüfte Punkte, Pipeline und Pod.
+type Einstieg = (MinerId, Gegenpunkte, Hash, PodId);
+
+/// So lange wartet der zweite Versuch bei einem Einstieg, der laut eigenem
+/// Knoten stimmt, den das Gateway aber nicht erreicht haben will.
+pub const EINSTIEG_WIEDERHOLEN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Was das Gateway zu einem Kandidaten meldete.
+enum Meldung {
+    Gefunden(Einstieg),
+    NichtErreicht,
+    Ohne,
+    Verworfen(String),
+}
+
+/// ⚑ **Ein Kandidat, einmal über das Gateway gefragt.**
+fn kandidat_fragen(
+    leitung: &crate::bezahlen::Knotenleitung,
+    kanal: &Kanalablage,
+    einstieg: MinerId,
+    epoche: EpochId,
+) -> Result<Meldung, String> {
+    use myl_types::relais::{Gatewayantwort, Gatewayfrage};
+    let antwort = match leitung.gateway_fragen(kanal.gateway, Gatewayfrage::Ankuendigung { einstieg }) {
+        Err(f) if nicht_erreicht(&f) => return Ok(Meldung::NichtErreicht),
+        andere => andere?,
+    };
+    let Gatewayantwort::Ankuendigung { ankuendigung, pipeline, pod } = antwort else {
+        return Ok(Meldung::Ohne);
+    };
+    // ⛔️ Geprüft gegen die Kennung des gewählten Miners: Eine Ankündigung,
+    //    die nicht trägt, verwirft der Klient.
+    Ok(match pod_pruefen(&ankuendigung, &einstieg, epoche) {
+        Ok(punkte) => Meldung::Gefunden((einstieg, punkte, pipeline, pod)),
+        Err(f) => Meldung::Verworfen(f),
+    })
+}
+
+/// ⚑ **Sucht den Einstieg im Podbild `bild`**: die Mitglieder aller Pods,
+/// deren Stimme laut eigenem Knoten frisch ist, in vorab zufällig gezogener
+/// Folge; der erste, dessen Knoten sich für die Epoche des Bildes ankündigt,
+/// wird es. Mit `gewaehlt` nur dieser eine.
+///
+/// # ⛔️ Das Gateway lenkt die Wahl nicht (Entscheidung vom 2026-12-07, S5)
+///
+/// - **Nur aus dem Stimmsatz:** Kandidat ist, wer laut eigenem Knoten
+///   frisch gestimmt hat ([`myl_types::relais::Podmitglied::lebt`]). Das
+///   Lebenszeichen ist die Prüfpunktstimme, die ohnehin geht.
+/// - **Weitergezogen nur bei Stille laut eigenem Knoten:** Meldet das
+///   Gateway einen Kandidaten als nicht erreicht, ohne Ankündigung oder mit
+///   einer, die nicht trägt, liest der Klient das Podbild neu. Ist der
+///   Kandidat still geworden, kommt der nächste. Stimmt er weiter, geht es
+///   zulasten des Gateways: ein zweiter Versuch nach
+///   [`EINSTIEG_WIEDERHOLEN`], dann offenes Scheitern, und der Ausfall wird
+///   je Gateway gezählt ([`Kanalablage::ausfall_zaehlen`]).
+/// - 📌 Bis dahin (Fund 737) zog der Klient bei jedem „nicht erreicht“ zum
+///   nächsten Kandidaten. Ein Gateway konnte das für jeden ehrlichen Miner
+///   melden, bis der Zufall seinen Partner traf, und beide zusammen kannten
+///   Nutzer und Prompt.
+/// - Ein selbst gewählter Einstieg (`gewaehlt`) braucht keine frische
+///   Stimme: Lenken kann das Gateway ihn nicht.
+///
+/// ⚑ **Ohne Fund sagt die Suche, wie es jedem Kandidaten erging** (Lauf
+/// `lang-s4e`, 2026-12-07): Epoche, Zahl der Kandidaten, nicht erreicht,
+/// ohne Ankündigung, Ankündigung nicht geprüft. 📌 Eine Absage ganz in
+/// einer Epoche mit Einstieg liess sich aus den Protokollen nicht klären.
+fn einstieg_suchen(
+    leitung: &crate::bezahlen::Knotenleitung,
+    kanal: &Kanalablage,
+    bild: &myl_types::relais::Podbild,
+    gewaehlt: Option<MinerId>,
+) -> Result<Result<Einstieg, String>, String> {
+    let mitglieder: Vec<&myl_types::relais::Podmitglied> = bild.pods.iter().flat_map(|p| p.mitglieder.iter()).collect();
+    let mut kandidaten: Vec<MinerId> = match gewaehlt {
+        Some(m) if mitglieder.iter().any(|x| x.miner == m) => vec![m],
+        Some(_) => return Ok(Err(format!("Epoche {}: der gewählte Einstieg steht in keinem Pod", bild.epoche))),
+        None => mitglieder.iter().filter(|m| m.lebt(bild.hoehe)).map(|m| m.miner).collect(),
+    };
+    kandidaten.sort();
+    kandidaten.dedup();
+    for i in (1..kandidaten.len()).rev() {
+        let j = (u64::from_le_bytes(zufall::<8>()?) % (i as u64 + 1)) as usize;
+        kandidaten.swap(i, j);
+    }
+    let still = mitglieder.len().saturating_sub(kandidaten.len());
+    let epoche = EpochId(bild.epoche);
+    let anzahl = kandidaten.len().min(EINSTIEGE_HOECHSTENS);
+    let (mut unerreicht, mut ohne, mut verworfen) = (0usize, 0usize, Vec::new());
+    for einstieg in kandidaten.into_iter().take(EINSTIEGE_HOECHSTENS) {
+        let mut meldung = kandidat_fragen(leitung, kanal, einstieg, epoche)?;
+        if gewaehlt.is_none() && !matches!(meldung, Meldung::Gefunden(_)) {
+            // ⛔️ Entscheidung 6: Weiter nur, wenn der eigene Knoten den
+            //    Kandidaten inzwischen für still hält oder die Epoche
+            //    gewechselt hat; sonst ein zweiter Versuch, dann zulasten
+            //    des Gateways.
+            let neu = leitung.podbild()?;
+            let lebt = neu.pods.iter().flat_map(|p| p.mitglieder.iter()).any(|m| m.miner == einstieg && m.lebt(neu.hoehe));
+            if neu.epoche == bild.epoche && lebt {
+                std::thread::sleep(EINSTIEG_WIEDERHOLEN);
+                meldung = kandidat_fragen(leitung, kanal, einstieg, epoche)?;
+                if !matches!(meldung, Meldung::Gefunden(_)) {
+                    let grund = match &meldung {
+                        Meldung::NichtErreicht => "nicht erreicht".to_string(),
+                        Meldung::Ohne => "ohne Ankündigung".to_string(),
+                        Meldung::Verworfen(f) => format!("mit einer Ankündigung, die nicht trägt ({f})"),
+                        Meldung::Gefunden(_) => String::new(),
+                    };
+                    let n = Kanalablage::ausfall_zaehlen(&kanal.inhaber, &kanal.gateway);
+                    return Err(format!(
+                        "das Gateway meldet den Einstieg {} zweimal als {grund}, obwohl er laut eigenem Knoten stimmt; {n}. Ausfall bei diesem Gateway, ein anderes wählen",
+                        hex_kurz(einstieg.as_bytes())
+                    ));
+                }
+            }
+        }
+        match meldung {
+            Meldung::Gefunden(e) => return Ok(Ok(e)),
+            Meldung::NichtErreicht => unerreicht += 1,
+            Meldung::Ohne => ohne += 1,
+            Meldung::Verworfen(f) => verworfen.push(f),
+        }
+    }
+    let mut bericht = format!(
+        "Epoche {}, {anzahl} Kandidaten ({still} still laut eigenem Knoten): {unerreicht} nicht erreicht, {ohne} ohne Ankündigung, {} verworfen",
+        bild.epoche,
+        verworfen.len()
+    );
+    if let Some(f) = verworfen.first() {
+        bericht.push_str(&format!(" ({f})"));
+    }
+    Ok(Err(bericht))
 }
 
 /// ⚑ **Eine Frage mit getrennter Kenntnis, ganz**: Pod und Einstieg selbst
@@ -318,41 +510,106 @@ pub struct Ergebnis {
 /// versiegelt, Anzahlung, dann Stück für Stück gelesen und nach eigener
 /// Zählung bezahlt. Die Ablage des Kanals wird nach jeder Zahlung
 /// fortgeschrieben.
+///
+/// ⚑ **Übergabe am Epochenrand** (Entscheidung vom 2026-12-07, D5): Ein Pod
+/// rechnet nur in der Epoche seiner Zusage. Endet sie in der Antwort, liefert
+/// er, was er gerechnet hat, und lehnt das nächste Stück ab. Der Klient gibt
+/// dann Prompt und gelieferte Token als Präfix an den Pod der neuen Epoche,
+/// mit neuer Zusage und neuer Anzahlung (die Prompt-Token zählen das Präfix
+/// mit); der rechnet beide gestapelt vor und erzeugt bitgleich weiter, denn
+/// die Token hängen nur von der Folge davor ab. Höchstens
+/// [`UEBERGABEN_HOECHSTENS`] Mal.
 pub fn frage_stellen(
     leitung: &crate::bezahlen::Knotenleitung,
     kanal: &mut Kanalablage,
     prompt: &str,
     prompt_token: u64,
     max_token: u32,
+    gewaehlt: Option<MinerId>,
 ) -> Result<Ergebnis, String> {
+    let vorher = kanal.offen;
+    let mut token: Vec<u32> = Vec::new();
+    let mut ergebnis = Ergebnis { text: String::new(), token: 0, gezahlt: 0, stuecke: 0, abweichungen: 0, pod: PodId::new([0; 32]), einstieg: MinerId::new([0; 32]), uebergaben: 0 };
+    loop {
+        let rest = max_token.saturating_sub(u32::try_from(token.len()).unwrap_or(u32::MAX));
+        let gezaehlt = prompt_token.saturating_add(token.len() as u64);
+        // ⚑ Scheitert ein Abschnitt nach einer Übergabe, geht das Gelieferte
+        //   nicht verloren: Es steht in der Meldung (Podlauf `kurz-d5`).
+        let a = match abschnitt(leitung, kanal, prompt, gezaehlt, rest, gewaehlt, &token) {
+            Ok(a) => a,
+            Err(f) if ergebnis.uebergaben > 0 => {
+                return Err(format!(
+                    "die Übergabe nach {} Token scheiterte: {f}; bis dahin geliefert und bezahlt: {:?}",
+                    token.len(),
+                    ergebnis.text
+                ))
+            }
+            Err(f) => return Err(f),
+        };
+        token.extend_from_slice(&a.token);
+        ergebnis.text.push_str(&a.text);
+        ergebnis.stuecke += a.stuecke;
+        ergebnis.abweichungen += a.abweichungen;
+        ergebnis.pod = a.pod;
+        ergebnis.einstieg = a.einstieg;
+        if a.fertig || token.len() >= max_token as usize {
+            break;
+        }
+        if ergebnis.uebergaben >= UEBERGABEN_HOECHSTENS {
+            return Err(format!("nach {} Übergaben am Epochenrand noch nicht fertig", ergebnis.uebergaben));
+        }
+        ergebnis.uebergaben += 1;
+        eprintln!("Die Epoche endete nach {} Token; der Pod der neuen rechnet mit Präfix weiter.", token.len());
+    }
+    ergebnis.token = token.len();
+    ergebnis.gezahlt = kanal.offen.saturating_sub(vorher);
+    Ok(ergebnis)
+}
+
+/// Ein Abschnitt einer Antwort: ein Pod in einer Epoche, mit `praefix`
+/// (leer beim ersten).
+fn abschnitt(
+    leitung: &crate::bezahlen::Knotenleitung,
+    kanal: &mut Kanalablage,
+    prompt: &str,
+    prompt_token: u64,
+    max_token: u32,
+    gewaehlt: Option<MinerId>,
+    praefix: &[u32],
+) -> Result<Abschnitt, String> {
     use myl_types::relais::{Gatewayantwort, Gatewayfrage};
-    let bild = leitung.podbild()?;
-    // ⚑ Einstiege: alle Mitglieder aller Pods, in zufälliger Folge; der erste,
-    //   dessen Knoten sich ankündigt (einen Ortsdienst führt), wird es.
-    let mut kandidaten: Vec<MinerId> = bild.pods.iter().flat_map(|p| p.mitglieder.iter().map(|m| m.miner)).collect();
-    kandidaten.sort();
-    kandidaten.dedup();
-    for i in (1..kandidaten.len()).rev() {
-        let j = (u64::from_le_bytes(zufall::<8>()?) % (i as u64 + 1)) as usize;
-        kandidaten.swap(i, j);
+    // ⚑ **Am Rand der Epoche einmal neu** (Lauf `kurz-s4e`, 2026-12-07):
+    //   Findet sich kein Einstieg und hat die Epoche inzwischen gewechselt,
+    //   wird das Podbild neu gelesen und noch einmal gesucht. 📌 Das Bild
+    //   wurde einmal gelesen und jede Ankündigung gegen seine Epoche geprüft;
+    //   kam die Suche erst nach dem Wechsel an (etwa hinter einer
+    //   Kanaleröffnung von einigen Minuten), trug die Ankündigung des
+    //   Einstiegs schon die neue Epoche und wurde verworfen: „kein Einstieg
+    //   kündigt sich an“.
+    let mut bild = leitung.podbild()?;
+    // ⛔️ **Ein gewählter Einstieg bleibt auch bei der Übergabe bindend**
+    //   (Podlauf `kurz-d5`, 2026-12-07). Steht er in keinem Pod der neuen
+    //   Epoche, scheitert der Abschnitt offen ([`einstieg_suchen`]), und kein
+    //   Ausfall geht zulasten des Gateways. 📌 Bis dahin fiel er still weg,
+    //   und der Klient zog einen Einstieg, den der Nutzer nicht gewählt hatte:
+    //   Prompt und Präfix gingen an einen fremden Miner, und meldete der sich
+    //   nicht an, zählte Entscheidung 6 das als Ausfall des ehrlichen Gateways.
+    let mut gefunden = Err(String::new());
+    for versuch in 0..2 {
+        gefunden = einstieg_suchen(leitung, kanal, &bild, gewaehlt)?;
+        if gefunden.is_ok() || versuch > 0 {
+            break;
+        }
+        let neu = leitung.podbild()?;
+        if neu.epoche == bild.epoche {
+            break;
+        }
+        bild = neu;
     }
     let epoche = EpochId(bild.epoche);
-    let mut gefunden = None;
-    for einstieg in kandidaten.into_iter().take(EINSTIEGE_HOECHSTENS) {
-        if let Gatewayantwort::Ankuendigung { ankuendigung, pipeline, pod } =
-            leitung.gateway_fragen(kanal.gateway, Gatewayfrage::Ankuendigung { einstieg })?
-        {
-            // ⛔️ Geprüft gegen die Kennung des gewählten Miners: Eine
-            //    Ankündigung, die nicht trägt, verwirft der Klient.
-            if let Ok(punkte) = pod_pruefen(&ankuendigung, &einstieg, epoche) {
-                gefunden = Some((einstieg, punkte, pipeline, pod));
-                break;
-            }
-        }
-    }
-    let (einstieg, punkte, pipeline, pod) = gefunden.ok_or("kein Einstieg kündigt sich an")?;
+    let (einstieg, punkte, pipeline, pod) = gefunden.map_err(|b| format!("kein Einstieg kündigt sich an ({b})"))?;
     let hoechstens = myl_types::inferenzauftrag::preis(prompt_token, u64::from(max_token));
-    let (auftrag, rueckweg) = anfrage_bauen(&punkte, epoche, pod, prompt.as_bytes(), prompt_token, max_token, pipeline, hoechstens)?;
+    let (auftrag, rueckweg) = anfrage_bauen(&punkte, epoche, pod, prompt.as_bytes(), prompt_token, max_token, pipeline, hoechstens, praefix)?;
     let anfrage = auftrag.sitzung;
     let mut zahler = Zahler::aus(kanal.start, kanal.laenge, kanal.offen)?;
     let vorher = zahler.gezahlt();
@@ -362,30 +619,161 @@ pub fn frage_stellen(
     let g = myl_types::freigabe::Getrenntauftrag { kanal: kanal.sitzung, einstieg, pod, prompt_token, auftrag, index, glied };
     let mut antwort = Antwort::neu(rueckweg);
     let mut stuecke = 0u32;
-    let mut naechste = leitung.gateway_fragen(kanal.gateway, Gatewayfrage::Beginnen(Box::new(g)))?;
+    let beginn = Gatewayfrage::Beginnen(Box::new(g));
+    let mut naechste = stueck_holen(leitung, kanal.gateway, beginn.clone(), anfrage, stuecke)?;
+    // 📌 **Das Gateway folgt der Kette später als der eigene Knoten**
+    //    (Podlauf `kurz-s4`, 2026-12-07): Der Klient sah seinen Kanal an
+    //    seinem Knoten, das Gateway stand rund 300 Blöcke (60 s) dahinter und
+    //    lehnte den Beginn ab (`KanalUnbekannt`). Ein Gateway hinter der Spitze
+    //    ist im offenen Netz der Normalfall. Abgelehnt heisst: nicht
+    //    angenommen, die Anzahlung ist nicht verbraucht. Derselbe Beginn wird
+    //    deshalb wiederholt, alle 10 s, höchstens `BEGINN_WARTEN`.
+    //    ⚑ Nicht mehr, sobald die Epoche gewechselt hat (D5): Der Pod
+    //    rechnet nur in der Epoche seiner Zusage, und der Umschlag ist an
+    //    den Schlüssel der alten gebunden.
+    let bis = std::time::Instant::now() + BEGINN_WARTEN;
+    let neue_epoche = || leitung.podbild().is_ok_and(|b| b.epoche > bild.epoche);
+    while matches!(naechste, Gatewayantwort::Abgelehnt) && std::time::Instant::now() < bis && !neue_epoche() {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        naechste = stueck_holen(leitung, kanal.gateway, beginn.clone(), anfrage, stuecke)?;
+    }
+    // 📌 **Nicht angenommen heisst nicht bezahlt** (Podlauf `kurz-s4`): Der
+    //    Klient schrieb die Anzahlung fort, auch wenn das Gateway den Beginn
+    //    ablehnte. Jeder weitere Versuch zahlte dann ab einem Glied, das das
+    //    Gateway nie gesehen hatte, und es lehnte mit `Ueberzahlt { verlangt:
+    //    11, gezahlt: 33 }` ab, bis der Kanal verfiel. Jetzt steht der Kanal
+    //    nach einem abgelehnten Beginn wieder dort, wo das Gateway ihn kennt.
+    //    Seit 2026-12-07 nimmt das Gateway die Anzahlung ebenso zurück, wenn
+    //    der Pod den Beginn ablehnt (GATEWAY 0.21.0); bis dahin blieb sie
+    //    dort verbucht, und die Ketten liefen auseinander.
+    if matches!(naechste, Gatewayantwort::Abgelehnt) {
+        kanal.offen = vorher;
+        kanal.ablegen()?;
+        // ⚑ D5: Die Epoche wechselte vor dem ersten Stück: im neuen Pod neu.
+        if neue_epoche() {
+            return Ok(Abschnitt { token: Vec::new(), text: String::new(), stuecke: 0, abweichungen: 0, pod, einstieg, fertig: false });
+        }
+        return Err("abgebrochen nach 0 Stücken: Abgelehnt (die Anzahlung gilt als nicht gezahlt)".into());
+    }
     loop {
         match naechste {
             Gatewayantwort::Stueck(m) => {
                 let kosten = antwort.stueck(&m)?;
                 stuecke += 1;
+                match nach_dem_stueck(kosten, antwort.fertig()) {
+                    NachDemStueck::Zahlen => {}
+                    NachDemStueck::Fertig => break,
+                    NachDemStueck::Fehler => return Err(format!("Stück {} kostet nichts und ist nicht das letzte", m.nummer)),
+                }
                 let (index, glied) = zahler.zahlen(kosten).ok_or("der Kanal reicht nicht für das nächste Stück")?;
                 kanal.offen = zahler.gezahlt();
                 kanal.ablegen()?;
-                naechste = leitung.gateway_fragen(kanal.gateway, Gatewayfrage::Zahlen { anfrage, index, glied })?;
+                naechste = stueck_holen(leitung, kanal.gateway, Gatewayfrage::Zahlen { anfrage, index, glied }, anfrage, stuecke)?;
             }
             Gatewayantwort::Bezahlt { .. } if antwort.fertig() => break,
+            // Die letzte Zahlung kam an, ihre Antwort nicht, und das Gateway
+            // hat die Anfrage schon abgeschlossen: Gelesen und bezahlt ist alles.
+            Gatewayantwort::Abgelehnt if antwort.fertig() => break,
+            // ⚑ D5: Mitten in der Antwort abgelehnt, und die Epoche wechselt:
+            //   Der Pod lieferte, was er in seiner Epoche rechnete; der Rest
+            //   kommt mit Präfix vom Pod der neuen.
+            Gatewayantwort::Abgelehnt if stuecke > 0 && epoche_wechselt(leitung, bild.epoche) => {
+                return Ok(Abschnitt { token: antwort.token, text: antwort.text, stuecke, abweichungen: antwort.abweichungen, pod, einstieg, fertig: false });
+            }
             andere => return Err(format!("abgebrochen nach {stuecke} Stücken: {andere:?}")),
         }
     }
-    Ok(Ergebnis {
-        token: antwort.token.len(),
-        text: antwort.text,
-        gezahlt: zahler.gezahlt() - vorher,
-        stuecke,
-        abweichungen: antwort.abweichungen,
-        pod,
-        einstieg,
-    })
+    Ok(Abschnitt { token: antwort.token, text: antwort.text, stuecke, abweichungen: antwort.abweichungen, pod, einstieg, fertig: true })
+}
+
+/// Ob der eigene Knoten binnen [`UEBERGABE_WARTEN`] eine spätere Epoche als
+/// `epoche` sieht.
+fn epoche_wechselt(leitung: &crate::bezahlen::Knotenleitung, epoche: u64) -> bool {
+    let bis = std::time::Instant::now() + UEBERGABE_WARTEN;
+    loop {
+        if leitung.podbild().is_ok_and(|b| b.epoche > epoche) {
+            return true;
+        }
+        if std::time::Instant::now() >= bis {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+
+
+
+/// Was nach einem gelesenen Stück folgt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NachDemStueck {
+    /// Es kostet etwas: zahlen, dann kommt das nächste oder `Bezahlt`.
+    Zahlen,
+    /// Das letzte Stück kostet nichts: Alles ist bezahlt.
+    Fertig,
+    /// Ein Stück ohne Kosten vor dem letzten: Dafür gibt es keine Zahlung.
+    Fehler,
+}
+
+/// 📌 **Fund 741 (2026-12-06):** Eine Zahlung über null Credits gibt es
+/// nicht: Die Hashkette verlangt einen Schritt nach vorn, und dasselbe Glied
+/// noch einmal hält das Gateway für eine Wiederholung der vorigen Zahlung und
+/// gibt das liegende Stück erneut heraus. Kostete das letzte Stück nichts (es
+/// trägt kein Token mehr), fragte der Klient deshalb bis zum Ende seiner Frist
+/// rund einmal je Sekunde (kurzer Podlauf, 3 Stücke gelesen, 486 Antworten).
+/// Kosten kann ein Stück vor dem letzten immer, es trägt
+/// [`myl_types::freigabe::STUECK_TOKEN`] Token.
+fn nach_dem_stueck(kosten: u64, fertig: bool) -> NachDemStueck {
+    match (kosten, fertig) {
+        (0, true) => NachDemStueck::Fertig,
+        (0, false) => NachDemStueck::Fehler,
+        _ => NachDemStueck::Zahlen,
+    }
+}
+
+/// Ob die Absage des Knotens heisst: Das Gateway hat im Netz nicht
+/// geantwortet (dann lohnt die Frage noch einmal).
+/// Die ersten acht Bytes als Hex, für Meldungen.
+fn hex_kurz(b: &[u8]) -> String {
+    b.iter().take(8).map(|x| format!("{x:02x}")).collect()
+}
+
+fn nicht_erreicht(f: &str) -> bool {
+    f.starts_with(myl_types::relais::GATEWAY_NICHT_ERREICHT)
+}
+
+/// ⚑ **Eine Frage, bis ein Stück oder eine Entscheidung kommt** (Fund 734,
+/// 735; 2026-12-06). `Laeuft` heisst: Der Pod rechnet noch, also abholen.
+/// Ging die Frage im Netz verloren, wird **dieselbe** noch einmal gestellt
+/// (das Gateway erkennt einen wiederholten Beginn und eine wiederholte
+/// Zahlung und holt dann ab). Kommt ein Stück zurück, das schon gelesen ist,
+/// hat das Gateway die Zahlung nicht bekommen: Sie geht noch einmal. Höchstens so lange, wie der Pod auf ein Stück wartet,
+/// und eine Minute mehr.
+fn stueck_holen(
+    leitung: &crate::bezahlen::Knotenleitung,
+    gateway: myl_types::ids::Address,
+    frage: myl_types::relais::Gatewayfrage,
+    anfrage: u64,
+    gelesen: u32,
+) -> Result<myl_types::relais::Gatewayantwort, String> {
+    use myl_types::relais::{Gatewayantwort, Gatewayfrage};
+    let bis = std::time::Instant::now() + myl_types::freigabe::STUECK_FRIST + std::time::Duration::from_secs(60);
+    let mut naechste = frage.clone();
+    loop {
+        match leitung.gateway_fragen(gateway, naechste.clone()) {
+            Ok(Gatewayantwort::Laeuft { .. }) => naechste = Gatewayfrage::Abholen { anfrage },
+            Ok(Gatewayantwort::Stueck(m)) if m.nummer < gelesen => {
+                // Nicht schneller als einmal je Sekunde: Bleibt das Gateway bei
+                // dem alten Stück, wird daraus sonst eine Last.
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                naechste = frage.clone();
+            }
+            Err(f) if nicht_erreicht(&f) => std::thread::sleep(std::time::Duration::from_secs(1)),
+            andere => return andere,
+        }
+        if std::time::Instant::now() > bis {
+            return Err(format!("kein Stück in der Frist (Anfrage {anfrage}, {gelesen} gelesen)"));
+        }
+    }
 }
 
 /// Zählt die Prompt-Token wie der Shard: mit dem Wortschatz des Modells
@@ -411,15 +799,27 @@ mod tests {
     use super::*;
     use myl_siegel::Epochenschluessel;
 
+    /// 📌 Fund 741: Das letzte Stück ohne Kosten beendet die Frage ohne
+    /// Zahlung; davor gibt es kein Stück ohne Kosten.
+    #[test]
+    fn ein_letztes_stueck_ohne_kosten_wird_nicht_bezahlt() {
+        assert_eq!(nach_dem_stueck(0, true), NachDemStueck::Fertig);
+        assert_eq!(nach_dem_stueck(0, false), NachDemStueck::Fehler);
+        assert_eq!(nach_dem_stueck(16, false), NachDemStueck::Zahlen);
+        assert_eq!(nach_dem_stueck(3, true), NachDemStueck::Zahlen, "ein letztes mit Kosten wird bezahlt, dann kommt Bezahlt");
+        assert_eq!(myl_types::freigabe::stueckpreis(2, 0), 0, "ein leeres letztes Stück kostet nichts");
+        assert!(myl_types::freigabe::stueckpreis(1, myl_types::freigabe::STUECK_TOKEN) > 0);
+    }
+
     /// ⚑ **Hin und zurück mit dem Shard**: Anfrage bauen, der Shard öffnet,
     /// der Klient liest die Stücke und zahlt nach eigener Zählung; ein
     /// Gateway, das eine falsche Token-Zahl nennt, wird erkannt.
     #[test]
     fn anfrage_lesen_und_selbst_zaehlen() {
         let s = Epochenschluessel::probe(EpochId(3), [4; 32]);
-        let punkte = Gegenpunkte { punkt: s.punkt(), kapselpunkt: s.kapselpunkt() };
+        let punkte = s.gegenpunkte();
         let pod = PodId::new([1; 32]);
-        let (auftrag, rueckweg) = anfrage_bauen(&punkte, EpochId(3), pod, b"hallo", 2, 32, Hash::sha256(b"p"), u64::MAX).expect("bauen");
+        let (auftrag, rueckweg) = anfrage_bauen(&punkte, EpochId(3), pod, b"hallo", 2, 32, Hash::sha256(b"p"), u64::MAX, &[]).expect("bauen");
         let (klartext, rueck_pod) = myl_siegel::einweg::anfrage_oeffnen(&s, pod, &auftrag.prompt_versiegelt).expect("öffnen");
         let inhalt: Anfrageinhalt = borsh::from_slice(&klartext).expect("Inhalt");
         assert_eq!(inhalt.nummer, auftrag.sitzung);

@@ -41,6 +41,47 @@ pub const AGENT_VERSION: &str = "myl-net/0.6.0";
 /// Blöcke und PoI-Bündel, begrenzen aber Missbrauch.
 pub const MAX_GOSSIP_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
+/// ⚑ **So viele Nachrichten haelt Gossipsub je Verbindung hoechstens zum
+/// Senden bereit** (`connection_handler_queue_len`; Vorgabe von libp2p
+/// 5 000, hier 500 seit dem 2026-12-08). Die Grenze zaehlt Nachrichten, nicht
+/// Bytes, und jede Warteschlange haelt eine eigene Kopie. Eine Gegenstelle,
+/// die langsam liest, ob ueberlastet oder mit Absicht, bindet so je Verbindung
+/// bis zu so viele weitergeleitete Nachrichten; bei Transaktionen von rund
+/// 7,4 KB und Bloecken bis 1 MB mit 5 000 Hunderte MB.
+///
+/// 📌 Podlauf `lang-d5c` (jeder zweite Miner mit 500): Gossipsub meldete an
+/// allen Knoten volle Warteschlangen, auch mit 5 000. Nach drei Laststufen
+/// hielten die Knoten mit 500 im Mittel 404 MB, die mit 5 000 730 MB (bis
+/// 1 009 MB); in `lang-d5` und `lang-d5b` beendete der OOM-Killer Knoten bei
+/// 1,2 bis 1,4 GB. Was eine volle Warteschlange verwirft, erreicht die
+/// Gegenstelle ohnehin nicht rechtzeitig: Weitergeleitetes verfaellt nach
+/// 1 s, Eigenes nach 5 s.
+pub const GOSSIP_WARTESCHLANGE: usize = 500;
+
+/// ⚑ **Der Eilweg: eine zweite Gossipsub-Instanz fuer Bloecke und
+/// Konsensrunden** (NETWORKING 4.1, 2026-12-08), unter diesem Protokollnamen.
+///
+/// In Gossipsub teilen sich Veroeffentlichen und Weiterreichen je Verbindung
+/// eine Warteschlange ohne Vorrang. Unter Transaktionslast warteten Bloecke
+/// hinter Hunderten Transaktionen, und Weitergereichtes verfaellt dort nach
+/// 1 s; im Podlauf `lang-u1` lief daraus bei 40 Transaktionen je Sekunde
+/// eine Gabel ueber 120 Bloecke. Eine eigene Instanz hat je Verbindung eine
+/// eigene Warteschlange und einen eigenen Strom; der Multiplexer verteilt
+/// die Leitung zwischen beiden Stroemen, ein Block wartet also hoechstens auf
+/// Bloecke und Stimmen.
+///
+/// ⚠️ Ein eigener Protokollname geht in libp2p-gossipsub 0.50.1 nur mit der
+/// Fassung 1.1; IDONTWANT (1.2) fehlt auf dem Eilweg. Die Transaktionen
+/// behalten es auf dem gewoehnlichen Weg.
+pub const EILWEG_PROTOKOLL: &str = "/myelith/eilweg/1.1.0";
+
+/// ⚑ **So viele Nachrichten haelt der Eilweg je Verbindung hoechstens zum
+/// Senden bereit.** Bei einem Slot von 600 ms sind das ueber 30 s an Bloecken,
+/// samt den Stimmen der Pruefpunkte; Weitergereichtes verfaellt nach 1 s,
+/// Eigenes nach 5 s. Mehr Platz hielte nur Kopien, die zu spaet kaemen, bis
+/// zu [`crate::validation::MAX_BLOCKS_BYTES`] je Stueck.
+pub const EILWEG_WARTESCHLANGE: usize = 64;
+
 /// Netz-Konfiguration eines Nodes.
 #[derive(Debug, Clone)]
 pub struct NetConfig {
@@ -76,6 +117,9 @@ pub struct NetConfig {
     /// 2026-11-19): Ausgehende Verbindungen zählen je AS statt je /16
     /// ([`crate::netzgruppe`]). Vorgabe keine.
     pub as_zuordnung: Option<std::sync::Arc<crate::netzgruppe::AsZuordnung>>,
+    /// Wie viele Nachrichten Gossipsub je Verbindung zum Senden bereithaelt
+    /// (Standard: [`GOSSIP_WARTESCHLANGE`]).
+    pub gossip_warteschlange: usize,
 }
 
 impl Default for NetConfig {
@@ -90,6 +134,7 @@ impl Default for NetConfig {
             nat: NatKonfig::default(),
             lokale_suche: false,
             as_zuordnung: None,
+            gossip_warteschlange: GOSSIP_WARTESCHLANGE,
         }
     }
 }

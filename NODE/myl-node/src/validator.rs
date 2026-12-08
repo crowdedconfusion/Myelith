@@ -208,6 +208,9 @@ impl PayloadValidator for ProtokollValidator {
     fn validate(&self, topic: GossipTopic, data: &[u8]) -> bool {
         match topic {
             GossipTopic::Blocks => liest_sich_vollstaendig_als::<Block>(data),
+            // ⚑ Der Kompaktblock (NETWORKING 4.1): hier nur die Form; seine
+            //   Pruefung folgt im Knoten, wenn er zusammengesetzt ist.
+            GossipTopic::Kompaktbloecke => crate::kompakt::Kompaktblock::aus_bytes(data).is_some(),
             GossipTopic::Transactions => liest_sich_vollstaendig_als::<Transaktion>(data),
             // ⚑ **A10: Latenz-Atteste werden geprüft.**
             //

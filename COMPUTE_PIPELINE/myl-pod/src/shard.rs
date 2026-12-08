@@ -110,7 +110,108 @@ pub struct ShardNode {
     /// [`Self::einmal_rechnen`]).
     einmal: Mutex<Einmal>,
     einmal_frei: std::sync::Condvar,
+    /// ⚑ **Das Buch des Shards** (Stufe 4, 2026-12-07, [`Buch`]).
+    buch: Mutex<Buch>,
 }
+
+/// Das Buch eines Bündels: Epoche und Pod.
+pub type Buchschluessel = (u64, myl_types::ids::PodId);
+
+/// ⚑ **Das Buch des Shards** (Stufe 4, 2026-12-07): was dieser Shard selbst
+/// gerechnet hat und welche Sitzungen davon abgeschlossen sind.
+///
+/// 📌 Bis hierher unterschrieb ein Shard jedes Bündel, dessen Anspruch zur
+/// genannten Segmentzahl passte (Fund 743): Die Zahl nannte der
+/// Koordinator, und ein Shard unterschrieb beliebig viele Bündel je Pod und
+/// Epoche. Zwei Ortsdienste über demselben Pod bauten zwei Bündel, eines
+/// gewann, die Arbeit des anderen kam in keines.
+///
+/// Jetzt gilt:
+/// - Ein Pass wird gebucht, wenn dieser Shard ihn gerechnet hat.
+/// - Eine Sitzung ist abgeschlossen, wenn ein Koordinator sie geliefert
+///   hat, mit der Zahl ihrer Pässe; die Pässe `0..n` müssen alle im Buch
+///   stehen. Eine angehaltene Sitzung wird nie abgeschlossen und kommt in
+///   kein Bündel.
+/// - Die erste Position (sie rechnet die Einbettung) hält dazu die Segmente
+///   jeder abgeschlossenen Sitzung. Aus ihnen baut **jeder** Ortsdienst
+///   dasselbe Bündel; die erste Abfrage schliesst das Buch.
+/// - Unterschrieben wird je Epoche und Pod höchstens **ein** Bündel. Dasselbe
+///   noch einmal ist dieselbe Unterschrift.
+#[derive(Default)]
+pub struct Buch {
+    /// Je Sitzung die Positionen, die dieser Shard gerechnet hat.
+    paesse: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>,
+    /// Je Sitzung das Buch, in dem sie abgeschlossen wurde, und ihre Pässe.
+    abgeschlossen: std::collections::BTreeMap<u64, (Buchschluessel, u64)>,
+    /// Nur an der ersten Position: die Segmente je Buch und Sitzung.
+    segmente: std::collections::BTreeMap<Buchschluessel, std::collections::BTreeMap<u64, Vec<crate::coordinator::CompletedSegment>>>,
+    /// Bücher, die abgefragt und damit geschlossen sind.
+    geschlossen: std::collections::BTreeSet<Buchschluessel>,
+    /// Je Buch die unterschriebene Botschaft.
+    unterschrieben: std::collections::BTreeMap<Buchschluessel, Vec<u8>>,
+    /// Nur an der ersten Position: eine Sitzung, deren Segmente in Teilen
+    /// kommen, mit ihrer Passzahl, bis alle da sind.
+    in_teilen: std::collections::BTreeMap<(Buchschluessel, u64), (u64, Vec<crate::coordinator::CompletedSegment>)>,
+    /// Die Sitzungen mit Pässen in der Folge ihres ersten Passes; die
+    /// älteste fällt zuerst, wenn es mehr als [`PAESSE_SITZUNGEN_HOECHSTENS`]
+    /// werden.
+    paesse_folge: std::collections::VecDeque<u64>,
+    /// Die jüngste Epoche, die ein Buchschlüssel nannte.
+    juengste: u64,
+}
+
+/// ⚑ **So viele Epochen hinter der jüngsten hält ein Shard sein Buch**
+/// (Durchsicht vom 2026-12-07). Die Kette nimmt ein Bündel nur in seiner
+/// eigenen Epoche und je Epoche und Pod einmal (`buendel_einreichen`:
+/// `FremdeEpoche`, `BuendelExistiert`); was weiter zurückliegt, braucht
+/// niemand mehr. 📌 Bis dahin wuchs das Buch mit jeder Sitzung und jeder
+/// Epoche, auch im ehrlichen Betrieb, und ein Koordinator konnte
+/// `in_teilen` mit angefangenen Sitzungen füllen, ohne Grenze.
+pub const BUCH_EPOCHEN_BEHALTEN: u64 = 3;
+
+/// Höchstens so viele Sitzungen kommen zugleich in Teilen.
+pub const IN_TEILEN_HOECHSTENS: usize = 1024;
+
+/// ⚑ **Höchstens so viele Sitzungen hält das Buch mit ihren Pässen**
+/// (Durchsicht vom 2026-12-07). Eine Nachricht des Pods trägt keine Epoche;
+/// die Pässe einer abgeschlossenen Sitzung fallen mit dem Buch ihrer Epoche,
+/// die einer nie abgeschlossenen der Reihe nach. 📌 Die erste Fassung
+/// band die Pässe an die jüngste bis dahin gesehene Epoche, und ein frischer
+/// Shard (null) oder einer, der Epochen nicht auf Position stand, verlor
+/// beim ersten Abschluss die Pässe genau der Sitzung, die er abschliessen
+/// sollte (`tests/buch_im_shard.rs`).
+pub const PAESSE_SITZUNGEN_HOECHSTENS: usize = 65_536;
+
+impl Buch {
+    /// Nimmt die Epoche eines Buchschlüssels zur Kenntnis, kürzt, was weiter
+    /// als [`BUCH_EPOCHEN_BEHALTEN`] hinter der jüngsten liegt, und sagt, ob
+    /// diese Epoche noch gilt.
+    fn epoche_zulassen(&mut self, epoche: u64) -> bool {
+        if epoche > self.juengste {
+            self.juengste = epoche;
+            let grenze = epoche.saturating_sub(BUCH_EPOCHEN_BEHALTEN);
+            let alt = |k: &Buchschluessel| k.0 < grenze;
+            self.segmente.retain(|k, _| !alt(k));
+            self.geschlossen.retain(|k| !alt(k));
+            self.unterschrieben.retain(|k, _| !alt(k));
+            self.in_teilen.retain(|(k, _), _| !alt(k));
+            let weg: Vec<u64> = self.abgeschlossen.iter().filter(|(_, (k, _))| alt(k)).map(|(s, _)| *s).collect();
+            for sitzung in &weg {
+                self.abgeschlossen.remove(sitzung);
+                self.paesse.remove(sitzung);
+            }
+            if !weg.is_empty() {
+                let paesse = &self.paesse;
+                self.paesse_folge.retain(|s| paesse.contains_key(s));
+            }
+        }
+        epoche >= self.juengste.saturating_sub(BUCH_EPOCHEN_BEHALTEN)
+    }
+}
+
+/// Höchstens so viele Segmente liefert eine Abfrage des Buchs (rund 1,5 KiB
+/// je Segment beim 0,6B, also unter 1 MiB); mehr in mehreren.
+pub const BUCH_SEITE: u64 = 512;
 
 /// Was [`ShardNode::einmal_rechnen`] je Sitzung führt.
 #[derive(Default)]
@@ -258,7 +359,143 @@ impl ShardNode {
             dekodier_digest: Mutex::new(HashMap::new()),
             einmal: Mutex::new(Einmal::default()),
             einmal_frei: std::sync::Condvar::new(),
+            buch: Mutex::new(Buch::default()),
         }
+    }
+
+    /// Bucht die Pässe dieser Nachrichten als gerechnet (Stufe 4).
+    pub fn paesse_buchen(&self, msgs: &[PodMessage]) {
+        if let Ok(mut b) = self.buch.lock() {
+            for m in msgs {
+                if !b.paesse.contains_key(&m.session_id) {
+                    b.paesse_folge.push_back(m.session_id);
+                }
+                b.paesse.entry(m.session_id).or_default().insert(m.position);
+            }
+            while b.paesse.len() > PAESSE_SITZUNGEN_HOECHSTENS {
+                let Some(alt) = b.paesse_folge.pop_front() else {
+                    break;
+                };
+                b.paesse.remove(&alt);
+            }
+        }
+    }
+
+    /// ⚑ **Schliesst eine gelieferte Sitzung ab** (Stufe 4): ihre ersten
+    /// `durchlaeufe` Pässe, die dieser Shard alle gerechnet haben muss. Ein
+    /// zweiter Abschluss derselben Sitzung ersetzt den ersten (der Schnitt
+    /// eines Zwillings), nie in einem anderen Buch. Null nimmt sie heraus.
+    /// Die erste Position verlangt dazu genau die Segmente `0..durchlaeufe`.
+    pub fn abschliessen(
+        &self,
+        schluessel: Buchschluessel,
+        sitzung: u64,
+        durchlaeufe: u64,
+        segmente: Vec<crate::coordinator::CompletedSegment>,
+    ) -> Result<(), String> {
+        let mut b = sperre(&self.buch, "Buch")?;
+        if !b.epoche_zulassen(schluessel.0) {
+            return Err(format!("Shard {}: das Buch der Epoche {} ist vorbei", self.shard_index, schluessel.0));
+        }
+        if b.geschlossen.contains(&schluessel) {
+            return Err(format!("Shard {}: das Buch der Epoche {} ist geschlossen, Sitzung {sitzung} kommt in kein Bündel", self.shard_index, schluessel.0));
+        }
+        if let Some((anderes, _)) = b.abgeschlossen.get(&sitzung) {
+            if *anderes != schluessel {
+                return Err(format!("Shard {}: Sitzung {sitzung} ist in einem anderen Buch abgeschlossen", self.shard_index));
+            }
+        }
+        let gerechnet = b.paesse.get(&sitzung);
+        if !(0..durchlaeufe).all(|p| gerechnet.is_some_and(|g| g.contains(&p))) {
+            return Err(format!("Shard {}: Sitzung {sitzung} mit {durchlaeufe} Pässen, gerechnet hat er nicht alle", self.shard_index));
+        }
+        if self.has_embedding {
+            let passt = segmente.len() as u64 == durchlaeufe
+                && segmente.iter().enumerate().all(|(i, c)| {
+                    crate::coordinator::sitzung_und_position(&c.id) == (sitzung, i as u64) && c.position == i as u64
+                });
+            if !passt {
+                return Err(format!("Shard {}: die Segmente der Sitzung {sitzung} passen nicht zu ihren {durchlaeufe} Pässen", self.shard_index));
+            }
+        }
+        if durchlaeufe == 0 {
+            b.abgeschlossen.remove(&sitzung);
+            if let Some(je) = b.segmente.get_mut(&schluessel) {
+                je.remove(&sitzung);
+            }
+            return Ok(());
+        }
+        b.abgeschlossen.insert(sitzung, (schluessel, durchlaeufe));
+        if self.has_embedding {
+            b.segmente.entry(schluessel).or_default().insert(sitzung, segmente);
+        }
+        Ok(())
+    }
+
+    /// ⚑ **Ein Teil eines Abschlusses** (Stufe 4): Die erste Position
+    /// sammelt die Segmente einer langen Sitzung lückenlos ab Position 0 und
+    /// schliesst sie ab, sobald alle `durchlaeufe` da sind; ein Teil ab 0
+    /// beginnt neu. Jede andere Position schliesst gleich ab, ohne Segmente.
+    pub fn abschliessen_teil(
+        &self,
+        schluessel: Buchschluessel,
+        sitzung: u64,
+        durchlaeufe: u64,
+        ab: u64,
+        segmente: Vec<crate::coordinator::CompletedSegment>,
+    ) -> Result<(), String> {
+        if !self.has_embedding || durchlaeufe == 0 || (ab == 0 && segmente.len() as u64 == durchlaeufe) {
+            return self.abschliessen(schluessel, sitzung, durchlaeufe, segmente);
+        }
+        let ganz = {
+            let mut b = sperre(&self.buch, "Buch")?;
+            if !b.epoche_zulassen(schluessel.0) {
+                return Err(format!("Shard {}: das Buch der Epoche {} ist vorbei", self.shard_index, schluessel.0));
+            }
+            if b.geschlossen.contains(&schluessel) {
+                return Err(format!("Shard {}: das Buch der Epoche {} ist geschlossen, Sitzung {sitzung} kommt in kein Bündel", self.shard_index, schluessel.0));
+            }
+            if ab == 0 && b.in_teilen.len() >= IN_TEILEN_HOECHSTENS && !b.in_teilen.contains_key(&(schluessel, sitzung)) {
+                return Err(format!("Shard {}: schon {IN_TEILEN_HOECHSTENS} Sitzungen in Teilen", self.shard_index));
+            }
+            if ab == 0 {
+                b.in_teilen.insert((schluessel, sitzung), (durchlaeufe, Vec::new()));
+            }
+            let Some((n, bisher)) = b.in_teilen.get_mut(&(schluessel, sitzung)) else {
+                return Err(format!("Shard {}: ein Teil der Sitzung {sitzung} ab {ab} ohne Anfang", self.shard_index));
+            };
+            if *n != durchlaeufe || bisher.len() as u64 != ab || ab + segmente.len() as u64 > durchlaeufe {
+                b.in_teilen.remove(&(schluessel, sitzung));
+                return Err(format!("Shard {}: der Teil der Sitzung {sitzung} ab {ab} passt nicht an", self.shard_index));
+            }
+            bisher.extend(segmente);
+            if (bisher.len() as u64) < durchlaeufe {
+                return Ok(());
+            }
+            b.in_teilen.remove(&(schluessel, sitzung)).map(|(_, s)| s).unwrap_or_default()
+        };
+        self.abschliessen(schluessel, sitzung, durchlaeufe, ganz)
+    }
+
+    /// ⚑ **Die Segmente eines Buchs, ab `ab`, höchstens [`BUCH_SEITE`]**
+    /// (Stufe 4): nur an der ersten Position, nach Sitzung und Position
+    /// geordnet. Die Abfrage schliesst das Buch: Was danach abgeschlossen
+    /// würde, kommt in kein Bündel dieser Epoche, und jeder Ortsdienst baut
+    /// dasselbe. Liefert auch die Gesamtzahl.
+    pub fn buch_lesen(&self, schluessel: Buchschluessel, ab: u64) -> Result<(u64, Vec<crate::coordinator::CompletedSegment>), String> {
+        if !self.has_embedding {
+            return Err(format!("Shard {}: das Buch der Segmente führt die erste Position", self.shard_index));
+        }
+        let mut b = sperre(&self.buch, "Buch")?;
+        if !b.epoche_zulassen(schluessel.0) {
+            return Err(format!("Shard {}: das Buch der Epoche {} ist vorbei", self.shard_index, schluessel.0));
+        }
+        b.geschlossen.insert(schluessel);
+        let alle: Vec<&crate::coordinator::CompletedSegment> =
+            b.segmente.get(&schluessel).map(|je| je.values().flatten().collect()).unwrap_or_default();
+        let gesamt = alle.len() as u64;
+        let seite = alle.into_iter().skip(usize::try_from(ab).unwrap_or(usize::MAX)).take(BUCH_SEITE as usize).cloned().collect();
+        Ok((gesamt, seite))
     }
 
     /// ⚑ **Eine Anfrage, die schon gerechnet ist, wird wiederholt, nicht
@@ -391,13 +628,74 @@ impl ShardNode {
     /// `DST_SHARD_TRANSITION` trägt. Ein eigenes Rollenbyte wie in
     /// [`crate::trace::Rolle`] braucht es hier nicht: Wo eine Klasse ihre
     /// eigene DST hat, ist die Rolle darin schon enthalten.
+    ///
+    /// ⛔️ **Fund 744 (2026-12-06): Die Botschaft baut der Shard selbst.**
+    /// Bis dahin nahm diese Methode eine fertige Botschaft als Bytes und
+    /// prüfte nur `vtfe` gegen `segmente`, zwei Zahlen, die neben der
+    /// Botschaft mitkamen. Der Schlüssel ist der Konsensschlüssel des
+    /// Miners, und jeder Netzteilnehmer konnte die Anfrage über den
+    /// Knoten an den Shard schicken: ein Unterschriftenorakel für jede
+    /// Botschaft, die nur BLS verlangt, darunter ein vollständig
+    /// unterschriebenes Bündel mit erfundener Arbeit für einen fremden
+    /// Pod, dessen Stichprobe dann die ehrlichen Mitglieder traf.
+    /// Jetzt kommt das Bündel als Struktur, und unterschrieben wird
+    /// [`myl_types::poi_botschaft::bundle_message`] über genau die
+    /// Felder, die geprüft wurden. Eine Methode, die fremde Bytes
+    /// unterschreibt, gibt es nicht mehr.
     pub fn signiere_buendel(
         &self,
-        botschaft: &[u8],
-        vtfe_claimed: u64,
-        segmente: u64,
+        buendel: &myl_types::PoIBundle,
         pod_zuschnitte: &[myl_tokenomics::ShardZuschnitt],
     ) -> Result<BlsSignature, String> {
+        if buendel.segmente > myl_types::MAX_SEGMENTE_JE_BUENDEL {
+            return Err(format!("Shard {} unterschreibt nicht: {} Segmente, höchstens {}", self.shard_index, buendel.segmente, myl_types::MAX_SEGMENTE_JE_BUENDEL));
+        }
+        // ⚑ Stufe 4: ohne Sitzungsliste nicht; sie ist, was gegen das Buch
+        //   geprüft wird (eine leere Liste gilt sonst als „keine Liste“).
+        if buendel.sitzungen.is_empty() || myl_types::sitzungsliste_pruefen(&buendel.sitzungen, buendel.segmente).is_err() {
+            return Err(format!("Shard {} unterschreibt nicht: die Liste der Sitzungen passt nicht zur Segmentzahl", self.shard_index));
+        }
+        let vtfe_claimed = buendel.vtfe_claimed;
+        let segmente = u64::from(buendel.segmente);
+        let botschaft = myl_types::poi_botschaft::bundle_message(buendel);
+        // ⚑ **Nur über das eigene Buch, je Epoche und Pod einmal** (Stufe 4).
+        let schluessel: Buchschluessel = (buendel.epoch.0, buendel.pod);
+        let mut buch = sperre(&self.buch, "Buch")?;
+        if !buch.epoche_zulassen(schluessel.0) {
+            return Err(format!("Shard {} unterschreibt nicht: die Epoche {} ist vorbei", self.shard_index, schluessel.0));
+        }
+        if let Some(frueher) = buch.unterschrieben.get(&schluessel) {
+            if *frueher != botschaft {
+                return Err(format!("Shard {} unterschreibt nicht: für Epoche {} und diesen Pod ist schon ein anderes Bündel unterschrieben", self.shard_index, schluessel.0));
+            }
+        }
+        for z in &buendel.sitzungen {
+            match buch.abgeschlossen.get(&z.sitzung) {
+                Some((b, n)) if *b == schluessel && *n == u64::from(z.segmente) => {}
+                // ⚠️ Eine Sitzung, die dieser Shard gar nicht kennt: Er kam
+                //   als Vertreter später dazu. Die erste Position prüft sie
+                //   (unten), die Zwillinge und die Bezahlung der Kette.
+                None if !self.has_embedding && !buch.paesse.contains_key(&z.sitzung) => {}
+                _ => {
+                    return Err(format!(
+                        "Shard {} unterschreibt nicht: Sitzung {} mit {} Segmenten steht so nicht in seinem Buch",
+                        self.shard_index, z.sitzung, z.segmente
+                    ))
+                }
+            }
+        }
+        if self.has_embedding {
+            // ⛔️ Die erste Position baut das Bündel aus ihrem Buch nach: Es
+            //   muss genau das sein, kein Segment mehr und keines weniger.
+            if !buch.geschlossen.contains(&schluessel) {
+                return Err(format!("Shard {} unterschreibt nicht: das Buch der Epoche {} wurde nicht abgefragt", self.shard_index, schluessel.0));
+            }
+            let eigene: Vec<crate::coordinator::CompletedSegment> =
+                buch.segmente.get(&schluessel).map(|je| je.values().flatten().cloned().collect()).unwrap_or_default();
+            if !crate::coordinator::buendel_passt_zu(buendel, &eigene) {
+                return Err(format!("Shard {} unterschreibt nicht: das Bündel ist nicht das aus seinem Buch", self.shard_index));
+            }
+        }
         let profil = self.modell_profil();
         let mut erwartet = 0u64;
         for z in pod_zuschnitte {
@@ -412,9 +710,9 @@ impl ShardNode {
                 self.shard_index, vtfe_claimed, erwartet, segmente
             ));
         }
-        self.bls_sk
-            .sign(botschaft)
-            .map_err(|e| format!("Shard {}: {}", self.shard_index, e))
+        let unterschrift = self.bls_sk.sign(&botschaft).map_err(|e| format!("Shard {}: {}", self.shard_index, e))?;
+        buch.unterschrieben.insert(schluessel, botschaft);
+        Ok(unterschrift)
     }
 
     pub fn public_key(&self) -> BlsPublicKey {
@@ -1209,6 +1507,37 @@ impl ShardNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⚑ Das Buch hält nur die letzten Epochen (Durchsicht vom 2026-12-07):
+    /// Ältere Bücher, Abschlüsse und Pässe fallen weg, und eine vergangene
+    /// Epoche wird nicht wieder geöffnet.
+    #[test]
+    fn das_buch_vergisst_vergangene_epochen() {
+        let pod = myl_types::ids::PodId::new([1u8; 32]);
+        let mut b = Buch::default();
+        assert!(b.epoche_zulassen(5));
+        b.geschlossen.insert((5, pod));
+        b.unterschrieben.insert((5, pod), vec![1]);
+        b.abgeschlossen.insert(9, ((5, pod), 2));
+        b.paesse.insert(9, [0, 1].into_iter().collect());
+        b.paesse_folge.push_back(9);
+        // Eine nie abgeschlossene Sitzung bleibt, gleich wie weit die
+        // Epoche springt.
+        b.paesse.insert(11, [0].into_iter().collect());
+        b.paesse_folge.push_back(11);
+        // Noch innerhalb des Fensters: alles bleibt.
+        assert!(b.epoche_zulassen(5 + BUCH_EPOCHEN_BEHALTEN));
+        assert!(b.geschlossen.contains(&(5, pod)) && b.paesse.contains_key(&9));
+        // Eine Epoche weiter: alles zu Epoche 5 ist fort.
+        assert!(b.epoche_zulassen(6 + BUCH_EPOCHEN_BEHALTEN));
+        assert!(b.geschlossen.is_empty() && b.unterschrieben.is_empty() && b.abgeschlossen.is_empty());
+        assert_eq!(b.paesse.keys().copied().collect::<Vec<_>>(), vec![11]);
+        assert_eq!(b.paesse_folge, [11]);
+        assert!(!b.epoche_zulassen(5), "eine vergangene Epoche oeffnet sich nicht wieder");
+        assert!(b.epoche_zulassen(6), "die aelteste behaltene gilt");
+        assert!(b.epoche_zulassen(100));
+        assert!(b.paesse.contains_key(&11), "ein Sprung nimmt keine offenen Pässe");
+    }
     use crate::trace::activation_hash;
 
     /// Dummy-Aktivierungen und eine Spur, die dazu passt.

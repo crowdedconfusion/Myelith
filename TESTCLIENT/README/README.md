@@ -1,7 +1,7 @@
 # TESTCLIENT: das Messgerät (`myl-testclient`, Programm `myl-test`)
 
-> **Version:** 0.79.4
-> **Datum:** 2026-12-04
+> **Version:** 0.83.2
+> **Datum:** 2026-12-08
 > **Status:** `myl-test` fährt Hardware-, Determinismus- und
 > Konformitätsläufe mit einem Protokoll, das zwischen Maschinen und
 > Modellständen vergleichbar bleibt; `vergleich` urteilt über zwei
@@ -537,6 +537,105 @@ COMPUTE_PIPELINE Phase 1: erstmals über einen aufrufbaren Befehl statt
 über einen Integrationstest.
 
 ## Changelog
+
+### v0.83.2 (2026-12-08): Kompaktblöcke im Podlauf (`myl-testclient` 0.83.2)
+
+- `podlauf.py` nennt in der Zeile „Kompaktbloecke“ (NODE 0.161.0): übernommene Blöcke, Blöcke mit Lücke und fehlende Transaktionen, vollständig Nachgeliefertes mit Mitte und Höchstwert der Dauer und dem Anteil aus dem Gossip, unvollständig, verfallen, gescheitert, falsch.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei.
+
+### v0.83.1 (2026-12-08): Volle Warteschlangen je Weg im Podlauf (`myl-testclient` 0.83.1)
+
+- `podlauf.py` zählt die Einträge `langsam` aller Knoten und nennt sie in der Zeile „Volle Warteschlangen“ getrennt nach gewöhnlichem Weg und Eilweg (NETWORKING 0.36.0), dazu die auf dem Eilweg verworfenen Nachrichten.
+
+### v0.83.0 (2026-12-08): Lastgeber und Probegeld rechnen den Grundpreis in Tausendsteln (`myl-testclient` 0.83.0)
+
+- `lastgeber` und `probegeld` lesen `grundpreis_milli` und rechnen die Gebühr über `gebuehr_fuer` (CONSENSUS 0.104.0). Die Ausgabe `grundpreis_max` und die Zeilen zum Boden nennen den Preis in Tausendsteln (Boden 1 000).
+- `gesamtlauf` rechnet die Gebühr ebenso.
+
+### v0.82.2 (2026-12-08): Die Sendewarteschlange für alle Knoten eines Laufs (`myl-testclient` 0.82.2)
+
+- `podlauf.py --gossip-alle`: `--gossip-warteschlange` gilt für alle Miner und den Erzeuger statt für jeden zweiten. Für den Vergleich zwischen Läufen; die Zweigwechsel betreffen das ganze Netz und lassen sich innerhalb eines gemischten Laufs nicht zuordnen.
+
+### v0.82.1 (2026-12-08): Der Lastgeber misst die Gebühr einer Transaktion (`myl-testclient` 0.82.1)
+
+- ⛔️ `lastgeber` rechnete mit „rund 200 Byte“ je Transaktion, also 1 200 Gebühreneinheiten; seit ML-DSA wiegt ein Burn rund 9 450. Jeder Absender bekam 100 000 und konnte genau 10 Burns bezahlen. 📌 In drei Podläufen (`lang-d5`, `lang-d5c`, `lang-d5d`) nahm die Kette in der Stufe 50/s genau 1 000 von 3 008 auf; der Rest lag unbezahlbar im Mempool, und weil die Zählung dieselbe Schätzung nahm, hiess er „verloren“ statt „ohne Guthaben“. Die Auswertung suchte die Ursache im Netz.
+- Jetzt misst der Lastgeber die Einheiten einmal an einem unterschriebenen Burn und einer unterschriebenen Überweisung (die größere zählt) und nennt sie in der Zeile `[last] je Transaktion …`.
+- ⚠️ Mit den echten Kosten (rund 0,0095 MYL je Burn) trägt das Probegeld der Probekette nur kleine Stufen; über der Reserve lagen nach drei Stufen zusammen noch 1,34 MYL. Größere Stufen werden gedeckelt und gemeldet.
+
+### v0.82.0 (2026-12-08): Der Podlauf vergleicht die Sendewarteschlange von Gossipsub (`myl-testclient` 0.82.0)
+
+- `podlauf.py --gossip-warteschlange <n>`: jeder zweite Miner mit dieser Länge der Sendewarteschlange (NODE 0.158.0), die anderen mit der Vorgabe; `speicher.jsonl` nennt sie je Knoten. Wie `--arenen` für den Vergleich des Speichers unter Last.
+- `KnotenKonfig` in `knoten.rs` und zwei Proben mit dem neuen Feld `gossip_warteschlange`.
+
+### v0.81.7 (2026-12-07): Übergaben auch in gescheiterten Fragen (`myl-testclient` 0.81.7)
+
+- `podlauf.py` zählt Übergaben am Epochenrand auch in einer getrennten Frage, die scheitert, und nennt sie in der Zeile „Getrennte Kenntnis“ eigens. 📌 Im Lauf `kurz-d5` scheiterte die einzige Übergabe, und der Bericht nannte null. Die Meldung einer gescheiterten Frage behält 400 statt 240 Zeichen, damit der Grund neben dem gelieferten Text steht.
+
+### v0.81.6 (2026-12-07): Der Podlauf zählt Übergaben am Epochenrand (`myl-testclient` 0.81.6)
+
+- Der Wert der Stufe `block` im Stack deckt den unterschriebenen Inhalt der Transaktion und den Blockhash ohne sie, nicht mehr die Unterschrift. 📌 Seit ML-DSA hedged unterschreibt (SHARED_TYPES 0.85.0), war dieselbe Transaktion in jedem Lauf anders unterschrieben und `gesamtwert_ist_ueber_laeufe_stabil` rot.
+- `verzahnte_simulation`, Station 8 (uneiniges Paar) eine Epoche später. 📌 Seit eine Epoche 600 statt 1 800 Blöcke hat, ist die Kapazität je Pod auf dem Probenetz (500 ms je Slot) ein Drittel; die aus Station 7 gerollten 45 Pässe senkten den Trainingsanteil auf 7 000 bp, und von zwei Pods trainierte einer, ohne Paar. Die Station fehlte. Im Betrieb bleibt die Kapazität gleich (6 s je Slot).
+- `podlauf.py` liest die Zeile von `myl getrennt` auch mit der neuen Angabe `Übergaben n` (CLIENT 0.257.0) und nennt die Summe in der Zeile „Getrennte Kenntnis“. 📌 Das alte Muster hätte jede Antwort mit der neuen Zeile als unbeantwortet gezählt.
+
+### v0.81.5 (2026-12-07): Der Podlauf wählt seinen Einstieg selbst (`myl-testclient` 0.81.5)
+
+- `podlauf.py --getrennt` ruft `myl getrennt` mit `--einstieg` und der Kennung von m08 aus dessen `shard_angekuendigt`. Nur m08 führt im Lauf einen Ortsdienst; seit der Regel gegen das Lenken (CLIENT 0.256.0) ginge eine Absage eines anderen, frisch stimmenden Miners zulasten des Gateways und liesse die Frage scheitern.
+
+### v0.81.4 (2026-12-07): Proben mit Prüfschlüssel (`myl-testclient` 0.81.4)
+
+- Stack-Stufe `block`: Höhe 75 600 liegt seit 600 Blöcken je Epoche in Epoche 126, nicht 42 (CONSENSUS 0.102.0); die Probe hatte das bei 0.81.3 noch nicht.
+- `gesamtlauf`, `tuer_bis_rechenwerk` und `harness_bis_modell` nehmen den Punktsatz des Knotens aus `Epochenschluessel::gegenpunkte`, seit der Satz den ML-DSA-87-Prüfschlüssel trägt (NETWORKING 0.34.0).
+
+### v0.81.3 (2026-12-07): Die Läufe rechnen mit 600 Blöcken je Epoche und 50 je Prüfpunkt (`myl-testclient` 0.81.3)
+
+- `podlauf.py`, `auftragslauf.py`, `archivlauf.py` und `netzlauf_prozesse.py` nehmen 600 Blöcke je Epoche, wie das Protokoll seit der Blockzeit von 6 s (CONSENSUS 0.102.0). Der Podlauf misst die Prüfpunkte mit `PRUEFPUNKT = 50` statt fest 150 (Verstummen, Trennung).
+- ⚑ Ein Podlauf mit `--blocktakt 600` hat damit dieselbe Epoche von sechs Minuten wie bisher mit 200 ms, bei einem Drittel der Blöcke.
+
+### v0.81.2 (2026-12-07): Eine getrennte Frage nur mit Einstieg auf Position (`myl-testclient` 0.81.2)
+
+- **Lauf `kurz-s4f`:** Die Runde der getrennten Fragen prüfte die Position des Einstiegs nur zu Beginn. Die Frage des zweiten Nutzers fiel in die nächste Epoche, in der der Einstieg auf keiner Position stand, und zählte als Absage.
+- Jetzt prüft der Podlauf vor jeder Frage: Hat die Epoche gewechselt und steht der Einstieg auf keiner Position, wird die Frage übersprungen und gemeldet, nicht gezählt.
+
+### v0.81.1 (2026-12-07): Das Gateway steht im Rechenzentrum (`myl-testclient` 0.81.1)
+
+- **Podlauf mit `--real`:** Das Gateway lief über die alte Störung des letzten Knotens, 200 ms und 5 % Verlust; kein Miner kam über 86 ms und 1 %.
+  - Unter Last fiel es Hunderte Blöcke zurück, seine Weiterreichungen kamen erst nach dem Timeout des Relais an, und Nutzer fanden keinen Einstieg.
+- Jetzt bekommt es die Zone des Erzeugers (Europe, 1 ms Zugang, 0,05 % Verlust, 1 Gbit/s) und die Zielbänder in beide Richtungen wie der späte zustandslose Knoten. Ohne `--real` bleibt die alte Störung.
+
+### v0.81.0 (2026-12-07): Podlauf mit Buch, Bindung und Abbruch (`myl-testclient` 0.81.0)
+
+- `shardmarken` kennt die Marken 13 und 14 (Stufe 4) und verlangt sie auf der Liste des Knotens.
+- **Podlauf:**
+  - Neue Phase `abbruch`: Ein Nutzer fragt über die Tür nach 200 Token und geht nach 12 s. Gemeldet wird die Abbuchung. Ein Befund ist eine Abbuchung, die nicht den Pässen folgt, eine ohne Pod, oder keine in derselben Epoche.
+  - Neue Zeile `Bindung (Stufe 3)`: je Epoche beansprucht und gedeckt. Befund unter 90 %.
+  - Neue Zeile `Buch (Stufe 4)`: die Bündel aus dem Buch und jene mit Sitzungen eines anderen Ortsdienstes. Befund, wenn gefragt wurde und kein Bündel kam.
+
+### v0.80.4 (2026-12-06): Die Antwort nennt Epoche und Pässe (`myl-testclient` 0.80.4)
+
+- `kalter_pfad` und `tuer_bis_rechenwerk` bauen `Inferenzantwort::Ergebnis` mit den angehängten Feldern `epoche` und `durchlaeufe` (SHARED_TYPES 0.84.0). Mit null bucht die Tür wie bisher den Preis aus Prompt und Ausgabe ab.
+
+### v0.80.3 (2026-12-06): Die Gutschrift des Pods wartet auf ihre Zahlung (`myl-testclient` 0.80.3)
+
+- `pod_ueber_knoten::ein_torknoten_ohne_shard_rechnet_ueber_die_knoten_des_pods` nach CONSENSUS 0.99.0 und NODE 0.149.0: Nach dem Wechsel ist die Gutschrift der Positionen gebunden, für die Streitfrist vorgemerkt, und noch nicht zurückgehalten. Die Reserve hat nichts gebunden.
+
+### v0.80.2 (2026-12-06): Der Knoten liest die Sitzungen einer Rechenfrage (`myl-testclient` 0.80.2)
+
+- Probe `shardmarken::der_knoten_liest_die_sitzungen_einer_rechenfrage` (Fund 746): `myl_node::nachschub::sitzungen_der_rechenfrage` liest aus den echten Bytes von `Rechne` und `RechneStapel` dieselben Sitzungen, die `myl-pod` hineinschrieb, bei Spur und Nutzlast verschiedener Länge. Abgeschnitten, mit Anhängsel und über der Stapelgrenze wird nichts gelesen; die Grenze ist die des Shards.
+
+### v0.80.1 (2026-12-06): Die Liste der Shardmarken nach Fund 744 (`myl-testclient` 0.80.1)
+
+- `tests/shardmarken.rs`: Marke 3 (`Unterschreibe`) wird nicht mehr weitergereicht, Marke 12 (`UnterschreibeBuendel`) schon (NODE 0.147.0, COMPUTE_PIPELINE 0.82.0).
+
+### v0.80.0 (2026-12-06): Der Podlauf mit getrennter Kenntnis und Agentenaufträgen (`myl-testclient` 0.80.0)
+
+- 📌 **Nachtrag (Fund 739):** Im Stand vom 2026-12-06 schon enthalten, ohne Eintrag und ohne Versionssprung:
+  - `podlauf.py --getrennt`: Ein Einstiegsminer (m08) mit eigenem Ortsdienst, ein Gatewayknoten mit `--rolle gateway` und Einsatz, zwei Nutzer aus Prüfwörtern; je Runde eine Frage je Nutzer über `myl getrennt`. Ausgewertet werden Antworten, Abweichungen des Gateways, Einsatz, Abrechnung und die Trennung selbst (keine Nutzeradresse in den Protokollen des Einstiegs, kein Prompttext beim Gateway).
+  - `--agentenauftraege`: Aufträge aus der Auftragsmappe über die Tür, `--probegeld` (Zahler, Gateway, Nutzer und Agentin aus den Probekonten statt nach einer Epoche aus der Prägung); getrennte Fragen und Agentenaufträge laufen als Nebenverkehr in eigenem Faden ab Epoche 1; Ortsdienst des Einstiegs vor dem Erzeuger, Gateway erst nach dem Aufholen der Miner.
+  - `examples/probegeld.rs`: Gebührenzusage 16 KiB je Transaktion statt 400 Byte; seit den Pflicht-PQ-Signaturen wiegt eine Überweisung mehrere KB, und keine kam in einen Block.
+- `podlauf.py`: `myl` hat eine Frist als Parameter und meldet ihr Ende als Rückgabe 124, statt den Faden mit einer Ausnahme zu beenden; `myl getrennt` bekommt 1 800 s (zwei Stücke zu je höchstens zehn Minuten Wartezeit des Klienten).
+- `examples/probegeld.rs`: Das Geld gilt auch als angekommen, wenn jede benutzte Quelle ihre Nummer weitergezählt hat und das Guthaben gestiegen ist. Ein Gateway hinterlegt seinen Einsatz, sobald das Geld da ist, und der Podlauf meldete sonst `nach 180 s steht das Geld nicht auf dem Konto (0 -> 978494)`.
+- `podlauf.py --getrennt`: gefragt wird nur, wenn der Einstieg (m08) auf einer Position steht; ankündigen kann nur ein Miner mit eigener Ortsleitung, sonst endete jede Frage mit `kein Einstieg kündigt sich an`. Je Epoche ohne ihn eine Zeile, die Auswertung nennt diese Epochen.
+- 📌 `podlauf.py --getrennt --real`: Das Gateway bekommt den Stimmsatz wie jeder Knoten (Fund 740, NODE 0.146.0). Ohne ihn blieb es auf Höhe 2 stehen, und der Lauf wartete stumm auf seinen Einsatz.
 
 ### v0.79.4 (2026-12-04): Die Konfiguration des Knotens mit `vollarchiv` (`myl-testclient` 0.79.4)
 

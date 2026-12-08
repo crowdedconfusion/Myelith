@@ -46,8 +46,8 @@ const RESERVE_JE_KONTO: u64 = 4 * myl_tokenomics::UNITS_PER_MYL;
 /// Überweisung kam je in einen Block (im Podlauf blieb das Gateway ohne Geld).
 /// Jetzt 16 KiB je Transaktion: das Doppelte des Grössten, was eine
 /// Überweisung mit beiden Signaturen braucht.
-fn gebuehrenzusage(grundpreis: u64) -> u64 {
-    grundpreis.max(1) * (16_384 + myl_consensus::block::PRUEFEINHEIT) * 2
+fn gebuehrenzusage(grundpreis_milli: u64) -> u64 {
+    myl_consensus::block::gebuehr_fuer(grundpreis_milli.max(myl_consensus::block::PREIS_TEILE), 16_384 + myl_consensus::block::PRUEFEINHEIT) * 2
 }
 
 struct Leitung {
@@ -114,11 +114,12 @@ fn lauf(a: &[String]) -> Result<(), String> {
     }
     quellen.sort_by_key(|(_, _, s)| std::cmp::Reverse(s.guthaben));
     let mut rest = betrag;
-    for (sk, _, stand) in &quellen {
+    let mut benutzt: Vec<(myl_types::ids::Address, u64)> = Vec::new();
+    for (sk, quelle, stand) in &quellen {
         if rest == 0 {
             break;
         }
-        let zusage = gebuehrenzusage(stand.grundpreis_je_byte);
+        let zusage = gebuehrenzusage(stand.grundpreis_milli);
         let frei = stand.guthaben.saturating_sub(RESERVE_JE_KONTO + zusage);
         if frei == 0 {
             continue;
@@ -127,6 +128,7 @@ fn lauf(a: &[String]) -> Result<(), String> {
         let tx = Transaktion::signiere_mit_grenze(&stand.netzwert, sk, stand.nonce, zusage, Anweisung::Ueberweisung { nach: an, betrag: teil })
             .map_err(|e| format!("unterschreiben: {e:?}"))?;
         l.senden(&tx)?;
+        benutzt.push((*quelle, stand.nonce));
         rest -= teil;
     }
     if rest > 0 {
@@ -135,7 +137,12 @@ fn lauf(a: &[String]) -> Result<(), String> {
     let beginn = Instant::now();
     loop {
         let jetzt = l.stand(&an)?.guthaben;
-        if jetzt >= vorher + betrag {
+        // 📌 2026-12-06: Ein Gateway hinterlegt seinen Einsatz, sobald das
+        //    Geld da ist; sein Guthaben steigt dann um weniger als den Betrag.
+        //    Angekommen ist es auch, wenn jede benutzte Quelle ihre Nummer
+        //    weitergezaehlt hat und das Guthaben gestiegen ist.
+        let quellen_gebucht = benutzt.iter().all(|(q, n)| l.stand(q).is_ok_and(|s| s.nonce > *n));
+        if jetzt >= vorher + betrag || (quellen_gebucht && jetzt > vorher) {
             println!("[probegeld] {betrag} an {} überwiesen, Guthaben {vorher} -> {jetzt}", &a[2][..16]);
             return Ok(());
         }

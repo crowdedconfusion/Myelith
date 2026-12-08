@@ -200,8 +200,9 @@ pub enum Parameter {
     /// Größe des Validatoren-Komitees (Design-Entscheidung 2026-08-13,
     /// Entwurf: 21).
     Komiteegroesse,
-    /// Blockzeit-Zielwert in Millisekunden (Design-Entscheidung
-    /// 2026-08-13, Entwurf: 2 s).
+    /// Blockzeit-Zielwert in Millisekunden (Entscheidung des
+    /// Projektinhabers vom 2026-12-07: 6 s; vorher 2 s nach der
+    /// Design-Entscheidung vom 2026-08-13).
     Blockzeit,
     /// Der geglättete Burn `B̄_e` der laufenden Epoche, in Kleinstbeträgen.
     ///
@@ -686,7 +687,7 @@ impl ParameterRegistry {
             Wert::Bruch { zaehler: myl_tokenomics::distribute::SHARE_GATEWAYS_BPS, nenner: 10_000 },
         );
         // Design-Entscheidung 2026-08-13: 2 s.
-        werte.insert(Blockzeit, Wert::Ganzzahl(2_000));
+        werte.insert(Blockzeit, Wert::Ganzzahl(6_000));
         // Anhang B.1 und die Stimmgewichts-Kalibrierung: eine Stunde.
         werte.insert(Epochenlaenge, Wert::Ganzzahl(60 * 60));
         // Startzustand: noch kein Burn beobachtet.

@@ -212,10 +212,7 @@ async fn ein_nutzeraufruf_erreicht_das_geshardete_modell() {
 
     let shard_schluessel = Epochenschluessel::probe(EpochId(5), [2u8; 32]);
     let knoten_schluessel = Epochenschluessel::probe(EpochId(5), [1u8; 32]);
-    let knoten_punkte = Gegenpunkte {
-        punkt: knoten_schluessel.punkt(),
-        kapselpunkt: knoten_schluessel.kapselpunkt(),
-    };
+    let knoten_punkte = knoten_schluessel.gegenpunkte();
     let entsiegelnd = Entsiegelndes::neu(
         PodId::new(POD),
         Endpunkt::aus_bytes([2u8; 32]),

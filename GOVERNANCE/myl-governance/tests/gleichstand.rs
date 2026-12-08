@@ -137,11 +137,11 @@ fn streitfrist_stimmt_mit_consensus() {
     assert_eq!(frist_s % epoche_s, 0, "die Frist muss ein Vielfaches der Epoche sein");
 }
 
-/// Die Blockzeit, gegen die Design-Entscheidung vom 2026-08-13 (2 s).
+/// Die Blockzeit, gegen die Entscheidung vom 2026-12-07 (6 s).
 #[test]
 fn blockzeit_ist_die_entschiedene() {
     let reg = ParameterRegistry::vorgabe();
-    assert_eq!(zahl(&reg, Parameter::Blockzeit), 2_000);
+    assert_eq!(zahl(&reg, Parameter::Blockzeit), 6_000);
 }
 
 /// Der Kopfgeldanteil, gegen die Slashing-Matrix aus TOKENOMICS.

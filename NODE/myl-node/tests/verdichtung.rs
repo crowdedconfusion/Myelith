@@ -358,6 +358,10 @@ fn eine_kopie_laedt_ihre_geschichte_mit_beweisen() {
         &zustand.historie,
     )
     .expect("Abruf");
+    // S9: Ein vergangener Abschnitt wird erst in Scheiben gerechnet; die
+    // erste Frage stösst das an und liefert nichts.
+    assert!(quelle.teilstueck(ab.grenze, 0, 0).is_none(), "vergangener Abschnitt ohne Vorarbeit");
+    while !quelle.altabschnitt_vorarbeiten(std::time::Duration::ZERO) {}
     for stelle in 0..ab.teil_bis - ab.teil_ab {
         let mut s = Teilsammlung::neu(ab.grenze, stelle, ab.wurzel, code);
         while let Some((i, p)) = s.naechste(&halter) {
@@ -533,6 +537,15 @@ fn splitter_halten_teile_aus_denen_die_geschichte_zurueckkommt() {
     let alte = k.zustand().archiv.alte.clone();
     assert_eq!(alte.len(), 1, "der Abschnitt blieb nicht stehen");
     assert_eq!((alte[0].grenze, alte[0].wurzel, alte[0].splitter.len()), (grenze, tw, code.n));
+    // ⚑ S9: Kalt beginnt die Rechnung nur und liefert noch nichts; sie geht
+    //   in Scheiben weiter, und ein zweiter kalter Beginn binnen des
+    //   Abstands wird nicht angenommen.
+    assert!(k.teilstueck(grenze, 0, 0).is_none(), "kalt am Stück gerechnet");
+    let mut scheiben = 0u64;
+    while !k.altabschnitt_vorarbeiten(std::time::Duration::ZERO) {
+        scheiben += 1;
+    }
+    assert_eq!(scheiben + 1, anzahl, "je Scheibe mit Frist null genau eine Gruppe");
     for (stelle, teil) in [(0u64, 0u64), (1, 7), (anzahl - 1, code.n as u64 - 1)] {
         let (stueck, bw) = k.teilstueck(grenze, stelle, teil).expect("alter Teil");
         assert!(bw.pruefen(&alte[0].wurzel, &stueck, code.n), "Stelle {stelle}, Teil {teil}");

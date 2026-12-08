@@ -1,7 +1,7 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.254.0 (`myl-client` 0.147.0, `myl-oberflaeche` 0.95.2, `myl-console` 0.72.2, `myl-senses` 0.47.0, `myl-module` 0.7.0, `myl-scan` 0.5.0, `myl-freigabe` 0.2.0)
-> **Datum:** 2026-12-05
+> **Version:** 0.257.2 (`myl-client` 0.150.2, `myl-oberflaeche` 0.95.3, `myl-console` 0.72.3, `myl-senses` 0.47.1, `myl-module` 0.7.1, `myl-scan` 0.5.1, `myl-freigabe` 0.2.1)
+> **Datum:** 2026-12-08
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
 > Updates nur mit der Signatur des Projekts. Mining und Testwallets laufen
@@ -210,6 +210,68 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.257.2 (2026-12-08): Die Gebühr in Tausendsteln (`myl-client` 0.150.2)
+
+- Die Vorschau der Gebühr rechnet über `gebuehr_fuer` (CONSENSUS 0.104.0): Grundpreis in Tausendsteln je Gebühreneinheit, aufgerundet. Am Boden zeigt sie dieselbe Zahl wie vorher.
+- Eine Abweisung durch den Mempool nennt jetzt ihren einen Grund (NODE 0.159.0), etwa „nicht gedeckt: alle wartenden dieses Absenders kosten …“.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert haben sich nur die Sperrdateien (mit den Fuzz-Kisten und dem Beispielgast), dazu die Fassungen von `myl-oberflaeche` 0.95.3, `myl-console` 0.72.3, `myl-senses` 0.47.1, `myl-module` 0.7.1, `myl-scan` 0.5.1 und `myl-freigabe` 0.2.1.
+
+### v0.257.1 (2026-12-07): Ein gewählter Einstieg bleibt auch bei der Übergabe bindend (`myl-client` 0.150.1)
+
+- ⛔️ Steht ein selbst gewählter Einstieg (`--einstieg`) in keinem Pod der neuen Epoche, scheitert die Übergabe offen, und kein Ausfall geht zulasten des Gateways. 📌 Bis dahin (0.257.0) fiel er bei der Übergabe still weg, und der Klient zog einen Einstieg, den der Nutzer nicht gewählt hatte: Prompt und Präfix gingen an einen fremden Miner. Im Podlauf hatte der keinen Ortsdienst, meldete sich nicht an, und Entscheidung 6 zählte das als Ausfall des ehrlichen Gateways, das die Frage nachweislich weitergereicht hatte.
+- Scheitert ein Abschnitt nach einer Übergabe, nennt die Meldung die bis dahin gelieferten und bezahlten Token samt Text; bis dahin gingen sie verloren.
+
+### v0.257.0 (2026-12-07): Übergabe am Epochenrand mit Präfix (`myl-client` 0.150.0)
+
+- ⚑ **Entscheidung 5, Teil 2:** Lehnt das Gateway mitten in der Antwort ab und sieht der eigene Knoten binnen 60 s eine neue Epoche, übergibt der Klient: Prompt und gelieferte Token gehen als Präfix an den Pod der neuen Epoche, mit neuer Zusage, neuer Anzahlung und dem Rest der Token. Die Prompt-Token zählen das Präfix mit. Höchstens drei Übergaben je Antwort; ohne neue Epoche bleibt es ein Fehler wie bisher.
+- Ein gewählter Einstieg (`--einstieg`) gilt bei einer Übergabe nur, solange er in einem Pod der neuen Epoche steht.
+- Endet die Epoche vor dem ersten Stück, fragt der Klient im Pod der neuen neu, statt den alten Beginn bis zu drei Minuten zu wiederholen; das zählt als Übergabe.
+- `myl getrennt` nennt die Zahl der Übergaben.
+- ⚠️ Der Text eines Abschnitts wird vom jeweiligen Pod aus seinen eigenen Token gebildet; ein Zeichen, dessen Bytes über den Rand zweier Abschnitte gehen, kann dort verfälscht erscheinen. Die Token selbst sind bitgleich.
+
+### v0.256.0 (2026-12-07): Das Gateway lenkt die Wahl des Einstiegs nicht (`myl-client` 0.149.0)
+
+- ⛔️ **Durchsicht der Sicherheit, S5, Entscheidung des Projektinhabers vom 2026-12-07:** Seit Fund 737 zog der Klient bei jedem „nicht erreicht“ zum nächsten Kandidaten. Ein Gateway konnte das für jeden ehrlichen Miner melden, bis der Zufall seinen Partner traf; zusammen kannten beide Nutzer und Prompt.
+- Jetzt:
+  - **Kandidaten nur aus dem Stimmsatz:** wer laut eigenem Knoten frisch gestimmt hat (`Podmitglied::lebt`), in vorab zufällig gezogener Folge.
+  - **Weitergezogen nur bei Stille laut eigenem Knoten:** Meldet das Gateway einen Kandidaten als nicht erreicht, ohne Ankündigung oder mit einer, die nicht trägt, liest der Klient das Podbild neu. Still geworden oder neue Epoche: der nächste. Stimmt er weiter: ein zweiter Versuch nach 10 s, dann scheitert die Frage offen mit dem Namen des Gateways, und der Ausfall wird je Gateway gezählt (`Kanalablage::ausfaelle`, Datei neben der Ablage des Kanals).
+  - Alle drei Absagen zählen gleich. Gälte die Regel nur für „nicht erreicht“, meldete ein lenkendes Gateway eben „ohne Ankündigung“.
+- ⚑ `myl getrennt --einstieg <miner>`: den Einstieg selbst wählen; den kann das Gateway nicht lenken, er braucht keine frische Stimme.
+- Folge für den Betrieb: Ein Miner im Stimmsatz, der keinen Einstieg anbietet, lässt eine Frage scheitern, wenn er gezogen wird. Im Netz führt jedes Mitglied eines Pods einen Ortsdienst; der Podlauf wählt seinen einzigen Einstieg selbst.
+
+### v0.255.4 (2026-12-07): Probe mit Prüfschlüssel (`myl-client` 0.148.4)
+
+- Die Probe `anfrage_lesen_und_selbst_zaehlen` nimmt den Punktsatz aus `Epochenschluessel::gegenpunkte`.
+- `der_weg_ueber_zwei_dateien_ergibt_dieselbe_transaktion` vergleicht seit der hedged Unterschrift (SHARED_TYPES 0.85.0) die unterschriebenen Bytes und dass beide Unterschriften gelten, nicht die Unterschriften selbst.
+- `die_runden_bis_zum_verfall_zaehlen_die_naechste_epoche_mit` rechnet mit 600 Blöcken je Epoche (CONSENSUS 0.102.0). Die getrennte Anfrage bindet über `myl-siegel` 0.8.0 den Abdruck des Punktsatzes des Shards (Einweg-Umschlag 5); am Klienten ändert sich nichts.
+
+### v0.255.3 (2026-12-07): Ohne Einstieg sagt die Suche, wie es jedem Kandidaten erging (`myl-client` 0.148.3)
+
+- **Lauf `lang-s4e`:** Eine Absage „kein Einstieg kündigt sich an“ ganz in einer Epoche mit Einstieg liess sich nicht klären.
+- Die Meldung nennt jetzt die Epoche des Podbilds, die Zahl der Kandidaten und wie viele nicht erreicht wurden, keine Ankündigung hatten oder deren Ankündigung verworfen wurde, dazu den ersten Grund des Verwerfens.
+
+### v0.255.2 (2026-12-07): Am Rand der Epoche sucht der Klient den Einstieg einmal neu (`myl-client` 0.148.2)
+
+- **Lauf `kurz-s4e`:** nutzer2 bekam in Epoche 4 „kein Einstieg kündigt sich an“, obwohl der Einstieg angekündigt war.
+  - Der Klient las das Podbild einmal und prüfte jede Ankündigung gegen dessen Epoche.
+  - Die Frage kam erst hinter einer Kanaleröffnung von einigen Minuten und nach dem Wechsel zur Suche; die Ankündigung des Einstiegs trug schon die neue Epoche und wurde verworfen.
+- Jetzt liest `frage_stellen` das Podbild einmal neu und sucht noch einmal, wenn sich kein Einstieg findet und die Epoche inzwischen gewechselt hat. Die Suche steht in `einstieg_suchen`.
+
+### v0.255.1 (2026-12-07): Ein abgelehnter Beginn wird wiederholt, solange das Gateway aufholt (`myl-client` 0.148.1)
+
+- 📌 **Gefunden im Podlauf `kurz-s4`:** Jede getrennte Frage endete mit „abgebrochen nach 0 Stücken: Abgelehnt“. Das Gateway stand rund 300 Blöcke (60 s) hinter der Kette und kannte den frischen Kanal noch nicht (`KanalUnbekannt`). Der Klient hatte ihn an seinem eigenen Knoten gesehen, der an der Spitze steht. Ein Gateway hinter der Spitze ist im offenen Netz der Normalfall.
+- `getrennt::frage_stellen` wiederholt deshalb denselben Beginn alle 10 s, höchstens `BEGINN_WARTEN` (180 s). Abgelehnt heisst nicht angenommen, die Anzahlung ist also nicht verbraucht.
+- ⛔️ **Und ein abgelehnter Beginn gilt als nicht bezahlt.** Der Klient schrieb die Anzahlung fort, auch wenn das Gateway ablehnte. Jeder weitere Versuch zahlte dann ab einem Glied, das das Gateway nie gesehen hatte, und es lehnte mit `Ueberzahlt { verlangt: 11, gezahlt: 33 }` (44, 55) ab, bis der Kanal verfiel. nutzer2 scheiterte daran Runde um Runde. Jetzt steht der Kanal nach einem abgelehnten Beginn wieder dort, wo das Gateway ihn kennt.
+
+### v0.255.0 (2026-12-06): Getrennte Fragen über lange Stücke (`myl-client` 0.148.0)
+
+- ⚑ **Fund 734, 735:** `getrennt::stueck_holen`: Auf `Laeuft` holt der Klient ab; ging eine Frage im Netz verloren, stellt er dieselbe noch einmal (das Gateway erkennt den wiederholten Beginn und die wiederholte Zahlung); kommt ein schon gelesenes Stück zurück, hat das Gateway die Zahlung nicht bekommen, und sie geht noch einmal. Höchstens die Stückfrist und eine Minute je Stück. Eine Doppelzahlung bleibt ausgeschlossen: Der Antwortleser weist ein Stück mit falscher Nummer ab.
+- ⚑ **Fund 737:** Ein Netzfehler bei einem Einstieg beendete die ganze Frage; jetzt kommt der nächste Einstieg dran.
+- Ist alles gelesen und bezahlt und kam nur die Antwort auf die letzte Zahlung nicht an, gilt die Frage als fertig.
+- 📌 **Fund 741:** Kostet das letzte Stück nichts (es trägt kein Token mehr), ist alles bezahlt, und der Klient endet ohne Zahlung. Bisher zahlte er null Credits, also dasselbe Glied wie zuvor; das Gateway hielt das für eine Wiederholung, gab das liegende Stück erneut heraus, und der Klient fragte bis zum Ende seiner Frist rund einmal je Sekunde (kurzer Podlauf vom 2026-12-06: drei Stücke gelesen, 486 Antworten). Ein Stück ohne Kosten vor dem letzten ist ein Fehler. Kommt ein schon gelesenes Stück zurück, fragt der Klient höchstens einmal je Sekunde erneut. Probe `ein_letztes_stueck_ohne_kosten_wird_nicht_bezahlt` (Gegenprobe rot).
+- 📌 **Fund 742:** `kanal_eroeffnen` wartet auf den Kanal selbst (`Sitzungsstand::kanal_gateway`), nicht auf die Nonce, und eröffnet bis zu dreimal; ein abgelegter Kanal gilt nur, wenn er in der Kette steht (`getrennt::kanal_steht`). Im Podlauf lehnte das Gateway den Beginn eines Nutzers mit `KanalUnbekannt` ab.
+- 📌 **Nachtrag (Fund 739):** In 0.147.0 enthalten, dort aber als offen beschrieben: der Befehl `myl getrennt <wallet> --gateway <adresse> --artefakt <ordner> [--max-token N] [--credits N] [--epochen N] "<prompt>"` mit `Knotenleitung::gateway_fragen` und `podbild`, `getrennt::Kanalablage` (je Inhaber und Gateway, `0600`, mit Verfall), `kanal_eroeffnen` (Kontrakt mit dem Gateway als einzigem Empfänger; wartet auf die Sitzung selbst und eröffnet bis zu dreimal mit frischer Nonce, nachdem ein Kauf im Wartebereich dieselbe Nonce bekommen hatte), `frage_stellen` (Pod und Einstieg zufällig, bis zu 16 Einstiege) und `prompt_token_zaehlen`.
 
 ### v0.254.0 (2026-12-05): Der Klient bei getrennter Kenntnis (`myl-client` 0.147.0)
 

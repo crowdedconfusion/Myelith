@@ -42,6 +42,10 @@ pub enum Art {
     /// ⚑ Alles andere, was Arbeit kostet (Sicherheitsaudit A48): Belege,
     /// Spuren, Verläufe, Dateien, Bündel, Zeugnisse.
     Beleg,
+    /// ⚑ **Aufträge und Zahlungen der getrennten Kenntnis** (Durchsicht
+    /// vom 2026-12-07): Jeder kostet zwei Unterschriften oder ein Stück
+    /// Hashkette, in der Schleife, die die Kette führt. Angehängt.
+    Auftrag,
 }
 
 /// Fassungsvermögen und Nachwuchs eines Eimers, in ganzen Marken.
@@ -64,6 +68,11 @@ pub fn masse(art: Art) -> (Masse, Masse) {
         // ⚑ Ein Pod stellt einem Mitglied wenige solche Anfragen je Epoche;
         //   ein Stück eines Belegs oder einer Datei je Antwort, nacheinander.
         Art::Beleg => (Masse { fassung: 16, je_sekunde: 16 }, Masse { fassung: 128, je_sekunde: 128 }),
+        // ⚑ Ein Gateway bündelt viele Nutzer; je Anfrage ein Beginn und eine
+        //   Zahlung je Stück. Gesamt so viel, wie die Prüfung der
+        //   Unterschriften (rund 1,5 ms) einen Kern höchstens zur Hälfte
+        //   belegt.
+        Art::Auftrag => (Masse { fassung: 64, je_sekunde: 64 }, Masse { fassung: 320, je_sekunde: 320 }),
     }
 }
 

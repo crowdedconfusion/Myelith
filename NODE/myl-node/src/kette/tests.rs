@@ -27,14 +27,20 @@ fn zuteilung_aus_hash(k: &Kette, hash: &Hash) -> myl_scheduler::shard_assignment
 /// verwirft `anwenden` ihn, der Zustand bewegte sich nicht, und der
 /// Test belegte wieder nichts: dieselbe Falle wie beim fehlenden
 /// Guthaben, nur eine Ebene weiter.
+/// ⚑ **Einmal unterschrieben je Eingabe** (seit ML-DSA hedged unterschreibt,
+/// SHARED_TYPES 0.85.0): Wer hier dieselbe Transaktion zweimal baut, meint
+/// dieselbe, so wie eine Wallet dieselben Bytes noch einmal sendet und nicht
+/// neu unterschreibt. Neu unterschrieben wäre es eine andere Transaktion mit
+/// derselben Nummer.
 fn burn_nr(wer: u8, betrag: u64, nonce: u64) -> Transaktion {
-    Transaktion::signiere(
-        &Kette::startwert(),
-        &probeschluessel(wer),
-        nonce,
-        Anweisung::Burn { betrag },
-    )
-    .expect("signieren")
+    type Ablage = std::sync::Mutex<std::collections::BTreeMap<(u8, u64, u64), Transaktion>>;
+    static SCHON: std::sync::OnceLock<Ablage> = std::sync::OnceLock::new();
+    let mut m = SCHON.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    m.entry((wer, betrag, nonce))
+        .or_insert_with(|| {
+            Transaktion::signiere(&Kette::startwert(), &probeschluessel(wer), nonce, Anweisung::Burn { betrag }).expect("signieren")
+        })
+        .clone()
 }
 
 fn burn(wer: u8, betrag: u64) -> Transaktion {
@@ -44,7 +50,7 @@ fn burn(wer: u8, betrag: u64) -> Transaktion {
 /// Die Gebühr einer Transaktion, solange der Grundpreis am Boden der
 /// Probekette steht (G1); kleine Blöcke heben ihn nicht.
 fn gebuehr(tx: &Transaktion) -> u64 {
-    crate::netz::PROBEKETTE.gebuehren.boden_je_byte * tx.gebuehreneinheiten()
+    myl_consensus::block::gebuehr_fuer(crate::netz::PROBEKETTE.gebuehren.boden_milli, tx.gebuehreneinheiten())
 }
 
 /// ⚑ **Der Verlauf** trifft Absender und Empfänger, neueste zuerst, und
@@ -251,6 +257,70 @@ fn eine_session_wirkt_und_begrenzt_ueber_bloecke() {
     k.aufnehmen(sig(7, 3, Anweisung::SitzungAusgeben { vorhaben: zahlung(100, 2), vollmacht: None }));
     let _ = k.baue_block();
     assert_eq!(k.zustand().account(&empfaenger).balance, nach_widerruf);
+}
+
+/// ⚑ **Die Tür bucht über einen Block auf Epoche, Pod und Sitzung**
+/// (Fund 745 und 746): `SitzungAusgebenFuer` verbrennt Credits wie
+/// `SitzungAusgeben` und zählt sie als bezahlt für den kanonischen Pod der
+/// Sitzung; ein anderer Pod und eine Epoche aus der Zukunft wirken nicht.
+/// Die Tür braucht keine Anmeldung als Gateway.
+#[test]
+fn die_tuer_bucht_ueber_einen_block_fuer_den_kanonischen_pod() {
+    use myl_consensus::block::Anweisung;
+    use myl_types::relais::Paarglied;
+    use myl_types::sitzung::{Grenzen, Sitzungskontrakt, Vorhaben, Waehrung};
+
+    let mut k = Kette::probestand();
+    let inhaber = probekonto(6);
+    let agent = probekonto(7);
+    let tuer = probekonto(0);
+    let sig = |n: u8, nonce: u64, a: Anweisung| {
+        Transaktion::signiere(&Kette::startwert(), &probeschluessel(n), nonce, a).expect("signieren")
+    };
+    let kontrakt = Sitzungskontrakt::neu(
+        inhaber,
+        agent,
+        Grenzen { budget: 5_000, einzellimit: 2_000, schwelle: u64::MAX, zeugenleiter: Vec::new() },
+        Grenzen::gesperrt(),
+        vec![tuer],
+        EpochId(0),
+        EpochId(u64::MAX),
+        16,
+    )
+    .expect("gueltiger Kontrakt");
+    let id = kontrakt.adresse();
+    k.aufnehmen(sig(6, 0, Anweisung::SitzungEroeffnen { kontrakt }));
+    let _ = k.baue_block();
+    let epoche = k.zustand().epoch.0;
+    assert!(k.zustand().getrennt.paare.contains_key(&epoche), "die Kette legt die Pods der Epoche ab");
+    // Zwei Pods als Paar: kanonisch ist immer der kleinere Index.
+    let (a, b) = (myl_types::pod_kennung(epoche, 0), myl_types::pod_kennung(epoche, 1));
+    k.zustand_mut().getrennt.paare.insert(
+        epoche,
+        vec![Paarglied { pod_index: 0, kennung: a, zwilling: Some(1) }, Paarglied { pod_index: 1, kennung: b, zwilling: Some(0) }],
+    );
+    k.zustand_mut().account_mut(&inhaber).credits.push(myl_types::InferenceCredit { owner: inhaber, vtfe: 1_000, expiry: EpochId(u64::MAX) });
+    let zahlung = |betrag: u64, nummer: u64| Vorhaben {
+        sitzung: id,
+        handelnder: agent,
+        waehrung: Waehrung::Credits,
+        betrag,
+        empfaenger: tuer,
+        empfaenger_beweis: myl_types::sitzung::empfaengerbeweis(&[tuer], &tuer).expect("gelistet"),
+        bestaetigt_ausgeliefert: false,
+        nummer,
+    };
+    // ⛔️ Der Zwilling statt des kanonischen Pods, eine Epoche aus der Zukunft.
+    k.aufnehmen(sig(7, 0, Anweisung::SitzungAusgebenFuer { vorhaben: zahlung(40, 1), vollmacht: None, epoche, pod: b, sitzung: 77 }));
+    let _ = k.baue_block();
+    k.aufnehmen(sig(7, 1, Anweisung::SitzungAusgebenFuer { vorhaben: zahlung(40, 1), vollmacht: None, epoche: epoche + 1, pod: a, sitzung: 77 }));
+    let _ = k.baue_block();
+    assert!(k.zustand().getrennt.tuer.is_empty());
+    k.aufnehmen(sig(7, 2, Anweisung::SitzungAusgebenFuer { vorhaben: zahlung(40, 1), vollmacht: None, epoche, pod: a, sitzung: 77 }));
+    let _ = k.baue_block();
+    assert_eq!(k.zustand().getrennt.tuer.get(&epoche).and_then(|m| m.get(&a)), Some(&40));
+    let rest: u64 = k.zustand().account(&inhaber).credits.iter().map(|c| c.vtfe).sum();
+    assert_eq!(rest, 960, "verbrannt");
 }
 
 /// **Der Zustand ändert sich, wenn Transaktionen wirken.**
@@ -1157,8 +1227,9 @@ fn eine_doppelt_eingereichte_transaktion_faellt_mit_dem_block_ganz_heraus() {
     let t = burn(3, 600);
     erzeuger.aufnehmen(t.clone());
     folger.aufnehmen(t.clone());
-    folger.aufnehmen(t);
-    assert_eq!(folger.wartend(), 2);
+    // Seit der Durchsicht vom 2026-12-07 steht dieselbe nur einmal.
+    assert!(folger.aufnehmen(t));
+    assert_eq!(folger.wartend(), 1);
 
     let block = erzeuger.baue_block();
     assert_eq!(block.txs.len(), 1);
@@ -1209,6 +1280,40 @@ fn eine_ueberholende_transaktion_wartet_auf_ihre_vorgaengerin() {
     let _ = k.baue_block();
     let _ = k.baue_block();
     assert_eq!(k.zustand().account(&probekonto(3)).nonce, 2, "beide sind angewandt");
+    assert_eq!(k.wartend(), 0);
+}
+
+/// ⚑ **Eine überholte Nummer kommt mit ihrer Nachfolgerin in denselben
+/// Block** (Durchsicht vom 2026-12-07): je Absender nach Nummer geordnet.
+/// Eine Lücke belegt keinen Platz im Block, und die Verzahnung der Absender
+/// bleibt die des Eingangs.
+#[test]
+fn ein_block_ordnet_je_absender_nach_nummer() {
+    let mut k = Kette::probestand();
+    k.aufnehmen(burn_nr(3, 100, 1));
+    k.aufnehmen(burn_nr(5, 100, 0));
+    k.aufnehmen(burn_nr(3, 100, 0));
+    k.aufnehmen(burn_nr(6, 100, 7));
+    let b = k.baue_block();
+    let folge: Vec<(Address, u64)> = b.txs.iter().map(|t| (t.absender_adresse(), t.nonce)).collect();
+    assert_eq!(folge, vec![(probekonto(3), 0), (probekonto(5), 0), (probekonto(3), 1)]);
+    assert_eq!(k.zustand().account(&probekonto(3)).nonce, 2);
+    assert_eq!(k.wartend(), 1, "die mit der Lücke wartet");
+}
+
+/// ⛔️ **Eine Nummer wartet höchstens einmal** (Durchsicht vom 2026-12-07):
+/// Dieselbe Transaktion noch einmal gilt als angenommen, wird aber nicht
+/// doppelt geführt; eine andere mit derselben Nummer weist ab.
+#[test]
+fn eine_nummer_wartet_hoechstens_einmal() {
+    let mut k = Kette::probestand();
+    let tx = burn_nr(3, 100, 0);
+    assert!(k.aufnehmen(tx.clone()));
+    assert!(k.aufnehmen(tx.clone()), "dieselbe noch einmal gilt");
+    let billiger = mit_grenze(3, 0, 0, Anweisung::Burn { betrag: 200 });
+    assert!(!k.aufnehmen(billiger), "eine andere mit derselben Nummer und kleinerem Gebot nicht");
+    assert_eq!(k.wartend(), 1);
+    assert_eq!(k.baue_block().txs, vec![tx]);
     assert_eq!(k.wartend(), 0);
 }
 
@@ -1272,8 +1377,9 @@ fn der_mempool_nimmt_hoechstens_seine_grenze_auf() {
             .expect("Schlüssel");
         let tx = Transaktion::signiere(&Kette::startwert(), &sk, i % MEMPOOL_JE_ABSENDER as u64, Anweisung::Burn { betrag: 1 })
             .expect("signieren");
-        // Mit Guthaben, sonst greift die Grenze für Neulinge (Fund 635).
-        k.zustand_mut().account_mut(&tx.absender_adresse()).balance = 1;
+        // Mit Guthaben, sonst greift die Grenze für Neulinge (Fund 635);
+        // genug für alle seine Gebühren (Deckung, 2026-12-08).
+        k.zustand_mut().account_mut(&tx.absender_adresse()).balance = myl_tokenomics::UNITS_PER_MYL;
         assert!(k.aufnehmen(tx));
     }
     assert!(!k.aufnehmen(burn(8, 1)), "über der Grenze wird nichts aufgenommen");
@@ -1365,14 +1471,20 @@ fn ein_absender_fuellt_den_mempool_nicht() {
 /// Ist das Kontingent eines Absenders voll, verdrängt eine frühere Nummer
 /// seine höchste (nach einem Zweigwechsel kommt sie aus dem verlassenen
 /// Block zurück); eine spätere, eine schon wartende und eine
-/// verbrauchte nicht. Das Kontingent bleibt voll, nie darüber.
+/// verbrauchte nicht (die schon wartende gilt, ohne doppelt zu stehen).
+/// Das Kontingent bleibt voll, nie darüber.
 #[test]
 fn eine_niedrigere_nummer_geht_vor() {
     let mut k = Kette::probestand();
     let n = MEMPOOL_JE_ABSENDER as u64;
     assert_eq!((1..=n).filter(|&i| k.aufnehmen(burn_nr(3, 1, i))).count(), MEMPOOL_JE_ABSENDER);
     assert!(!k.aufnehmen(burn_nr(3, 1, n + 1)), "eine spätere nicht");
-    assert!(!k.aufnehmen(burn_nr(3, 1, 5)), "eine schon wartende nicht");
+    // Seit der Durchsicht vom 2026-12-07: dieselbe noch einmal gilt als
+    // angenommen, ohne doppelt zu stehen; eine andere mit derselben Nummer
+    // nicht.
+    assert!(k.aufnehmen(burn_nr(3, 1, 5)), "eine schon wartende gilt, einmal");
+    assert!(!k.aufnehmen(burn_nr(3, 2, 5)), "eine andere mit derselben Nummer nicht");
+    assert_eq!(k.wartend(), MEMPOOL_JE_ABSENDER);
     assert!(k.aufnehmen(burn_nr(3, 1, 0)), "die fehlende frühere");
     assert_eq!(k.wartend(), MEMPOOL_JE_ABSENDER);
     let b = k.baue_block();
@@ -2089,9 +2201,9 @@ fn der_abschluss_haelt_den_plan_der_abgelaufenen_epoche() {
 fn die_kapazitaet_folgt_leistung_takt_und_redundanz() {
     let netz = &crate::netz::TESTNETZ_INT4;
     let leistung = netz.pod_leistung_vtfe_je_s;
-    // 1 800 Blöcke zu zwei Sekunden sind eine Stunde, zu 0,8 s 24 Minuten.
-    assert_eq!(kapazitaet_je_pod(netz, 2_000), leistung * 3_600 / 2);
-    assert_eq!(kapazitaet_je_pod(netz, 800), leistung * 1_440 / 2);
+    // 600 Blöcke zu sechs Sekunden sind eine Stunde, zu 0,8 s acht Minuten.
+    assert_eq!(kapazitaet_je_pod(netz, 6_000), leistung * 3_600 / 2);
+    assert_eq!(kapazitaet_je_pod(netz, 800), leistung * 480 / 2);
     let mut k = Kette::im_netz(netz);
     assert_eq!(k.kapazitaet_je_pod(), kapazitaet_je_pod(netz, netz.slot_ms), "ohne Angabe der Takt des Netzes");
     k.takt_setzen(800);
@@ -2119,7 +2231,9 @@ fn ein_einzelner_kunde_hebt_den_preis_nur_leicht() {
     let netz = &crate::netz::TESTNETZ_INT4;
     let verbraucht = 16_600 * myl_tokenomics::VTFE_UNITS_PER_TFE;
     let fein = 88i64 << 32;
-    let u = preis_auslastung(0, verbraucht, 2 * kapazitaet_je_pod(netz, 800));
+    // Damals 1 800 Blöcke zu 0,8 s, eine Epoche von 24 Minuten; bei 600
+    // Blöcken je Epoche (seit dem 2026-12-07) dieselbe Dauer mit 2,4 s.
+    let u = preis_auslastung(0, verbraucht, 2 * kapazitaet_je_pod(netz, 2_400));
     assert!(u > skala * 9 / 10 && u < skala, "Auslastung {u}");
     let (neu, _) = credit_preis_naechster(fein, u);
     assert!(neu > fein && neu < fein / 100 * 104, "Schritt {} Prozent", (neu - fein) * 100 / fein);
@@ -2259,9 +2373,9 @@ fn ein_zustandsloser_folger_rechnet_mit_zeugen_mit() {
     folger.uebernimm_mit_zeuge(&b, &z).expect("trägt");
     assert_eq!(folger.zustandswurzel(), erzeuger.zustandswurzel());
     for i in 0..BLOECKE_JE_EPOCHE {
-        if i % 300 == 0 {
-            erzeuger.aufnehmen(burn_nr(2, 10, i / 300));
-            erzeuger.aufnehmen(mit_grenze(6, i / 300, u64::MAX, Anweisung::Ueberweisung { nach: probekonto(201 + (i / 300) as u8), betrag: 7 }));
+        if i % 100 == 0 {
+            erzeuger.aufnehmen(burn_nr(2, 10, i / 100));
+            erzeuger.aufnehmen(mit_grenze(6, i / 100, u64::MAX, Anweisung::Ueberweisung { nach: probekonto(201 + (i / 100) as u8), betrag: 7 }));
         }
         let b = erzeuger.baue_block();
         folger.uebernimm_mit_zeuge(&b, &zeuge_von(&erzeuger, &b)).expect("trägt");
@@ -2547,7 +2661,7 @@ fn zwillinge_werden_nur_einig_vergutet() {
     let gueltig = |liste: &[(u32, myl_types::PoIBundle)]| {
         liste.iter().map(|(i, b)| (*i, (b.clone(), abrechnung(b.vtfe_claimed)))).collect::<std::collections::BTreeMap<_, _>>()
     };
-    let vtfe = |n: &NachZwillingen| n.bezahlt.iter().map(|a| a.vtfe_pod).collect::<Vec<_>>();
+    let vtfe = |n: &NachZwillingen| n.bezahlt.iter().map(|(_, a)| a.vtfe_pod).collect::<Vec<_>>();
     let paar = [vec![0u32, 1]];
     // Einig: beide zur Hälfte.
     let n = nach_zwillingen(gueltig(&[(0, buendel(1, 9, 4)), (1, buendel(2, 9, 4))]), &paar);
@@ -2617,7 +2731,7 @@ fn ein_paar_wird_je_sitzung_abgerechnet() {
             })
             .collect::<std::collections::BTreeMap<_, _>>()
     };
-    let vtfe = |n: &NachZwillingen| n.bezahlt.iter().map(|a| a.vtfe_pod).collect::<Vec<_>>();
+    let vtfe = |n: &NachZwillingen| n.bezahlt.iter().map(|(_, a)| a.vtfe_pod).collect::<Vec<_>>();
     let (pa, pb) = (myl_types::pod_kennung(3, 0), myl_types::pod_kennung(3, 1));
     let paar = [vec![0u32, 1]];
 
@@ -2891,20 +3005,51 @@ fn ein_block_traegt_hoechstens_das_doppelte_ziel() {
     assert_eq!(k.wartend(), alle - b.txs.len(), "der Rest wartet");
 }
 
-/// ⚑ **Der Grundpreis wandert um höchstens ein Achtel**: am Ziel bleibt
-/// er, ein voller Block hebt ihn um ein Achtel, ein leerer senkt ihn um
-/// eins; bei eins steigt er dennoch um eins, und unter den Boden fällt
-/// er nie.
+/// ⚑ **Der Grundpreis folgt dem Überschuss** (Entscheidung vom
+/// 2026-12-07): Volle Blöcke heben ihn um ein Achtel je
+/// zwölf Sekunden, bei jedem Takt; gleich viel über und unter dem Ziel
+/// bringt ihn genau zurück, auch bei kleinen Preisen (📌 die alte Regel
+/// rastete unter acht ein); er fällt nie unter den Boden und steigt
+/// höchstens auf das e^10-Fache.
 #[test]
-fn der_grundpreis_wandert_um_hoechstens_ein_achtel() {
+fn der_grundpreis_folgt_dem_ueberschuss() {
     let ziel = GRUNDPREIS_ZIEL_EINHEITEN;
-    assert_eq!(naechster_grundpreis(800, ziel, 1), 800);
-    assert_eq!(naechster_grundpreis(800, 2 * ziel, 1), 900);
-    assert_eq!(naechster_grundpreis(800, 0, 1), 700);
-    assert_eq!(naechster_grundpreis(1, ziel + 1, 1), 2, "bei eins bliebe er sonst für immer");
-    assert_eq!(naechster_grundpreis(1, 0, 1), 1, "unter den Boden");
-    assert_eq!(naechster_grundpreis(800, 0, 750), 750, "unter den Boden");
-    assert_eq!(naechster_grundpreis(u64::MAX, 2 * ziel, 1), u64::MAX);
+    let voll = 2 * ziel;
+    let laufen = |takt: u64, boden: u64, bloecke: &[u64]| {
+        let f = grundpreis_bruch(takt);
+        let u = bloecke.iter().fold(0, |u, b| naechster_ueberschuss(u, *b, f));
+        (u, grundpreis_aus(u, f, boden))
+    };
+    assert_eq!(grundpreis_bruch(6_000), 10_188_400);
+    // Am Ziel und darunter bleibt er am Boden.
+    assert_eq!(laufen(6_000, 800, &[ziel; 50]), (0, 800));
+    assert_eq!(laufen(6_000, 800, &[0; 50]), (0, 800));
+    // Zwölf Sekunden voller Blöcke: ein Achtel, bei 6 s und bei 600 ms.
+    let (_, p6) = laufen(6_000, 800, &[voll; 2]);
+    let (_, p06) = laufen(600, 800, &[voll; 20]);
+    assert!((899..=900).contains(&p6), "{p6}");
+    assert!(p06.abs_diff(p6) <= 1, "{p06} gegen {p6}");
+    // ⛔️ Kein Einrasten: dieselbe Last hinauf und hinab, zurück auf den
+    //    Boden, bei eins wie bei 800.
+    for boden in [1, 7, 800] {
+        let mut bloecke = vec![voll; 300];
+        bloecke.extend(vec![0; 300]);
+        assert_eq!(laufen(600, boden, &bloecke), (0, boden), "Boden {boden}");
+        let mut halb = vec![ziel + ziel / 2; 100];
+        halb.extend(vec![ziel / 2; 100]);
+        assert_eq!(laufen(600, boden, &halb), (0, boden), "Boden {boden}");
+    }
+    // Bei kleinem Boden steigt er sichtbar: 1 wird 2 nach ln 2 Brüchen.
+    let f = grundpreis_bruch(600);
+    assert_eq!(grundpreis_aus(f * 69 / 100, f, 1), 1);
+    assert_eq!(grundpreis_aus(f * 70 / 100, f, 1), 2);
+    // Die Decke: höchstens zehn Brüche, das e^10-Fache.
+    let (u, p) = laufen(6_000, 1_000, &[voll; 1_000]);
+    assert_eq!(u, 10 * grundpreis_bruch(6_000));
+    assert!((22_020_000..=22_030_000).contains(&p), "{p}");
+    assert_eq!(myl_tokenomics::exp_approx::exp_approx(10 << 16), myl_tokenomics::exp_approx::exp_approx(i64::MAX), "exp rechnet bis 10");
+    assert_eq!(grundpreis_aus(u64::MAX, 1, u64::MAX), u64::MAX, "kein Überlauf");
+    assert_eq!(naechster_ueberschuss(u64::MAX, u64::MAX, u64::MAX), u64::MAX - ziel, "gesättigt, dann das Ziel ab");
 }
 
 /// ⚑ **Der Topf der Validatoren geht nach Stake mal Stimmen** (2026-10-28):
@@ -3085,30 +3230,38 @@ fn die_entlohnung_rechnet_auch_der_zustandslose_folger_nach() {
         vertreter: Vec::new(),
         sitzungen: Vec::new(),
     };
+    let kennung = b.pod;
     buendel_unterschreiben(&mut b, pod);
     k.aufnehmen(einreichung(koordinator, nonce[koordinator as usize], b));
     k.aufnehmen(burn_nr(7, 1_000_000, 0));
     weiter(&mut k, &mut folger);
     assert_eq!(k.zustand().buendel.anzahl(), 1, "das Bündel kam nicht an");
-    while k.zustand().epoch.0 < 2 {
+    // ⚑ Bezahlt (Fund 745): ein Credit über die Tür für diesen Pod, auf
+    //   beiden Seiten gleich in den Kopf gelegt (die Buchung selbst prüft
+    //   `die_tuer_bucht_ueber_einen_block_fuer_den_kanonischen_pod`).
+    for z in [k.zustand_mut(), folger.zustand_mut()] {
+        z.getrennt.tuer.entry(1).or_default().insert(kennung, 1);
+    }
+    // Die Gutschrift wartet eine Epoche auf ihre Zahlung (Fund 745), dann
+    // gilt für einen Pod allein die Streitfrist (Anlaufregel).
+    while k.zustand().epoch.0 < 3 {
         weiter(&mut k, &mut folger);
     }
-    // Ein Pod allein: gutgeschrieben erst nach der Streitfrist
-    // (Anlaufregel). Der Rückhalt steht im Kopf, den beide ganz halten;
-    // die Frist wird hier auf beiden Seiten gleich verkürzt.
+    // Der Rückhalt steht im Kopf, den beide ganz halten; die Frist wird hier
+    // auf beiden Seiten gleich verkürzt.
     let gehalten: u64 = k.zustand().zurueckgehalten.iter().map(|(_, _, v)| *v).sum();
     assert!(gehalten > 0, "nichts zugeschrieben");
     assert_eq!(folger.zustand().zurueckgehalten, k.zustand().zurueckgehalten);
     for z in [k.zustand_mut(), folger.zustand_mut()] {
         for e in z.zurueckgehalten.iter_mut() {
-            e.0 = 2;
+            e.0 = 3;
         }
     }
     // Geprägt wird gegen Verbranntes (Burn-and-Mint, kein Zuschuss):
     // Ein Nutzer verbrennt in dieser Epoche.
     k.aufnehmen(burn_nr(7, 1_000_000, 1));
     let vorher: u128 = (0..6u8).map(|w| u128::from(k.zustand().account(&probekonto(w)).balance)).sum();
-    while k.zustand().epoch.0 < 3 {
+    while k.zustand().epoch.0 < 4 {
         weiter(&mut k, &mut folger);
     }
     assert!(k.zustand().zurueckgehalten.is_empty(), "nicht freigegeben");
@@ -3493,26 +3646,26 @@ fn ein_pruefpunkt_wird_bestaetigt() {
     assert_eq!(mit.header.pruefpunkt.as_ref(), Some(&z), "der Erzeuger legte das Zertifikat nicht in den Block");
     folger.uebernimm(&mit).expect("ein Block mit tragendem Zertifikat");
     // ⚑ Seit 2026-11-04 gerechtfertigt, noch nicht
-    //   endgültig; das macht erst das Zertifikat von 300 mit 150 als
+    //   endgültig; das macht erst das Zertifikat von 200 mit 150 als
     //   Quelle.
     assert_eq!((k.gerechtfertigt_bis(), folger.gerechtfertigt_bis()), (150, 150));
     assert_eq!((k.bestaetigt_bis(), folger.bestaetigt_bis()), (0, 0));
-    bauen_und_folgen(&mut k, &mut folger, 149);
+    bauen_und_folgen(&mut k, &mut folger, 49);
     // ⛔️ Eine andere als die vermerkte Quelle trägt nicht, auch richtig
     //   unterschrieben.
-    let genesis = pruefpunkt_mit(&k, 300, PROBEERZEUGER, myl_consensus::pruefpunkt::Quelle::GENESIS);
+    let genesis = pruefpunkt_mit(&k, 200, PROBEERZEUGER, myl_consensus::pruefpunkt::Quelle::GENESIS);
     let ohne = k.baue_block();
     let mut falsch = ohne.clone();
     falsch.header.pruefpunkt = Some(genesis);
     neu_unterschreiben(&mut falsch);
     assert_eq!(folger.uebernimm(&falsch), Err(KettenFehler::PruefpunktTraegtNicht), "andere Quelle");
     folger.uebernimm(&ohne).expect("derselbe Block ohne Zertifikat");
-    let z300 = pruefpunkt_von(&k, 300, PROBEERZEUGER);
-    assert_eq!(z300.quelle.hoehe, 150);
-    k.pruefpunkt_anbieten(z300);
+    let z200 = pruefpunkt_von(&k, 200, PROBEERZEUGER);
+    assert_eq!(z200.quelle.hoehe, 150);
+    k.pruefpunkt_anbieten(z200);
     folger.uebernimm(&k.baue_block()).expect("ein Block mit tragendem Zertifikat");
     assert_eq!((k.bestaetigt_bis(), folger.bestaetigt_bis()), (150, 150));
-    assert_eq!(folger.gerechtfertigt_bis(), 300);
+    assert_eq!(folger.gerechtfertigt_bis(), 200);
 
     // ⛔️ Dasselbe Zertifikat noch einmal: nichts Neues, abgelehnt.
     let mut nochmal = k.baue_block();
@@ -3582,13 +3735,13 @@ fn zurueckrollen_und_einem_anderen_zweig_folgen() {
     assert_eq!(folger.wurzel(), k.wurzel());
     assert_eq!(folger.wartend(), 0, "der neue Zweig trägt sie");
 
-    // ⛔️ Der Boden: 150 endgültig durch das Zertifikat von 300.
+    // ⛔️ Der Boden: 150 endgültig durch das Zertifikat von 200.
     bauen_und_folgen(&mut k, &mut folger, 136);
     let z150 = pruefpunkt_von(&k, 150, PROBEERZEUGER);
     k.pruefpunkt_anbieten(z150);
-    bauen_und_folgen(&mut k, &mut folger, 150);
-    let z300 = pruefpunkt_von(&k, 300, PROBEERZEUGER);
-    k.pruefpunkt_anbieten(z300);
+    bauen_und_folgen(&mut k, &mut folger, 50);
+    let z200 = pruefpunkt_von(&k, 200, PROBEERZEUGER);
+    k.pruefpunkt_anbieten(z200);
     bauen_und_folgen(&mut k, &mut folger, 5);
     assert_eq!(folger.bestaetigt_bis(), 150);
     assert_eq!(folger.rueckweg_boden(), 150);
@@ -3602,11 +3755,11 @@ fn zurueckrollen_und_einem_anderen_zweig_folgen() {
     assert!(Kette::probestand().vertrauen_traegt_jetzt(u64::MAX), "ohne endgültigen Prüfpunkt nichts zu prüfen");
     assert_eq!(Kette::probestand().hoehen_schranke(u64::MAX), u64::MAX, "ohne Endgültigkeit keine");
     assert_eq!(folger.zurueckrollen_bis(149), Err(150), "nie unter den endgültigen");
-    assert_eq!(folger.hoehe(), 305, "nichts geändert");
+    assert_eq!(folger.hoehe(), 205, "nichts geändert");
     // Bis an ihn heran geht es. Der Zustand steht dann wie nach Block
     // 150, vor dem Block, der dessen Zertifikat trug; der Boden bleibt
     // trotzdem 150, weil die Rückwege darunter weg sind.
-    assert_eq!(folger.zurueckrollen_bis(150), Ok(155));
+    assert_eq!(folger.zurueckrollen_bis(150), Ok(55));
     assert_eq!((folger.gerechtfertigt_bis(), folger.bestaetigt_bis()), (0, 0));
     assert_eq!(folger.rueckweg_boden(), 150, "die Rückwege darunter sind weg");
     assert_eq!(folger.zurueckrollen_bis(149), Err(150));
@@ -3667,29 +3820,58 @@ fn die_wahl_des_zweigs() {
     assert_eq!(a.zustandswurzel(), vorher.2);
     assert_eq!(a.zweig_folgen(&falsch[1..]), Err(Zweigfehler::PasstNirgends));
 
-    // ⚑ Der höhere gerechtfertigte Prüfpunkt vor der Länge: Ein Zweig
-    // mit dem Zertifikat von 150 schlägt einen um zwei Blöcke längeren
-    // ohne.
+    // ⚑ Der höhere gerechtfertigte Prüfpunkt vor der Länge, wenn sein Ziel
+    // über der Gabel liegt: Ein Zweig mit dem Zertifikat seines eigenen
+    // Blocks 150 schlägt einen um einen Block längeren ohne.
     let mut d = Kette::probestand();
     let mut e = Kette::probestand();
-    bauen_und_folgen(&mut d, &mut e, 150);
+    bauen_und_folgen(&mut d, &mut e, 149);
+    d.baue_block();
     let z150 = pruefpunkt_von(&d, 150, PROBEERZEUGER);
     d.pruefpunkt_anbieten(z150);
     d.baue_block();
     assert_eq!(d.gerechtfertigt_bis(), 150);
+    assert!(e.aufnehmen(burn(5, 5_000)));
     for _ in 0..3 {
         e.baue_block();
     }
-    let mit_zertifikat = d.bloecke_von_bis(151, 151);
-    let laenger = e.bloecke_von_bis(151, 153);
+    let mit_zertifikat = d.bloecke_von_bis(150, 151);
+    let laenger = e.bloecke_von_bis(150, 152);
+    assert_ne!(mit_zertifikat[0].hash(), laenger[0].hash(), "die Gabel liegt bei 149");
     assert_eq!(d.zweig_folgen(&laenger), Ok(Zweigwahl::Geblieben));
-    assert_eq!(e.zweig_folgen(&mit_zertifikat), Ok(Zweigwahl::Gewechselt { gabel: 150, zurueck: 3, neu: 1 }));
+    assert_eq!(e.zweig_folgen(&mit_zertifikat), Ok(Zweigwahl::Gewechselt { gabel: 149, zurueck: 3, neu: 2 }));
     assert_eq!((e.hoehe(), e.gerechtfertigt_bis(), e.wurzel()), (151, 150, d.wurzel()));
     // ⛔️ Unter den Boden nie: ohne Rückwege (nach einem Neustart) steht
     // er an der eigenen Höhe.
     e.rueckwege.clear();
     assert_eq!(e.zweig_folgen(&laenger), Err(Zweigfehler::ZuTief(151)));
     assert_eq!(e.hoehe(), 151);
+
+    // ⛔️ **Ein Prüfpunkt an der Gabel spricht für keinen Zweig** (Podlauf
+    // `lang-s4g`, 2026-12-07): Block 150 gehört beiden, nur einer trägt sein
+    // Zertifikat. Der längere gewinnt, sonst bliebe der kürzere für immer.
+    let mut f = Kette::probestand();
+    let mut g = Kette::probestand();
+    bauen_und_folgen(&mut f, &mut g, 150);
+    let z150 = pruefpunkt_von(&f, 150, PROBEERZEUGER);
+    f.pruefpunkt_anbieten(z150);
+    f.baue_block();
+    assert_eq!(f.gerechtfertigt_bis(), 150);
+    for _ in 0..3 {
+        g.baue_block();
+    }
+    let traegt = f.bloecke_von_bis(151, 151);
+    let laenger = g.bloecke_von_bis(151, 153);
+    assert_eq!(g.zweig_folgen(&traegt), Ok(Zweigwahl::Geblieben), "kürzer, und das Zertifikat liegt an der Gabel");
+    assert_eq!(f.zweig_folgen(&laenger), Ok(Zweigwahl::Gewechselt { gabel: 150, zurueck: 1, neu: 3 }));
+    assert_eq!((f.hoehe(), f.wurzel()), (153, g.wurzel()));
+    // Das Zertifikat von 150 gilt auf dem neuen Zweig weiter: Der nächste
+    // eigene Block trägt es, und wer folgt, sieht 150 gerechtfertigt.
+    assert_eq!(f.gerechtfertigt_bis(), 0, "der neue Zweig trug es nicht");
+    f.baue_block();
+    assert_eq!(f.gerechtfertigt_bis(), 150);
+    assert!(g.uebernimm(&f.bloecke_von_bis(154, 154)[0]).is_ok());
+    assert_eq!((g.gerechtfertigt_bis(), g.wurzel()), (150, f.wurzel()));
 }
 
 /// 📌 **Ein fremder Block an der nächsten Höhe passt nicht an, er ist
@@ -4485,8 +4667,53 @@ fn bezeugte_arbeit_erreicht_ein_konto() {
         )
         .expect("signieren"),
     );
+    nonce[koordinator as usize] += 1;
+    // ⚑ **Und bezahlt** (Fund 745): Konto 0 verbrannte, öffnet eine
+    //   Sitzung und zahlt über die Tür einen Credit für den Pod, genug für
+    //   die beanspruchte Million vTFE-Einheiten.
+    let pod_kennung = myl_types::pod_kennung(0, pod_index);
+    // Die Paare legt die Kette beim Wechsel in eine Epoche ab; in die
+    // Startepoche wechselt nichts, also hier auf beiden Seiten gleich.
+    let paare = Kette::paarglieder_der_laufenden_epoche(k.zustand());
+    for z in [k.zustand_mut(), folger.zustand_mut()] {
+        myl_ledger::getrennt::paare_ablegen(z, 0, paare.clone());
+    }
+    let kontrakt = myl_types::sitzung::Sitzungskontrakt::neu(
+        probekonto(0),
+        probekonto(0),
+        myl_types::sitzung::Grenzen { budget: 1_000, einzellimit: 1_000, schwelle: u64::MAX, zeugenleiter: Vec::new() },
+        myl_types::sitzung::Grenzen::gesperrt(),
+        vec![probekonto(1)],
+        EpochId(0),
+        EpochId(1_000),
+        16,
+    )
+    .expect("Kontrakt");
+    let sitzung_id = kontrakt.adresse();
+    k.aufnehmen(Transaktion::signiere(&Kette::startwert(), &probeschluessel(0), nonce[0], Anweisung::SitzungEroeffnen { kontrakt }).expect("signieren"));
+    nonce[0] += 1;
+    let vorhaben = myl_types::sitzung::Vorhaben {
+        sitzung: sitzung_id,
+        handelnder: probekonto(0),
+        waehrung: myl_types::sitzung::Waehrung::Credits,
+        betrag: 1,
+        empfaenger: probekonto(1),
+        empfaenger_beweis: myl_types::sitzung::empfaengerbeweis(&[probekonto(1)], &probekonto(1)).expect("gelistet"),
+        bestaetigt_ausgeliefert: false,
+        nummer: 1,
+    };
+    k.aufnehmen(
+        Transaktion::signiere(
+            &Kette::startwert(),
+            &probeschluessel(0),
+            nonce[0],
+            Anweisung::SitzungAusgebenFuer { vorhaben, vollmacht: None, epoche: 0, pod: pod_kennung, sitzung: 1 },
+        )
+        .expect("signieren"),
+    );
     folger.uebernimm(&k.baue_block()).expect("der Folger nimmt den Block");
     assert_eq!(k.zustand().buendel.len(), 1, "das Buendel kam nicht an");
+    assert_eq!(k.zustand().getrennt.tuer.get(&0).and_then(|m| m.get(&pod_kennung)), Some(&1), "die Zahlung kam nicht an");
 
     // Über die Epochengrenze.
     let vorher: Vec<u64> = (0..6u8)
@@ -4572,12 +4799,28 @@ fn bezeugte_arbeit_erreicht_ein_konto() {
     //   höchstens die vier Positionen.
     let gewachsen = (0..6).filter(|i| nachher[*i] > vorher[*i] + probe).count();
     assert_eq!(gewachsen, 0, "ein Pod allein wurde sofort bezahlt: {vorher:?} -> {nachher:?}");
+    // ⚑ **Fund 745:** Erst wartet die Gutschrift auf ihre Zahlung, bis zum
+    //   Abschluss der nächsten Epoche ...
+    assert!(k.zustand().zurueckgehalten.is_empty());
+    let gebunden = &k.zustand().getrennt.gebunden;
+    assert!(
+        gebunden.len() == 1 && gebunden[0].epoche == 0 && gebunden[0].nach_streitfrist && (1..=4).contains(&gebunden[0].je_miner.len()),
+        "gebunden: {gebunden:?}"
+    );
+    let verdient: u64 = gebunden[0].je_miner.iter().map(|(_, v)| *v).sum();
+    // ... dann, bezahlt, voll bis nach der Streitfrist zurückgehalten.
+    for _ in 0..BLOECKE_JE_EPOCHE {
+        folger.uebernimm(&k.baue_block()).expect("der Folger nimmt den Block");
+    }
+    assert_eq!(k.zustand().epoch.0, 2);
+    assert!(k.zustand().getrennt.gebunden.is_empty());
     let gehalten = &k.zustand().zurueckgehalten;
     assert!((1..=4).contains(&gehalten.len()), "zurückgehalten: {gehalten:?}");
     assert!(
-        gehalten.iter().all(|(ab, _, v)| *ab == myl_ledger::einsatz::SPERRFRIST_EPOCHEN && *v > 0),
-        "Freigabe nach der Streitfrist der Epoche 0: {gehalten:?}"
+        gehalten.iter().all(|(ab, _, v)| *ab == 1 + myl_ledger::einsatz::SPERRFRIST_EPOCHEN && *v > 0),
+        "Freigabe nach der Streitfrist, gezählt ab der Abrechnung: {gehalten:?}"
     );
+    assert_eq!(gehalten.iter().map(|(_, _, v)| *v).sum::<u64>(), verdient, "bezahlt, also voll");
 }
 
 /// ⚑ **Stufe 2 auf der Kette** (2026-10-29): Ein Miner ohne Pod wird
@@ -4898,8 +5141,17 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
         }
         folger.uebernimm(&k.baue_block()).expect("der Folger nimmt den Block");
         assert_eq!(k.zustand().buendel.len(), 2, "die Buendel kamen nicht an");
+        // ⚑ Bezahlt (Fund 745): zwei Credits über die Tür für das Paar, mehr
+        //   als beansprucht; auf beiden Seiten gleich in den Kopf gelegt.
+        //   Die Paare der Startepoche ebenso (in sie wechselt nichts).
+        let paare = Kette::paarglieder_der_laufenden_epoche(k.zustand());
+        for z in [k.zustand_mut(), folger.zustand_mut()] {
+            myl_ledger::getrennt::paare_ablegen(z, 0, paare.clone());
+            z.getrennt.tuer.entry(0).or_default().insert(ka, 2);
+        }
 
-        // Erster Wechsel: Gleiches sofort, die fehlende Sitzung als Vorbehalt.
+        // Erster Wechsel: Gleiches wartet auf seine Zahlung (Fund 745), die
+        // fehlende Sitzung als Vorbehalt.
         let stand = |k: &Kette| (0..N).map(|w| k.zustand().account(&kaltes_konto(w)).balance).collect::<Vec<u64>>();
         let probe = crate::netz::PROBEKETTE.probepraegung;
         let vorher = stand(&k);
@@ -4908,10 +5160,10 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
         }
         assert_eq!(k.zustand().epoch.0, 1, "die Epoche wechselte nicht");
         let nachher = stand(&k);
-        for pod in [pod_a, pod_b] {
-            let w = nummer(&pod.shards[0].miner.miner_id) as usize;
-            assert!(nachher[w] > vorher[w] + probe, "die gleichen Sitzungen wurden nicht sofort bezahlt");
-        }
+        let w_b = nummer(&pod_b.shards[0].miner.miner_id) as usize;
+        assert!(nachher[w_b] <= vorher[w_b] + probe, "vor der Abrechnung der Zahlung bezahlt");
+        let gebunden: Vec<myl_types::ids::PodId> = k.zustand().getrennt.gebunden.iter().map(|g| g.pod).collect();
+        assert!(gebunden.contains(&ka) && gebunden.contains(&kb), "die gleichen Sitzungen warten nicht: {gebunden:?}");
         let pflicht: Vec<_> = k.zustand().vorbehalte.iter().filter(|v| v.pflicht.is_some()).cloned().collect();
         assert_eq!(pflicht.len(), 1, "ein Vorbehalt für die fehlende Sitzung: {:?}", k.zustand().vorbehalte);
         let v = &pflicht[0];
@@ -4955,6 +5207,8 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
             folger.uebernimm(&k.baue_block()).expect("der Folger nimmt den Block");
         }
         let nachher = stand(&k);
+        assert!(nachher[w_b] > vorher[w_b] + probe, "die gleichen Sitzungen wurden nach ihrer Zahlung nicht bezahlt");
+        assert!(k.zustand().getrennt.gebunden.is_empty());
         assert_eq!(folger.zustandswurzel(), k.zustandswurzel(), "der Folger weicht ab");
         assert_eq!(k.zustand().vorbehalte.iter().any(|x| x.pflicht == Some(9)), !frei, "bezahlt ist vergessen, gesperrt bleibt");
         let zuwachs = v
@@ -4968,13 +5222,14 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
         (frei, zuwachs)
     };
 
-    let (frei, zuwachs) = lauf(3);
+    let (frei, mit) = lauf(3);
     assert!(frei, "einig und ganz aufgedeckt, aber nicht frei");
-    assert!(zuwachs.iter().all(|mehr| *mehr > 0), "der Vorbehalt wurde nicht ausgezahlt: {zuwachs:?}");
     // ⛔️ Gegenprobe: nur zwei der drei Positionen aufgedeckt.
-    let (frei, zuwachs) = lauf(2);
+    let (frei, ohne) = lauf(2);
     assert!(!frei, "ein Teil der Sitzung gab den Vorbehalt frei");
-    assert!(zuwachs.iter().all(|mehr| *mehr == 0), "gesperrt und doch gezahlt: {zuwachs:?}");
+    // Am zweiten Wechsel bekommen die Miner von A auch ihre bezahlten
+    // gleichen Sitzungen (Fund 745); der Vorbehalt kommt nur frei dazu.
+    assert!(mit.iter().zip(&ohne).all(|(m, o)| m > o), "der Vorbehalt wurde nicht ausgezahlt: {mit:?} gegen {ohne:?}");
 }
 
 /// ⚑ **T6d auf der Kette** (2026-10-29): Der Checker deckt bei einer
@@ -5721,4 +5976,194 @@ fn eine_anmeldung_aendert_bei_beiden_dieselbe_wurzel() {
         erzeuger.zustand().commitment(),
         uebernehmer.zustand().commitment()
     );
+}
+
+/// ⛔️ **Ein Ruhender auf dem eigenen Zweig ist kein Unbelegter auf einem
+/// anderen** (Podlauf `lang-s4`, 2026-12-07): Nach einer Spaltung ruhte auf
+/// jeder Seite die andere, und jede wies die Blöcke der anderen als
+/// `ErzeugerUnbelegt` ab, statt den Zweig zu suchen. Abseits der Spitze gilt
+/// jetzt jedes Mitglied eines Satzes; an der Spitze bleibt der Ruhende
+/// draussen, und ein Fremder kommt nirgends durch.
+#[test]
+fn ein_ruhender_erzeuger_eines_anderen_zweigs_fuehrt_zur_zweigsuche() {
+    let ruhender = crate::schluessel::Konsensschluessel::probe("ruhender").expect("Schlüssel");
+    let fremder = crate::schluessel::Konsensschluessel::probe("fremder").expect("Schlüssel");
+    let eigener = crate::schluessel::Konsensschluessel::probe(PROBEERZEUGER).expect("Schlüssel");
+    let w = crate::netz::PROBEKETTE.stimmsatz_mindesteinsatz.unwrap_or(1);
+    let doppel = |k: &crate::schluessel::Konsensschluessel| myl_types::pq::Doppelschluessel { bls: k.oeffentlich(), pq: k.pq_oeffentlich().clone() };
+    let mit_ruhendem = || {
+        let mut a = Kette::probestand();
+        a.zustand.stimmsaetze.insert(0, vec![(eigener.kennung(), doppel(&eigener), w), (ruhender.kennung(), doppel(&ruhender), w)]);
+        a.zustand.mitwirkung.entry(ruhender.kennung()).or_default().ruht = true;
+        a
+    };
+    let zweig_von = |k: &crate::schluessel::Konsensschluessel| {
+        let mut b = Kette::im_netz(&crate::netz::PROBEKETTE);
+        b.erzeugerschluessel_setzen(k.clone());
+        (0..3).map(|_| b.baue_block()).collect::<Vec<_>>()
+    };
+    let zweig = zweig_von(&ruhender);
+    // Abseits der Spitze (Höhe 3 auf Höhe 0): ein fremder Zweig, keine
+    // Ablehnung des Erzeugers.
+    assert!(matches!(mit_ruhendem().uebernimm(&zweig[2]), Err(KettenFehler::PasstNichtAn { .. })), "ein Ruhender abseits der Spitze");
+    // An der Spitze bleibt er draussen.
+    assert_eq!(mit_ruhendem().uebernimm(&zweig[0]), Err(KettenFehler::ErzeugerUnbelegt), "ein Ruhender an der Spitze");
+    // ⛔️ Gegenproben: ein Fremder nirgends, ein Getilgter auch abseits nicht.
+    let fremd = zweig_von(&fremder);
+    assert_eq!(mit_ruhendem().uebernimm(&fremd[2]), Err(KettenFehler::ErzeugerUnbelegt), "ein Fremder abseits der Spitze");
+    let mut getilgt = mit_ruhendem();
+    getilgt.zustand.mitwirkung.entry(ruhender.kennung()).or_default().getilgt = true;
+    assert_eq!(getilgt.uebernimm(&zweig[2]), Err(KettenFehler::ErzeugerUnbelegt), "ein Getilgter abseits der Spitze");
+}
+
+/// ⚑ **Der Wegweiser findet den Gabelpunkt** (Podlauf `lang-s4c`,
+/// 2026-12-07): Die Gegenstelle nennt den höchsten gemeinsamen Block, und
+/// was sie ab dort liefert, wählt die Kette wie jeden Zweig. Der eigene
+/// Wegweiser trifft die eigene Spitze, ein fremder keinen Block, und über
+/// die erlaubte Zahl hinaus wird nichts angesehen.
+/// 📌 Vorher holte die Suche ganze Blöcke ab 16 Höhen unter der Spitze;
+/// unter der Flut der Schiedsrunde kam das Gateway nie zurück.
+#[test]
+fn der_wegweiser_findet_den_gabelpunkt() {
+    let mut a = Kette::probestand();
+    let mut b = Kette::probestand();
+    bauen_und_folgen(&mut a, &mut b, 148);
+    assert!(a.aufnehmen(burn(1, 1_000)));
+    a.baue_block();
+    a.baue_block();
+    assert!(b.aufnehmen(burn(2, 2_000)));
+    for _ in 0..3 {
+        b.baue_block();
+    }
+    let weg = a.wegweiser();
+    assert_eq!(weg.first().map(|e| e.0), Some(150), "beginnt an der eigenen Spitze");
+    assert_eq!(b.gemeinsam_bis(&weg), Some(148), "der Gabelpunkt");
+    let mut verdreht = weg.clone();
+    verdreht.reverse();
+    assert_eq!(b.gemeinsam_bis(&verdreht), Some(148), "auch ungeordnet der höchste");
+    let antwort = b.bloecke_von_bis(149, 148 + crate::nachschub::MAX_BLOECKE_JE_LIEFERUNG);
+    assert_eq!(antwort.first().map(|x| x.header.height), Some(149));
+    assert_eq!(a.zweig_folgen(&antwort), Ok(Zweigwahl::Gewechselt { gabel: 148, zurueck: 2, neu: 3 }));
+    assert_eq!(a.wurzel(), b.wurzel());
+    // Der eigene Wegweiser trifft die eigene Spitze.
+    let eigener = a.wegweiser();
+    assert_eq!(a.gemeinsam_bis(&eigener), Some(151));
+    // Fremde Hashes: kein gemeinsamer Block.
+    let fremd: Vec<_> = eigener.iter().map(|(h, _)| (*h, Hash::sha256(&h.to_le_bytes()))).collect();
+    assert_eq!(a.gemeinsam_bis(&fremd), None);
+    // ⛔️ Nur die ersten erlaubten Einträge zählen: Ein Treffer dahinter
+    //   kostet die Gegenstelle nichts.
+    let mut lang = fremd.iter().cycle().take(crate::nachschub::WEGWEISER_HOECHSTENS).copied().collect::<Vec<_>>();
+    lang.push(eigener[0]);
+    assert_eq!(a.gemeinsam_bis(&lang), None);
+    // ⛔️ Nur aus dem Speicher: Ein Eintrag, dessen Block nicht mehr im
+    //   Fenster liegt, trifft nicht, auch wenn der Hash stimmt.
+    let tief = eigener.last().copied().expect("ein Eintrag");
+    a.verlauf.retain(|h, _| *h > tief.0);
+    a.rueckwege.clear();
+    if tief.0 != a.hoehe() {
+        assert_eq!(a.gemeinsam_bis(&[tief]), None, "unter dem Fenster nicht von der Platte");
+    }
+}
+
+/// ⚑ **Der Mempool nimmt nur, was der Absender bezahlen kann** (2026-12-08):
+/// Mit Guthaben für drei Gebühren gehen drei hinein, die vierte nicht, und
+/// der Grund sagt es. Eine Ersetzung derselben Nummer zählt nicht doppelt.
+/// Ein Neuling (ohne Guthaben) bleibt in seinem eigenen Kontingent.
+#[test]
+fn der_mempool_nimmt_nur_gedecktes() {
+    let mut k = Kette::probestand();
+    let g = gebuehr(&burn_nr(5, 1, 0));
+    k.zustand_mut().account_mut(&probekonto(5)).balance = 3 * g;
+    for n in 0..3 {
+        assert_eq!(k.aufnehmen_mit_grund(burn_nr(5, 1, n)), Ok(()), "Nummer {n}");
+    }
+    let grund = k.aufnehmen_mit_grund(burn_nr(5, 1, 3)).expect_err("die vierte ist ungedeckt");
+    assert_eq!(grund, Abweisung::Ungedeckt { noetig: 4 * g, guthaben: 3 * g });
+    assert!(grund.to_string().contains("nicht gedeckt"), "{grund}");
+    assert_eq!(k.wartend(), 3);
+    // Die Nummer, die schon wartet, mit anderem Inhalt: das ist kein
+    // neuer Bedarf, sondern dieselbe Stelle.
+    assert_ne!(k.aufnehmen_mit_grund(burn_nr(5, 2, 2)), Err(Abweisung::Ungedeckt { noetig: 4 * g, guthaben: 3 * g }));
+    // Eine verbrauchte Nummer sagt das, nicht „ungedeckt“.
+    k.baue_block();
+    assert_eq!(k.aufnehmen_mit_grund(burn_nr(5, 1, 0)), Err(Abweisung::NummerVerbraucht));
+}
+
+/// ⚑ **Ein Miner muss nicht vorab decken** (2026-12-08, Podlauf `kurz-u1`):
+/// Sein Minerkonto trägt oft kein freies Guthaben, bis eine Gutschrift
+/// kommt; seine Anweisungen (Bündel, Zusagen) warten so lange, statt
+/// abgewiesen zu werden, und fallen auch beim Bereinigen nicht.
+#[test]
+fn ein_miner_wartet_ohne_deckung() {
+    let mut k = Kette::probestand();
+    let a = probekonto(7);
+    let miner = myl_types::ids::MinerId::new(*a.as_bytes());
+    let kp = libp2p::identity::Keypair::generate_ed25519();
+    k.zustand_mut().miner.insert(
+        miner,
+        myl_types::miner::MinerRegistration {
+            miner_id: miner,
+            hardware_class: myl_types::miner::HardwareClass::MediumGpu,
+            registration_epoch: 0,
+            zone: myl_types::node_metadata::GeoRegion::Europe,
+            schluessel: myl_types::bls::BlsPublicKey([0; 48]),
+            netzadresse: myl_types::latency_attest::PeerIdBytes(kp.public().try_into_ed25519().expect("ed25519").to_bytes()),
+            pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
+        },
+    );
+    k.zustand_mut().account_mut(&a).balance = 0;
+    k.zustand_mut().account_mut(&a).staked = 1;
+    for n in 0..3 {
+        assert_eq!(k.aufnehmen_mit_grund(burn_nr(7, 1, n)), Ok(()), "Nummer {n}");
+    }
+    let hoehe = k.hoehe();
+    k.mempool_bereinigen(hoehe);
+    assert_eq!(k.wartend(), 3, "nichts fällt, nur weil das Minerkonto leer ist");
+    // Ein gewöhnliches Konto mit Guthaben, aber zu wenig, wird abgewiesen.
+    let g = gebuehr(&burn_nr(8, 1, 0));
+    k.zustand_mut().account_mut(&probekonto(8)).balance = g;
+    assert_eq!(k.aufnehmen_mit_grund(burn_nr(8, 1, 0)), Ok(()));
+    assert!(matches!(k.aufnehmen_mit_grund(burn_nr(8, 1, 1)), Err(Abweisung::Ungedeckt { .. })));
+}
+
+/// ⚑ **Was nach einem Block nicht mehr gedeckt ist, fällt von oben**
+/// (2026-12-08): Sinkt das Guthaben unter die Summe der wartenden, gehen
+/// die höchsten Nummern, nie eine aus der Mitte.
+#[test]
+fn ungedecktes_faellt_von_oben() {
+    let mut k = Kette::probestand();
+    let g = gebuehr(&burn_nr(6, 1, 0));
+    k.zustand_mut().account_mut(&probekonto(6)).balance = 5 * g;
+    for n in 0..5 {
+        assert!(k.aufnehmen(burn_nr(6, 1, n)), "Nummer {n}");
+    }
+    // Das Guthaben sinkt von aussen (etwa eine Strafe) auf zwei Burns von 1
+    // samt Gebühr; der Mempool zählt nur die Gebühren, also fallen drei.
+    k.zustand_mut().account_mut(&probekonto(6)).balance = 2 * (g + 1);
+    let hoehe = k.hoehe();
+    k.mempool_bereinigen(hoehe);
+    assert_eq!(k.wartend(), 2);
+    let b = k.baue_block();
+    let nummern: Vec<u64> = b.txs.iter().map(|t| t.nonce).collect();
+    assert_eq!(nummern, vec![0, 1], "die untersten bleiben, die Folge hat keine Lücke");
+}
+
+/// ⚑ **Die Gebühr rechnet in Tausendsteln, aufgerundet** (2026-12-08): Am
+/// Boden (1 000) kostet eine Einheit eins wie bisher; der Preis verlässt
+/// den Boden schon bei einem Tausendstel eines Bruchs, nicht erst bei
+/// `ln 2` Brüchen.
+#[test]
+fn der_grundpreis_rechnet_in_tausendsteln() {
+    use myl_consensus::block::{gebuehr_fuer, PREIS_TEILE};
+    let boden = crate::netz::PROBEKETTE.gebuehren.boden_milli;
+    assert_eq!(boden, PREIS_TEILE);
+    assert_eq!(gebuehr_fuer(boden, 9_453), 9_453, "am Boden wie bisher");
+    assert_eq!(gebuehr_fuer(1_001, 1), 2, "aufgerundet");
+    assert_eq!(gebuehr_fuer(1_001, 1_000), 1_001);
+    assert_eq!(gebuehr_fuer(0, 7), 0);
+    assert_eq!(gebuehr_fuer(u64::MAX, u64::MAX), u64::MAX, "gesättigt");
+    let f = grundpreis_bruch(600);
+    assert_eq!(grundpreis_aus(f / 100, f, boden), 1_010, "ein Hundertstel F: ein Prozent");
+    assert!(grundpreis_aus(f / 1_000, f, boden) > boden, "schon ein Tausendstel F hebt ihn");
 }

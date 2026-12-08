@@ -473,6 +473,13 @@ CONSENSUS_PATH = [
     # 2026-11-03: die Saatrunden (Anlegen, Austeilen, Beschweren,
     # Offenlegen, Abschliessen, Anteile).
     ROOT / "CONSENSUS" / "myl-ledger" / "src" / "saat.rs",
+    # 2026-12-08: getrennte Kenntnis mit Kanal und Freigabe (seit dem
+    # 2026-12-06 im Konsens, bis hierher nicht gelistet): Hashketten,
+    # Kanalstand und Abrechnung entscheiden, wer wie viel bekommt.
+    ROOT / "CONSENSUS" / "myl-ledger" / "src" / "getrennt.rs",
+    ROOT / "SHARED_TYPES" / "myl-types" / "src" / "hashkette.rs",
+    ROOT / "SHARED_TYPES" / "myl-types" / "src" / "kanal.rs",
+    ROOT / "SHARED_TYPES" / "myl-types" / "src" / "freigabe.rs",
     ROOT / "CONSENSUS" / "myl-scheduler" / "src" / "vrf_seed.rs",
     ROOT / "CONSENSUS" / "myl-scheduler" / "src" / "miner_filter.rs",
     ROOT / "CONSENSUS" / "myl-scheduler" / "src" / "shard_assignment.rs",

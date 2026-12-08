@@ -151,9 +151,59 @@ pub fn pruefen(bekannt: (u64, &Hash), neu: (u64, &Hash), laenge: u64, hoechstens
     Ok(())
 }
 
+/// ⚑ **Eine Strecke in Stufen** (Entscheidung vom 2026-12-07): von der
+/// gebuchten Stelle `von` bis zum bekannten Glied `bekannt = (k, w_k)`, je
+/// Stufe höchstens `hoechstens` Schritte. Gibt `(von_i, index_i, glied_i)` in
+/// aufsteigender Reihenfolge; jede Stufe beginnt, wo die vorige endet.
+///
+/// Wer `w_k` kennt, kennt jedes Glied darunter (`w_j = H^(k−j)(w_k)`); ein
+/// Zwischenstand braucht also keine eigene Offenlegung. Leer, wenn `k ≤ von`
+/// oder `hoechstens` null ist. Kostet `k − von` Hashes.
+pub fn stufen(von: u64, bekannt: (u64, &Hash), hoechstens: u64) -> Vec<(u64, u64, Hash)> {
+    let (k, wk) = bekannt;
+    if k <= von || hoechstens == 0 {
+        return Vec::new();
+    }
+    // Rückwärts vom bekannten Glied: die Grenzen von oben nach unten.
+    let mut aus = Vec::with_capacity(((k - von).div_ceil(hoechstens)) as usize);
+    let mut oben = k;
+    let mut glied = *wk;
+    while oben > von {
+        let unten = oben.saturating_sub(hoechstens).max(von);
+        aus.push((unten, oben, glied));
+        glied = schritte(glied, oben - unten);
+        oben = unten;
+    }
+    aus.reverse();
+    aus
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⚑ **Die Stufen tragen einzeln**: Jede Stufe prüft gegen das Glied der
+    /// vorigen, keine geht weiter als erlaubt, zusammen decken sie die Strecke.
+    #[test]
+    fn die_stufen_tragen_einzeln() {
+        let k = Hashkette::neu([3; 32], 10_000).expect("Kette");
+        for (von, bis, h) in [(0u64, 10_000u64, 4096u64), (100, 4196, 4096), (100, 4197, 4096), (7, 8, 4096), (0, 9_999, 1000)] {
+            let st = stufen(von, (bis, &k.glied(bis).expect("Glied")), h);
+            assert_eq!(st.first().map(|s| s.0), Some(von));
+            assert_eq!(st.last().map(|s| s.1), Some(bis));
+            let mut bekannt = (von, k.glied(von).expect("Glied"));
+            for (v, i, g) in &st {
+                assert_eq!(*v, bekannt.0, "lückenlos");
+                assert!(i - v <= h);
+                assert_eq!(Some(*g), k.glied(*i));
+                pruefen((bekannt.0, &bekannt.1), (*i, g), k.laenge(), h).expect("trägt");
+                bekannt = (*i, *g);
+            }
+            assert_eq!(st.len() as u64, (bis - von).div_ceil(h));
+        }
+        assert!(stufen(5, (5, &k.glied(5).expect("Glied")), 4096).is_empty());
+        assert!(stufen(0, (5, &k.glied(5).expect("Glied")), 0).is_empty());
+    }
 
     /// ⚑ **Jedes Glied führt auf die Wurzel**, auch über die Stützen
     /// hinweg, und vom vorigen Glied genau einen Schritt.

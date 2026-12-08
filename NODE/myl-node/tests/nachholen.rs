@@ -171,6 +171,10 @@ async fn ein_knoten_folgt_dem_laengeren_zweig() {
     assert_eq!(beta.kette().zustandswurzel(), alpha.kette().zustandswurzel());
     let protokoll = std::fs::read_to_string(beta.protokollpfad()).unwrap_or_default();
     assert!(protokoll.contains("\"art\":\"zweig_gewechselt\""), "nicht über die Wahl des Zweigs");
+    // ⚑ Über den Wegweiser (2026-12-07): Die Antwort setzt über dem
+    //   gemeinsamen Block an, hier über Genesis.
+    assert!(protokoll.contains("\"art\":\"zweig_wegweiser\""), "nicht über den Wegweiser");
+    assert!(protokoll.lines().any(|l| l.contains("\"art\":\"zweig_wegweiser\"") && l.contains("\"ab\":1,")), "nicht ab dem Gabelpunkt");
     let a_protokoll = std::fs::read_to_string(alpha.protokollpfad()).unwrap_or_default();
     assert!(!a_protokoll.contains("\"art\":\"zweig_gewechselt\""), "Alpha wechselte auf den kürzeren");
     let _ = std::fs::remove_dir_all(&o);

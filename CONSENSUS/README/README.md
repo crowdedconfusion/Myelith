@@ -1,8 +1,8 @@
 # CONSENSUS: Abstimmung, Kette und Epochenplan (`myl-consensus`, `myl-ledger`, `myl-scheduler`)
 
-> **Version:** 0.97.0 (`myl-consensus` 0.56.0, `myl-scheduler` 0.19.3,
-> `myl-ledger` 0.66.0)
-> **Datum:** 2026-12-05
+> **Version:** 0.104.0 (`myl-consensus` 0.60.0, `myl-scheduler` 0.19.3,
+> `myl-ledger` 0.72.0)
+> **Datum:** 2026-12-08
 > **Status:** In Gebrauch im Knoten: BFT mit Gewicht nach Einsatz,
 > Rundenwechsel mit Sperre und Zertifikat, Beweis für Doppelsignaturen,
 > ein Erzeugerplan je Slot, Prüfpunkte und Wechselbelege für die
@@ -91,7 +91,89 @@ myl-consensus/tests/
 
 ## Changelog
 
+### v0.104.0 (2026-12-08): Der Grundpreis zählt in Tausendsteln (`myl-consensus` 0.60.0, `myl-ledger` 0.72.0)
+
+- ⚑ **`PREIS_TEILE` (1 000) und `gebuehr_fuer(preis_milli, einheiten)`**: Der Grundpreis zählt Tausendstel eines Kleinstbetrags je Gebühreneinheit, die Gebühr ist `⌈preis · einheiten / 1 000⌉`. Kette, Mempool, Wallets und Lastgeber rechnen über dieselbe Funktion.
+- 📌 Befund aus den Podläufen `lang-d5` bis `lang-d5e`: Mit einem Boden von 1 je Einheit war der Boden zugleich die kleinste Stufe. Der Preis `boden · exp(überschuss / F)`, abgerundet, verliess ihn erst bei `ln 2 · F` (rund 150 volle Blöcke ohne Pause) und sprang dann aufs Doppelte; unter Last stieg er in keinem Lauf. Jetzt reagiert er auf ein Tausendstel von `F`.
+- `LedgerState::grundpreis_je_byte` heisst `grundpreis_milli`. ⛔️ **Regel geändert:** Über dem Boden rechnet ein Knoten dieser Fassung eine andere Gebühr als einer davor; am Boden dieselbe. Ein gespeicherter Stand von 1 hebt der erste Block auf den Boden (1 000). Die Borsh-Form des Zustands ist unverändert.
+
+### v0.103.0 (2026-12-07): Hashketten werden in Stufen abgerechnet und belegt, die Gebühr zählt die Strecke (`myl-consensus` 0.59.0, `myl-ledger` 0.71.0)
+
+- ⚑ **Entscheidung des Projektinhabers vom 2026-12-07 (Entscheidung 7), als Hashkette, deren Glieder einzeln aufgedeckt werden:**
+  - `Anweisung::KanalAbrechnen` und `Anweisung::FreigabeBelegen` tragen `von`, die Untergrenze des schon Gebuchten. Gültig bei `von ≤ gebucht < index`; die Kette prüft vom gespeicherten Glied aus, höchstens `ABRECHNUNG_SCHRITTE_HOECHSTENS` (4 096) Schritte.
+  - Die Prüfeinheiten der Gebühr zählen `index − von` statt des absoluten Index. 📌 Befund: Eine späte Abrechnung eines langen Kanals kostete bis zum Sechzehnfachen dessen, was sie prüfen liess; bei 1 000 Kanälen passten rund neun Abrechnungen in einen Block.
+  - `freigabe_belegen` prüfte bis dahin jede Belegung von der Wurzel aus (bis 65 536 Hashes, die jeder Validator nachrechnet). Jetzt speichert `Getrenntstand::belegt` das Glied mit (`(epoche, index, glied)`), und die nächste Belegung prüft von dort.
+- ⛔️ **Format geändert:** die beiden Anweisungen (Feld `von` vor `index`) und der Zustand (`belegt`). Eine Kette aus einer älteren Fassung läuft nicht weiter; mit 0.101.0 und 0.102.0 ist das ohnehin so.
+- Proben: `die_abrechnung_zahlt_nach_der_strecke` (gleiche Bytes, 16 Prüfeinheiten Unterschied), `freigaben_werden_in_stufen_belegt` (mehr als eine Stufe, `von` über dem Belegten und ein falsches Glied scheitern; zwei Stufen und die aus `hashkette::stufen` tragen), `von` über dem Abgerechneten scheitert beim Kanal.
+- Folgeaufgabe bleibt: Abrechnungen je Gateway bündeln.
+
+### v0.102.0 (2026-12-07): Blockzeit 6 s: 600 Blöcke je Epoche, ein Prüfpunkt alle 50 (`myl-consensus` 0.58.0)
+
+- ⛔️ **Konsensvertrag geändert:** `BLOECKE_JE_EPOCHE` 1 800 → **600**, `BLOECKE_JE_PRUEFPUNKT` 150 → **50**. Eine Epoche bleibt eine Stunde, ein Prüfpunkt fünf Minuten, zwölf je Epoche.
+- ⚑ **Entscheidung des Projektinhabers vom 2026-12-07** nach Abwägung der Sicherheit: Ein voller Block von 1 MB braucht weltweit rund 2,3 s bis zu allen Knoten; bei 2 s entstehen vor der Endgültigkeit regelmässig Gabeln (Podlauf `lang-s4g`), ein teuer zu prüfender Block drängt die Prüfung über den Slot, und eine Uhrabweichung von einer Sekunde ist ein halber Slot. Bei 6 s bleibt die Verbreitung unter der Hälfte des Slots. Die Endgültigkeit hängt an den Prüfpunkten, nicht an der Blockzeit.
+- Die Fristen der Runden (`round_change`) folgen der Blockzeit: Vorschlag 3 000 ms, Stimme und Abschluss je 1 500 ms, Zuwachs 1 500 ms.
+- Probe `die_quelle_ist_unterschrieben` rechnet mit `BLOECKE_JE_PRUEFPUNKT` statt mit festen Höhen.
+
+### v0.101.0 (2026-12-07): Die Kette löst abgelaufene Kanäle selbst auf, die Deckung eines Gateways wird je Gateway gezählt, der Grundpreis hat einen Überschuss (`myl-ledger` 0.70.0)
+
+- ⛔️ **Zustandsformat geändert:** `Getrenntstand::offen` und `LedgerState::grundpreis_ueberschuss` kommen dazu.
+- **Lauf `lang-s4g`:** Ab Epoche 8 wies die Kette jeden neuen Kanal mit `GatewayUngedeckt` ab. Die Kanäle früherer Fragen waren abgelaufen, aber nie aufgelöst; ihr Rest band die Deckung des Gateways, bis die Sitzung nach 100 Epochen Nachfrist wegfiel. Gemessen: Epoche 8 deckte 5 531 Credits, offen waren rund 6 152.
+- ⚑ **Die Kette löst einen Kanal selbst auf** (Entscheidung vom 2026-12-07), am Epochenwechsel in der ersten Epoche, in der er auflösbar ist: nach Laufzeit und Frist, oder nach dem Schliessen und der Frist. Der Rest geht an den Inhaber, das Budget des Kontrakts gibt ihn frei, die Sitzung bleibt.
+  - Eingetragen in die vorhandenen Ablauffächer der Sitzungen, beim Eröffnen und beim ersten Schliessen; kein neuer Baum. Das Aufräumen unterscheidet am Kontrakt, ob die Sitzung fällig ist oder nur ihr Kanal.
+  - Aufgelöste Kanäle zählen zur Grenze je Wechsel (`SITZUNGEN_JE_AUFRAEUMEN`); was darüber liegt, wartet auf den nächsten Wechsel.
+  - `kanal_aufloesen` bleibt für den, der nicht warten will, und nutzt denselben Weg.
+- ⚑ **Was je Gateway gesperrt ist, steht im Zustand** (`Getrenntstand::offen`), nachgeführt beim Eröffnen, Abrechnen, Auflösen, Wegfallen einer Sitzung und beim Rückfluss der Gegenrechnung. Die Prüfung der Deckung ging vorher über alle Sitzungen; `offen_bei` ist jetzt öffentlich.
+- ⛔️ **Rückfluss der Gegenrechnung nur in den Kanal desselben Gateways.** War der alte Kanal aufgelöst und ein neuer zu einem anderen Gateway offen, landete der Rückfluss im neuen und band die Deckung eines Fremden; jetzt geht er dann an den Inhaber.
+- ⚑ **`grundpreis_ueberschuss`:** der Stand, aus dem der Knoten den Grundpreis rechnet: was Blöcke über dem Ziel verbrauchten, abzüglich dessen, was sie darunter blieben (siehe NODE).
+- Probe `die_kette_loest_abgelaufene_kanaele_auf`: Deckung erschöpft, Auflösung nach Laufzeit und nach dem Schliessen, der Zähler stimmt bei jedem Schritt mit der Summe über die Kanäle, kein Fach bleibt liegen.
+
+### v0.100.2 (2026-12-07): Eine Freigabe zu belegen scheitert am schon Belegten vor den Unterschriften, die Archivform reserviert nicht mehr als die Eingabe trägt (`myl-ledger` 0.69.2, `myl-consensus` 0.57.1)
+
+- **Durchsicht der Sicherheit:** `freigabe_belegen` prüfte zuerst beide Unterschriften der Freigabe und die Hashkette von Glied null bis `index` (bis 65 536 Schritte SHA3), auf jedem Validator, und erst danach, ob der Index schon belegt war.
+- Ein schon belegter Index und einer über der Länge der Kette scheitern jetzt vorher. Das Ergebnis ist in jedem Fall `FreigabeUngueltig`; der Übergang ändert sich nicht.
+- **Archivform:** `dekodieren` reservierte vorab Platz für so viele Blöcke, wie der Kopf ankündigt (bis 65 536), auch wenn nur wenige Bytes folgten. Jetzt höchstens so viele, wie Bytes übrig sind. Gelesen werden nur Teile, die gegen die Teilwurzel geprüft sind; der Fall ist also Vorsorge.
+- ⚠️ **Offen:** Die Kette wird weiter von Glied null an geprüft. Das zuletzt belegte Glied im Zustand zu halten und von dort höchstens `ABRECHNUNG_SCHRITTE_HOECHSTENS` weit zu prüfen, ändert das Zustandsformat; es ist zu entscheiden.
+
+### v0.100.1 (2026-12-07): Der Stand der Bindung sieht die Gateways vor der Gegenrechnung (`myl-ledger` 0.69.1)
+
+- 📌 **Gefunden im Podlauf `kurz-s4`:** Der Stand zeigte 11 bis 27 % gedeckt, obwohl die getrennten Fragen bezahlt waren. Die Grundlage der Gateways für eine Epoche entsteht erst in der Gegenrechnung, im selben Wechsel wie die Abrechnung der Bindung. Abgelesen davor sah der Stand nur die Tür. Die Abrechnung selbst war richtig: Die Gegenrechnung läuft vor ihr (Fund 745).
+- `bindungsstand` nimmt die Gegenrechnung jetzt vorweg, auf einer Kopie der Grundlage: je Gateway `min(b, v)`, je Pod im Verhältnis. Den Anteil je Pod rechnet `grundlage_aus`, dieselbe Funktion wie in der Gegenrechnung. Die Probe `der_stand_der_bindung_sieht_die_gateways_vor_der_gegenrechnung` zeigt denselben Stand vor und nach der Gegenrechnung und in der Abrechnung.
+
+### v0.100.0 (2026-12-07): Der Stand der Bindung zum Ablesen (`myl-ledger` 0.69.0)
+
+- `getrennt::bindungsstand`: je Epoche mit gebundener Arbeit, was beansprucht ist und was nach dem jetzigen Stand der Zahlungen gedeckt wäre. Ändert nichts am Zustand. Der Knoten schreibt den Stand in jede Aufnahme, damit ein Netzlauf die Bindung belegen kann.
+- `bindung_abrechnen` und `bindungsstand` rechnen je Zwillingsgruppe mit derselben Funktion (`gruppen_bilanz`). Was die Abrechnung bisher selbst summierte, steht jetzt dort, unverändert.
+- Belegt: `cargo test` von `myl-ledger` und `myl-consensus` rc=0, Clippy rc=0.
+
+### v0.99.0 (2026-12-06): Gutgeschrieben wird, was bezahlt ist (`myl-ledger` 0.68.0)
+
+- ⛔️ **Fund 745, Stufe 3:** Bis hierher schrieb die Kette einem Pod gut, was sein Bündel beanspruchte, ob jemand dafür bezahlt hatte oder nicht. Ein Pod mit Zwilling konnte so Füllarbeit einreichen und einen Anteil der Prägung ziehen, der ehrlich bezahlter Arbeit fehlte. Jetzt gilt:
+  - `getrennt::binden` hält die Gutschrift eines Pods zurück, bis feststeht, was für ihn bezahlt wurde (`Getrenntstand::gebunden`, angehängt).
+  - `getrennt::bindung_abrechnen` rechnet die Epoche beim Abschluss der nächsten ab, nach deren Gegenrechnung. Bezahlt ist je Pod die endgültig bestätigte Grundlage aller Gateways plus was Türen für ihn zahlten, je Credit eine Million vTFE-Einheiten. Beansprucht ist, was die Pods der Gruppe verdient hätten, ihre Vorbehalte eingeschlossen.
+  - Je Zwillingsgruppe wird höchstens das Bezahlte gutgeschrieben: Übersteigt das Beanspruchte das Bezahlte, kürzt die Kette jede Gutschrift und jeden Vorbehalt der Gruppe im selben Verhältnis, nach unten gerundet. Was wegfällt, wird nicht geprägt.
+  - Eine Gutschrift, die ihre Abrechnung verpasst hat, fällt weg.
+- Proben: `die_gutschrift_folgt_der_zahlung_je_gruppe` (Tür, Gateway für den Zwilling, ein Pod ohne Zahlung, Vorbehalt im selben Verhältnis, nächste und verpasste Epoche) und als Gegenprobe `ohne_zahlung_keine_gutschrift`.
+
+### v0.98.0 (2026-12-06): Zahlungen nur für den Pod, der rechnet; die Tür bucht auf Epoche, Pod und Sitzung (`myl-consensus` 0.57.0, `myl-ledger` 0.67.0)
+
+- ⛔️ **Fund 746:** Eine Freigabe nannte einen Pod, den niemand prüfte. Der Pod der Ankündigung ist eine Kennung für den Umschlag; gerechnet wird über das Paar, das die Sitzung zugelost bekommt. Jetzt belegt `freigabe_belegen` nur eine Freigabe für den **kanonischen Pod** der Sitzung (`getrennt::kanonischer_pod`, `myl_types::relais::kanonischer_pod`).
+- ⚑ **`Getrenntstand::paare`**: die Pods der laufenden und der vorigen Epoche für die Paarwahl, abgelegt einmal je Epoche (`paare_ablegen`). So prüft die Kette auch eine Zahlung, die erst nach dem Wechsel kommt.
+- ⚑ **Fund 745, Stufe 1:** `getrennt::tuer_ausgeben` bucht wie `sitzung_ausgeben` und zählt den Betrag als bezahlt für Epoche und Pod (`Getrenntstand::tuer`). Bezahlt und bestätigt sind derselbe verbrannte Betrag: keine Gegenrechnung, kein Einsatz, keine Anmeldung als Gateway. Abgewiesen, bevor etwas gebucht wird:
+  - ein anderer Pod als der kanonische;
+  - eine Epoche ausser der laufenden und der vorigen;
+  - MYL statt Credits.
+
+  Der Vermerk fällt nach der vorigen Epoche weg. Die Gutschrift der Pods ändert sich damit noch nicht.
+- Anweisung (angehängt): `SitzungAusgebenFuer { vorhaben, vollmacht, epoche, pod, sitzung }`.
+- Proben:
+  - `die_tuer_bucht_fuer_den_kanonischen_pod`;
+  - Gegenprobe `die_tuer_bucht_nicht_fuer_einen_fremden_pod` (anderer Pod, Zwilling, Epoche ohne Paare, zu alt, aus der Zukunft, MYL, nicht der Agent);
+  - `eine_freigabe_fuer_den_falschen_pod_wird_nicht_belegt`;
+  - die bisherigen Proben mit kanonischen Nummern.
+
 ### v0.97.0 (2026-12-05): Kanäle, Freigaben und Gegenrechnung der Gateways (`myl-consensus` 0.56.0, `myl-ledger` 0.66.0)
+
+- 📌 **Nachtrag (2026-12-06, Fund 739):** Ebenfalls in diesem Stand und bis dahin nicht beschrieben: `Anweisung::GatewayAnmelden` trägt neben den Schlüsseln die `netzadresse`, unter der Nutzer das Gateway im Netz erreichen; Nutzer finden es so über die Kette.
 
 - ⚑ **`myl_ledger::getrennt`** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): `gateway_anmelden` (beide Schlüssel, die Kennung muss passen); `kanal_eroeffnen` sperrt Credits gegen das Budget des Kontrakts, nur an ein gelistetes Gateway; `kanal_abrechnen` nimmt das höchste offengelegte Glied und zählt erst dann Nachfrage; `kanal_schliessen` und `kanal_aufloesen` nach zwei Epochen Frist, der Rest geht zurück; `freigabe_belegen` durch den Miner des Pods.
 - ⚑ **Gegenrechnung** am Epochenwechsel: bestätigt gegen verbraucht je Gateway; mehr bestätigt als bezahlt kostet Einsatz zum Credit-Preis, mehr bezahlt als bestätigt geht anteilig an die Kanäle zurück. Überführte Pods fallen aus der Grundlage.

@@ -1,7 +1,7 @@
 # Protokollsimulation und Sicherheitsaudit
 
-> **Version:** `myl-simulation` 0.2.4
-> **Datum:** 2026-12-04
+> **Version:** `myl-simulation` 0.2.5
+> **Datum:** 2026-12-08
 > **Status:** Ein Szenario läuft (Segmentweg über alle Schichten) mit
 > Abdeckungsbericht. `latency_sim.py` und `security_sim.py` laufen seit
 > dem 2026-09-01 und **behaupten**, statt nur zu drucken.
@@ -45,6 +45,10 @@ Aufschaukeln über Layer in B.5.6, und B.8 seit dem Entfernen von
 `genesis_supply_sim.py`.
 
 ## Changelog
+
+### v0.2.5 (2026-12-08): `serde_json` 1.0.157 (`myl-simulation` 0.2.5)
+
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei, dazu die Fassung.
 
 ### v0.2.4 (2026-12-04): Der Kapselrahmen mit ML-KEM-1024 (`myl-simulation` 0.2.4)
 

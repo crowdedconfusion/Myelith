@@ -115,5 +115,7 @@ fn die_laengen_der_kiste_sind_die_der_norm() {
     let t = &faelle(&d, "kapseln")[0];
     assert_eq!(b(t, "ek").len(), myl_siegel::KAPSELPUNKT_LEN);
     assert_eq!(b(t, "c").len(), myl_siegel::KAPSEL_LEN);
-    assert_eq!(myl_siegel::VERFAHREN, 2, "Verfahren 2 heisst ML-KEM-1024");
+    // Verfahren 2 hiess ML-KEM-1024; 4 heisst dasselbe mit ML-DSA-87 an
+    // jeder Kapsel (2026-12-07, S1).
+    assert_eq!(myl_siegel::VERFAHREN, 4, "Verfahren 4 heisst ML-KEM-1024 mit unterschriebener Kapsel");
 }

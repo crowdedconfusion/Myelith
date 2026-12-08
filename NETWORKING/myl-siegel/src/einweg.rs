@@ -43,7 +43,11 @@ use crate::{nonce, salz, Epochenschluessel, Gegenpunkte, SitzungsFehler, KAPSEL_
 /// ⚑ **Das Verfahrenskennzeichen des Einweg-Umschlags**: eigenes Byte, damit
 /// ein Umschlag nie als Kanalnachricht gelesen wird und umgekehrt. Hybrid
 /// X25519 und ML-KEM-1024, HKDF-SHA256, ChaCha20-Poly1305.
-pub const EINWEG_VERFAHREN: u8 = 3;
+///
+/// ⚑ **Seit 2026-12-07 `5`** (S6): Die Ableitung bindet zusätzlich den
+/// Abdruck des Punktsatzes des Empfängers ([`Gegenpunkte::abdruck`]). Der
+/// Kanal hat `4`; `3` wird abgewiesen, nicht falsch gelesen.
+pub const EINWEG_VERFAHREN: u8 = 5;
 
 /// Länge des Kopfes: Verfahren, Epoche, Pod, Einmalpunkt, Kapsel.
 pub const EINWEG_KOPF_LEN: usize = 1 + 8 + 32 + 32 + KAPSEL_LEN;
@@ -92,17 +96,23 @@ fn kopf(epoche: EpochId, pod: &PodId, einmalpunkt: &[u8; 32], kapsel: &[u8]) -> 
 }
 
 /// Beide Schlüssel aus beiden Geheimnissen: der der Anfrage und der Rückweg.
+///
+/// ⚑ **Mit dem Punktsatz des Empfängers** (S6): Der Kopf trägt Einmalpunkt
+/// und Kapsel, `empfaenger` den Abdruck von Punkt, Kapselpunkt und
+/// Prüfschlüssel, gegen die versiegelt wurde: Die Ableitung haengt so auch
+/// am Empfaenger, nicht nur an den beiden Geheimnissen.
 fn ableiten(
     dh: &[u8; 32],
     kem: &[u8],
     epoche: EpochId,
     pod: &PodId,
     kopf: &[u8],
+    empfaenger: &[u8; 32],
 ) -> Result<(Zeroizing<[u8; SCHLUESSEL_LEN]>, Rueckweg), SitzungsFehler> {
     let mut eingang = Zeroizing::new([0u8; 2 * SCHLUESSEL_LEN]);
     eingang[..SCHLUESSEL_LEN].copy_from_slice(dh);
     eingang[SCHLUESSEL_LEN..].copy_from_slice(kem.get(..SCHLUESSEL_LEN).ok_or(SitzungsFehler::UnleserlicherRahmen)?);
-    let kopfabdruck: [u8; 32] = Sha256::digest(kopf).into();
+    let kopfabdruck: [u8; 32] = Sha256::new().chain_update(kopf).chain_update(empfaenger).finalize().into();
     let hk = Hkdf::<Sha256>::new(Some(&salz(epoche, pod)), eingang.as_ref());
     let mut anfrage = Zeroizing::new([0u8; SCHLUESSEL_LEN]);
     let mut rueck = Zeroizing::new([0u8; SCHLUESSEL_LEN]);
@@ -134,7 +144,7 @@ pub fn anfrage_schliessen(
     use ml_kem::kem::Encapsulate;
     let (kapsel, kem) = pod_punkte.kapselpunkt.schluessel()?.encapsulate();
     let k = kopf(epoche, &pod, &einmalpunkt, &kapsel[..]);
-    let (schluessel, rueckweg) = ableiten(dh.as_bytes(), &kem[..], epoche, &pod, &k)?;
+    let (schluessel, rueckweg) = ableiten(dh.as_bytes(), &kem[..], epoche, &pod, &k, &pod_punkte.abdruck())?;
     let geheim = ChaCha20Poly1305::new(Key::from_slice(schluessel.as_ref()))
         .encrypt(&nonce(0), Payload { msg: klartext, aad: &k })
         .map_err(|_| SitzungsFehler::TagStimmtNicht)?;
@@ -169,7 +179,7 @@ pub fn anfrage_oeffnen(eigener: &Epochenschluessel, pod: PodId, roh: &[u8]) -> R
     use ml_kem::kem::Decapsulate;
     let feld = ml_kem::array::Array::try_from(&k[73..]).map_err(|_| SitzungsFehler::UnleserlicherRahmen)?;
     let kem = eigener.kem_geheim.decapsulate(&feld);
-    let (schluessel, rueckweg) = ableiten(dh.as_bytes(), &kem[..], epoche, &pod, k)?;
+    let (schluessel, rueckweg) = ableiten(dh.as_bytes(), &kem[..], epoche, &pod, k, &eigener.gegenpunkte().abdruck())?;
     let klartext = ChaCha20Poly1305::new(Key::from_slice(schluessel.as_ref()))
         .decrypt(&nonce(0), Payload { msg: geheim, aad: k })
         .map_err(|_| SitzungsFehler::TagStimmtNicht)?;
@@ -280,7 +290,7 @@ mod tests {
 
     fn schluessel() -> (Epochenschluessel, Gegenpunkte) {
         let s = Epochenschluessel::probe(EpochId(4), [9; 32]);
-        let p = Gegenpunkte { punkt: s.punkt(), kapselpunkt: s.kapselpunkt() };
+        let p = s.gegenpunkte();
         (s, p)
     }
 
@@ -294,7 +304,7 @@ mod tests {
         let (s, p) = schluessel();
         let bund = myl_types::pq::Schluesselbund::probe(3);
         let kennung = myl_types::ids::Address::aus_schluessel(&bund.kennschluessel().expect("Schlüssel"));
-        let a = crate::Epochenankuendigung::fuer_punkte(&bund, EpochId(4), p.punkt, p.kapselpunkt.clone()).expect("ankündigen");
+        let a = crate::Epochenankuendigung::fuer_punkte(&bund, EpochId(4), &p).expect("ankündigen");
         let a: crate::Epochenankuendigung = borsh::from_slice(&borsh::to_vec(&a).expect("kodieren")).expect("lesen");
         let punkte = a.pruefe(crate::Endpunkt::aus_bytes(*kennung.as_bytes()), EpochId(4)).expect("trägt");
         assert_eq!(punkte, p);

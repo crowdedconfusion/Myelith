@@ -532,6 +532,12 @@ fn lies_argumente() -> Result<Option<Argumente>, String> {
                 konfig.vollarchiv = true;
                 i += 1;
             }
+            "--gossip-warteschlange" => {
+                konfig.gossip_warteschlange = Some(
+                    wert(i)?.parse().map_err(|_| "--gossip-warteschlange erwartet eine Zahl".to_string())?,
+                );
+                i += 2;
+            }
             "--anker" => {
                 konfig.anker_von_aussen = Some(myl_node::wechsel::AnkerVonAussen::aus_text(&wert(i)?).map_err(|e| format!("--anker: {e}"))?);
                 i += 2;
@@ -654,14 +660,9 @@ fn lies_argumente() -> Result<Option<Argumente>, String> {
             konfig.stimmsatzdatei_pfad = Some(pfad);
         }
     }
-    // Aus demselben Grund bekommt auch der Konsensschlüssel den Namen.
-    if konfig.stimmsatzdatei_pfad.is_some()
-        && konfig.konsensschluesseldatei.is_none()
-        && !probeschluessel
-    {
-        konfig.konsensschluesseldatei =
-            Some(PathBuf::from(format!("{}.konsens.key", konfig.name)));
-    }
+    // Aus demselben Grund bekommt auch der Konsensschlüssel den Namen, nur
+    // ein Gateway nicht (Fund 740).
+    konfig.konsensschluessel_vorgeben(probeschluessel);
     // Für --genesiszeile gilt dieselbe Vorgabe wie fürs Mitstimmen.
     if genesiszeile.is_some() && konfig.konsensschluesseldatei.is_none() && !probeschluessel {
         konfig.konsensschluesseldatei =
@@ -1144,6 +1145,14 @@ async fn startvorlauf(
     // durch ein Mesh, und das steht beim Start noch nicht. Ein Knoten,
     // der sofort proposet, redet ins Leere und die Runde hängt, ohne
     // dass jemand etwas falsch gemacht hätte.
+    // 📌 Fund 740: Ohne Konsensschlüssel (ein Gateway) wird der Satz nur
+    // gelesen, das tat schon der Start der Kette; abgestimmt wird nie.
+    if konsensschluessel.is_none() && !probe {
+        if stimmsatzdatei_pfad.is_some() {
+            eprintln!("myl-node: ohne Konsensschlüssel, dieser Knoten hört zu und prüft");
+        }
+        return;
+    }
     if let Some(pfad) = stimmsatzdatei_pfad {
         if let Err(e) =
             starte_konsens(knoten, &pfad, name, konsensschluessel, probe, timeouts).await

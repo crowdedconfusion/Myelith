@@ -60,6 +60,11 @@ pub const SCHREIBFRIST: Duration = Duration::from_secs(30);
 /// Test, der jedes Mal ein Modell lädt, wird nicht gefahren. Der Dienst
 /// ist gegen dieses Merkmal geprüft, die Pipeline gegen ihre eigenen
 /// Tests, und `myl-pod-node` setzt beides zusammen.
+/// ⚑ **Die Auskunft über die eigenen Punkte**, roh wie auf der Leitung:
+/// Endpunkt, X25519-Punkt, ML-KEM-Kapselpunkt, ML-DSA-87-Prüfschlüssel der
+/// Epoche (seit 2026-12-07).
+pub type Punktauskunft = ([u8; 32], [u8; 32], Vec<u8>, Vec<u8>);
+
 pub trait Rechenwerk: Send + Sync {
     /// Rechnet einen formgeprüften Auftrag.
     ///
@@ -72,6 +77,15 @@ pub trait Rechenwerk: Send + Sync {
     /// Knotens ist zu; ein laufendes [`Self::rechne`] dazu darf aufhören.
     /// Vorgabe: nichts.
     fn abbrechen(&self, _sitzung: u64) {}
+
+    /// ⚑ **Der Nutzer bricht ab und bezahlt, was gerechnet ist**
+    /// (2026-12-06, [`Ortsfrage::Abbrechen`]): wie [`Self::abbrechen`], nur
+    /// kommt das laufende [`Self::rechne`] mit dem Ergebnis bis hierher
+    /// zurück, und das Rechenwerk beansprucht es. Vorgabe: wie
+    /// [`Self::abbrechen`].
+    fn abbrechen_bezahlt(&self, sitzung: u64) {
+        self.abbrechen(sitzung);
+    }
 
     /// Für welchen Pipeline-Stand dieser Prozess geladen ist.
     fn pipeline(&self) -> myl_types::hash::Hash;
@@ -86,7 +100,7 @@ pub trait Rechenwerk: Send + Sync {
     /// seinen Empfangsschlüssel gar nicht. `None` heisst: Dieser Shard
     /// nimmt nichts Versiegeltes an, und das ist eine ehrliche Antwort
     /// und keine Lücke.
-    fn gegenstelle(&self) -> Option<([u8; 32], [u8; 32], Vec<u8>)> {
+    fn gegenstelle(&self) -> Option<Punktauskunft> {
         None
     }
 
@@ -98,7 +112,8 @@ pub trait Rechenwerk: Send + Sync {
     /// Ankündigung eine Höflichkeitsfloskel.
     /// ⚑ **Getrennte Kenntnis** (2026-12-05): einen anonymen Auftrag
     /// beginnen; das erste Stück oder die Ablehnung. Vorgabe: abgelehnt.
-    fn anonym_starten(&self, auftrag: &Inferenzauftrag, _prompt_token: u64) -> Ortsantwort {
+    /// `zusage`: Pod und Epoche, für die das Gateway freigab (D5).
+    fn anonym_starten(&self, auftrag: &Inferenzauftrag, _prompt_token: u64, _zusage: (myl_types::ids::PodId, u64)) -> Ortsantwort {
         Ortsantwort::Inferenz(Inferenzantwort::Abgelehnt { sitzung: auftrag.sitzung })
     }
 
@@ -337,10 +352,11 @@ impl Ortsdienst {
             // Auskunft, ohne die niemand für diesen Shard versiegeln
             // kann.
             Ortsfrage::Gegenstelle => match self.werk.gegenstelle() {
-                Some((endpunkt, punkt, kapselpunkt)) => Ortsantwort::Gegenstelle {
+                Some((endpunkt, punkt, kapselpunkt, pruefschluessel)) => Ortsantwort::Gegenstelle {
                     endpunkt,
                     punkt,
                     kapselpunkt,
+                    pruefschluessel,
                 },
                 None => Ortsantwort::Abgelehnt,
             },
@@ -370,13 +386,19 @@ impl Ortsdienst {
                 Ortsantwort::Inferenz(self.werk.rechne(&auftrag))
             }
             // ⚑ Getrennte Kenntnis: dieselbe Formprüfung vor dem Rechenwerk.
-            Ortsfrage::AnonymStarten { auftrag, prompt_token } => {
+            Ortsfrage::AnonymStarten { auftrag, prompt_token, pod, epoche } => {
                 if auftrag.pruefe_form().is_err() {
                     return Ortsantwort::Inferenz(Inferenzantwort::Abgelehnt { sitzung: auftrag.sitzung });
                 }
-                self.werk.anonym_starten(&auftrag, prompt_token)
+                self.werk.anonym_starten(&auftrag, prompt_token, (pod, epoche))
             }
             Ortsfrage::AnonymWeiter { sitzung, nummer } => self.werk.anonym_weiter(sitzung, nummer),
+            // ⚑ Sofort, ohne Rechenzeit; die Leitung der Sitzung bleibt offen
+            //   und bekommt ihr Ergebnis (2026-12-06).
+            Ortsfrage::Abbrechen { sitzung } => {
+                self.werk.abbrechen_bezahlt(sitzung);
+                Ortsantwort::Angenommen
+            }
         }
     }
 }
@@ -424,6 +446,8 @@ mod tests {
                 segment: SegmentId::new([3; 32]),
                 prompt_token: 1,
                 text: "probe".to_string(),
+                epoche: 0,
+                durchlaeufe: 0,
             }
         }
         fn pipeline(&self) -> Hash {
@@ -506,6 +530,8 @@ mod tests {
                 segment: SegmentId::new([3; 32]),
                 prompt_token: 1,
                 text: "probe".to_string(),
+                epoche: 0,
+                durchlaeufe: 0,
             }))
         );
         assert_eq!(gesehen.load(Ordering::SeqCst), 1, "das Rechenwerk lief nicht");

@@ -472,10 +472,10 @@ pub(crate) mod probe {
     /// Ein Beleg der Epoche `e`, unterschrieben von den Mitgliedern `wer`,
     /// samt dem Abschluss durch dieselben am naechsten Pruefpunkt.
     pub(crate) fn beleg(e: u64, wer: &[u8], naechster: Option<Satz>, uebernaechster: Option<Satz>) -> Wechselbeleg {
-        let hoehe = e * BLOECKE_JE_EPOCHE + 150;
+        let hoehe = e * BLOECKE_JE_EPOCHE + myl_consensus::pruefpunkt::BLOECKE_JE_PRUEFPUNKT;
         let bindung = bindung_aus(naechster.as_ref(), uebernaechster.as_ref());
         let z = zertifikat(hoehe, Quelle::GENESIS, bindung, wer);
-        let abschluss = zertifikat(hoehe + 150, Quelle { hoehe, block_hash: z.block_hash }, Hash::sha256(b"spaeter"), wer);
+        let abschluss = zertifikat(hoehe + myl_consensus::pruefpunkt::BLOECKE_JE_PRUEFPUNKT, Quelle { hoehe, block_hash: z.block_hash }, Hash::sha256(b"spaeter"), wer);
         Wechselbeleg { zertifikat: z, naechster, uebernaechster, abschluss }
     }
 }
@@ -598,10 +598,10 @@ mod tests {
     /// Gegenprobe: `<` statt `<=` fiele an genau diesen Raendern auf.
     #[test]
     fn genesis_und_anker_tragen_nur_die_vertrauensfrist() {
-        let slot = 2_000;
+        let slot = 6_000;
         let frist = VERTRAUENSFRIST_EPOCHEN * BLOECKE_JE_EPOCHE * slot;
         let start = 1_000_000;
-        assert_eq!(frist, 112 * 3_600_000, "bei 2 s je Slot sind es 112 Stunden");
+        assert_eq!(frist, 112 * 3_600_000, "bei 6 s je Slot sind es 112 Stunden");
         assert_eq!(einstieg_pruefen(Some(start), None, start + frist - 1, slot), Ok(()));
         assert_eq!(einstieg_pruefen(Some(start), None, start + frist, slot), Err(Einstiegsfehler::NetzZuAlt));
         assert_eq!(einstieg_pruefen(None, None, 0, slot), Err(Einstiegsfehler::OhneStartzeit));

@@ -22,6 +22,19 @@
 //! - Höchstens [`WARTEND_HOECHSTENS`] laufende Anfragen; was
 //!   [`STILL_HOECHSTENS`] still liegt, wird abgelehnt und vergessen.
 //! - Ein Stück zählt nur vom Knoten, an den gefragt wurde.
+//!
+//! # ⚑ Lange Stücke (Fund 734, 735, 738; 2026-12-06)
+//!
+//! Eine Anfrage im Netz endet nach 30 Sekunden, ein Stück braucht oft länger.
+//! Der Pod antwortet deshalb nach höchstens
+//! [`myl_types::freigabe::HALTEN_HOECHSTENS`] mit [`Nachlieferung::Laeuft`],
+//! das Gateway reicht es durch, und der Nutzer holt mit
+//! [`Nachforderung::GetrenntAbholen`] nach. Ein Stück, das ankommt, während
+//! niemand wartet, **bleibt liegen**, bis es bezahlt ist (bis dahin ging es
+//! verloren, Fund 738). Ein Nutzer, dessen Antwort im Netz verloren ging,
+//! schickt dieselbe Frage noch einmal: Ein wiederholter Beginn und eine
+//! wiederholte Zahlung (dasselbe Glied) wirken wie das Abholen. Nur der
+//! Knoten, der die Anfrage begann, darf zahlen und abholen.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -59,8 +72,17 @@ pub enum Schritt {
 #[derive(Debug)]
 struct Lauf {
     pod: libp2p::PeerId,
+    /// Der Knoten, über den der Nutzer die Anfrage begann.
+    nutzer: libp2p::PeerId,
     /// Die Marke des Nutzers, der auf das nächste Stück wartet.
     marke: Option<u64>,
+    /// Das angenommene, noch nicht bezahlte Stück (Fund 738).
+    liegt: Option<myl_types::freigabe::Stueckmeldung>,
+    /// Wie viele Stücke angenommen sind.
+    stuecke: u32,
+    /// Index und Glied der letzten angenommenen Zahlung: Kommt dieselbe noch
+    /// einmal, ging die Antwort verloren, und es wird abgeholt.
+    letzte_zahlung: Option<(u64, Hash)>,
     zuletzt: Instant,
 }
 
@@ -107,8 +129,20 @@ impl Gatewaydienst {
 
     /// ⚑ **Eine Anfrage beginnen.** `start`: frischer Zufall für die
     /// Freigabekette.
-    pub fn beginnen(&mut self, zustand: &myl_ledger::state::LedgerState, marke: u64, g: Getrenntauftrag, start: [u8; 32]) -> Schritt {
+    /// `nutzer`: der Knoten, über den gefragt wird. Derselbe Beginn noch
+    /// einmal (die Antwort ging verloren) wirkt wie [`Self::abholen`].
+    pub fn beginnen(
+        &mut self,
+        zustand: &myl_ledger::state::LedgerState,
+        nutzer: libp2p::PeerId,
+        marke: u64,
+        g: Getrenntauftrag,
+        start: [u8; 32],
+    ) -> Schritt {
         let anfrage = g.auftrag.sitzung;
+        if self.laeufe.get(&anfrage).is_some_and(|l| l.nutzer == nutzer) {
+            return self.abholen(nutzer, marke, anfrage);
+        }
         if self.laeufe.len() >= WARTEND_HOECHSTENS || self.laeufe.contains_key(&anfrage) {
             return Schritt::Antwort(abgelehnt(anfrage));
         }
@@ -119,9 +153,20 @@ impl Gatewaydienst {
         if let Some(k) = zustand.sitzungen.get(&g.kanal).and_then(|s| s.kanal.as_ref()) {
             self.vermittlung.kanal_aus_der_kette(g.kanal, k);
         }
-        match self.vermittlung.beginnen(anfrage, g.kanal, g.prompt_token, g.pod, zustand.epoch, start, g.index, &g.glied) {
+        // ⛔️ **Fund 746: freigegeben wird dem Pod, der rechnet**, dem
+        //    kanonischen der Sitzung, nicht dem aus der Ankündigung (`g.pod`,
+        //    die Kennung für den Umschlag). Sonst belegte der Einstieg für
+        //    einen Pod, der nichts rechnete, und die Kette nähme es nicht an.
+        let Some(pod) = myl_ledger::getrennt::kanonischer_pod(zustand, zustand.epoch.0, anfrage) else {
+            self.letzter_grund = Some("kein Pod rechnet in dieser Epoche".into());
+            return Schritt::Antwort(abgelehnt(anfrage));
+        };
+        match self.vermittlung.beginnen(anfrage, g.kanal, g.prompt_token, pod, zustand.epoch, start, g.index, &g.glied) {
             Ok((freigabe, index, glied)) => {
-                self.laeufe.insert(anfrage, Lauf { pod: an, marke: Some(marke), zuletzt: Instant::now() });
+                self.laeufe.insert(
+                    anfrage,
+                    Lauf { pod: an, nutzer, marke: Some(marke), liegt: None, stuecke: 0, letzte_zahlung: None, zuletzt: Instant::now() },
+                );
                 let a = Anonymauftrag { auftrag: g.auftrag, prompt_token: g.prompt_token, freigabe, index, glied };
                 Schritt::AnPod { an, n: Nachforderung::AnonymStarten(Box::new(a)) }
             }
@@ -159,18 +204,30 @@ impl Gatewaydienst {
         }
     }
 
-    /// ⚑ **Der Nutzer zahlt das gelesene Stück.**
-    pub fn zahlen(&mut self, marke: u64, anfrage: u64, index: u64, glied: &Hash) -> Schritt {
+    /// ⚑ **Der Nutzer zahlt das gelesene Stück.** Dieselbe Zahlung noch
+    /// einmal (die Antwort ging verloren) wirkt wie [`Self::abholen`].
+    pub fn zahlen(&mut self, nutzer: libp2p::PeerId, marke: u64, anfrage: u64, index: u64, glied: &Hash) -> Schritt {
         let Some(lauf) = self.laeufe.get(&anfrage) else {
             return Schritt::Antwort(abgelehnt(anfrage));
         };
-        if lauf.marke.is_some() {
+        if lauf.nutzer != nutzer {
+            return Schritt::Antwort(abgelehnt(anfrage));
+        }
+        if lauf.letzte_zahlung == Some((index, *glied)) {
+            return self.abholen(nutzer, marke, anfrage);
+        }
+        if lauf.marke.is_some() || lauf.liegt.is_none() {
             return Schritt::Antwort(abgelehnt(anfrage));
         }
         let pod = lauf.pod;
         match self.vermittlung.bezahlen(anfrage, index, glied) {
             Ok(Some(w)) => {
-                self.laeufe.insert(anfrage, Lauf { pod, marke: Some(marke), zuletzt: Instant::now() });
+                if let Some(l) = self.laeufe.get_mut(&anfrage) {
+                    l.marke = Some(marke);
+                    l.liegt = None;
+                    l.letzte_zahlung = Some((index, *glied));
+                    l.zuletzt = Instant::now();
+                }
                 Schritt::AnPod { an: pod, n: Nachforderung::AnonymWeiter(w) }
             }
             Ok(None) => {
@@ -182,6 +239,26 @@ impl Gatewaydienst {
                 Schritt::Antwort(abgelehnt(anfrage))
             }
         }
+    }
+
+    /// ⚑ **Der Nutzer holt nach** (Fund 735): das liegende Stück sofort,
+    /// sonst wird der Pod gefragt ([`Nachforderung::AnonymAbholen`]); eine
+    /// ältere wartende Marke ist damit aufgegeben (ihr Fragender hat im Netz
+    /// schon aufgegeben).
+    pub fn abholen(&mut self, nutzer: libp2p::PeerId, marke: u64, anfrage: u64) -> Schritt {
+        let Some(lauf) = self.laeufe.get_mut(&anfrage) else {
+            return Schritt::Antwort(abgelehnt(anfrage));
+        };
+        if lauf.nutzer != nutzer {
+            return Schritt::Antwort(abgelehnt(anfrage));
+        }
+        lauf.zuletzt = Instant::now();
+        if let Some(s) = &lauf.liegt {
+            lauf.marke = None;
+            return Schritt::Antwort(Nachlieferung::Stueck(s.clone()));
+        }
+        lauf.marke = Some(marke);
+        Schritt::AnPod { an: lauf.pod, n: Nachforderung::AnonymAbholen { anfrage } }
     }
 
     /// ⚑ **Eine Antwort eines Pods**: die Marke des wartenden Nutzers und was
@@ -207,26 +284,70 @@ impl Gatewaydienst {
         let anfrage = match l {
             Nachlieferung::Stueck(s) => s.anfrage,
             Nachlieferung::Inferenz(i) => i.sitzung(),
+            Nachlieferung::Laeuft { anfrage } => *anfrage,
             _ => return None,
         };
         let lauf = self.laeufe.get_mut(&anfrage)?;
         if lauf.pod != *von {
             return None;
         }
-        let marke = lauf.marke.take()?;
         lauf.zuletzt = Instant::now();
+        // ⚑ Was der Pod antwortet, gehört hierher, auch wenn gerade niemand
+        //   wartet (Fund 738): sonst ginge es an das Nachholen der Blöcke.
+        let an = |marke: Option<u64>, l: Nachlieferung| marke.map(|m| vec![(m, l)]).unwrap_or_default();
         match l {
-            Nachlieferung::Stueck(s) if self.vermittlung.stueck(s).is_ok() => Some(vec![(marke, Nachlieferung::Stueck(s.clone()))]),
+            Nachlieferung::Laeuft { .. } => Some(an(lauf.marke.take(), l.clone())),
+            Nachlieferung::Stueck(s) if s.nummer < lauf.stuecke => {
+                // Schon angenommen (erneut abgeholt): nicht ein zweites Mal
+                // zählen; liegt es noch, bekommt es der Wartende.
+                let liegt = lauf.liegt.clone().filter(|x| x.nummer == s.nummer);
+                Some(match liegt {
+                    Some(x) => an(lauf.marke.take(), Nachlieferung::Stueck(x)),
+                    None => Vec::new(),
+                })
+            }
+            Nachlieferung::Stueck(s) if s.nummer == lauf.stuecke && self.vermittlung.stueck(s).is_ok() => {
+                let lauf = self.laeufe.get_mut(&anfrage)?;
+                lauf.stuecke += 1;
+                lauf.liegt = Some(s.clone());
+                Some(an(lauf.marke.take(), Nachlieferung::Stueck(s.clone())))
+            }
             _ => {
+                let marke = lauf.marke.take();
                 self.vergessen(anfrage);
-                Some(vec![(marke, abgelehnt(anfrage))])
+                Some(an(marke, abgelehnt(anfrage)))
             }
         }
     }
 
+    /// ⚑ **Der Pod war nicht zu erreichen**: Wer auf seine Ankündigung
+    /// wartet, bekommt `Nichts` (der Nutzer nimmt den nächsten Einstieg), wer
+    /// auf ein Stück wartet, `Laeuft` (er holt nach; das Abholen fragt den
+    /// Pod erneut).
+    pub fn pod_gescheitert(&mut self, pod: &libp2p::PeerId) -> Vec<(u64, Nachlieferung)> {
+        let mut aus: Vec<(u64, Nachlieferung)> = self
+            .wartet_auf_ankuendigung
+            .remove(pod)
+            .map(|(_, marken, _)| marken.into_iter().map(|m| (m, Nachlieferung::Nichts)).collect())
+            .unwrap_or_default();
+        for (anfrage, lauf) in self.laeufe.iter_mut().filter(|(_, l)| l.pod == *pod) {
+            if let Some(m) = lauf.marke.take() {
+                aus.push((m, Nachlieferung::Laeuft { anfrage: *anfrage }));
+            }
+        }
+        aus
+    }
+
+    /// ⚑ Ohne ein angenommenes Stück wird die Anzahlung zurückgenommen
+    /// (`Vermittlung::zuruecknehmen`): Der Nutzer hört „abgelehnt“ und setzt
+    /// seine Kette ebenso zurück.
     fn vergessen(&mut self, anfrage: u64) {
-        self.laeufe.remove(&anfrage);
-        self.vermittlung.beenden(anfrage);
+        match self.laeufe.remove(&anfrage) {
+            Some(l) if l.stuecke == 0 => {
+                self.vermittlung.zuruecknehmen(anfrage);
+            }
+            _ => self.vermittlung.beenden(anfrage),
+        }
     }
 
     /// ⚑ **Still liegende Anfragen**: abgelehnt und vergessen; gibt die
@@ -259,15 +380,22 @@ impl Gatewaydienst {
                 self.vermittlung.kanal_aus_der_kette(s, k);
             }
         }
+        // ⚑ Je Kanal alle Stufen auf einmal (Entscheidung vom 2026-12-07):
+        //   Sie tragen aufeinanderfolgende Nonces und gehen in einen Block.
         let mut aus = Vec::new();
-        for (sitzung, index, glied) in self.vermittlung.abzurechnen() {
+        for (sitzung, von, index, glied) in self.vermittlung.abzurechnen() {
             if self.gesendet.get(&sitzung).is_some_and(|(i, t)| *i >= index && t.elapsed() < ABRECHNUNG_ERNEUT) {
                 continue;
             }
-            self.gesendet.insert(sitzung, (index, Instant::now()));
-            aus.push(myl_consensus::block::Anweisung::KanalAbrechnen { sitzung, epoche: zustand.epoch.0, index, glied });
+            aus.push((sitzung, myl_consensus::block::Anweisung::KanalAbrechnen { sitzung, epoche: zustand.epoch.0, von, index, glied }, index));
         }
-        aus
+        for (sitzung, _, index) in &aus {
+            let e = self.gesendet.entry(*sitzung).or_insert((0, Instant::now()));
+            if *index >= e.0 {
+                *e = (*index, Instant::now());
+            }
+        }
+        aus.into_iter().map(|(_, a, _)| a).collect()
     }
 }
 
@@ -322,6 +450,8 @@ mod tests {
                 pq_schluessel: myl_types::pq::MlDsaSchluessel::probe(0),
             },
         );
+        // Ein Pod in Epoche 0; er rechnet jede Sitzung (Fund 746).
+        z.getrennt.paare.insert(0, vec![myl_types::relais::Paarglied { pod_index: 0, kennung: PodId::new([1; 32]), zwilling: None }]);
         (d, z, nutzer, sitzung, miner, peer)
     }
 
@@ -349,11 +479,14 @@ mod tests {
     #[test]
     fn beginnen_stueck_zahlen_abrechnen() {
         let (mut d, z, nutzer, kanal, miner, peer) = aufbau();
-        let Schritt::AnPod { an, n: Nachforderung::AnonymStarten(a) } = d.beginnen(&z, 1, auftrag(&nutzer, kanal, miner, 10), [5; 32]) else {
+        let k = libp2p::PeerId::random();
+        let Schritt::AnPod { an, n: Nachforderung::AnonymStarten(a) } = d.beginnen(&z, k, 1, auftrag(&nutzer, kanal, miner, 10), [5; 32]) else {
             panic!("an den Pod");
         };
         assert_eq!(an, peer);
         assert_eq!((a.index, a.prompt_token), (10, 10));
+        // ⛔️ Fund 746: freigegeben dem Pod, der rechnet, nicht dem aus der Ankündigung.
+        assert_eq!(a.freigabe.zusage.pod, PodId::new([1; 32]));
         // Ein fremder Knoten liefert nichts hierher.
         let stueck = |nummer: u32, token: u32, letztes: bool| Nachlieferung::Stueck(Stueckmeldung { anfrage: 42, nummer, token, letztes, umschlag: vec![9] });
         assert!(d.vom_pod(&libp2p::PeerId::random(), &stueck(0, 16, false)).is_none());
@@ -361,14 +494,14 @@ mod tests {
         assert_eq!(marke, 1);
         assert!(matches!(l, Nachlieferung::Stueck(_)));
         assert!(d.vom_pod(&peer, &stueck(0, 16, false)).is_none(), "niemand wartet");
-        let Schritt::AnPod { n: Nachforderung::AnonymWeiter(w), .. } = d.zahlen(2, 42, 25, &nutzer.glied(25).expect("Glied")) else {
+        let Schritt::AnPod { n: Nachforderung::AnonymWeiter(w), .. } = d.zahlen(k, 2, 42, 25, &nutzer.glied(25).expect("Glied")) else {
             panic!("weiter");
         };
         assert_eq!((w.nummer, w.index), (1, 25));
-        assert!(matches!(d.zahlen(3, 42, 26, &nutzer.glied(26).expect("Glied")), Schritt::Antwort(Nachlieferung::Inferenz(_))), "noch kein Stück");
+        assert!(matches!(d.zahlen(k, 3, 42, 26, &nutzer.glied(26).expect("Glied")), Schritt::Antwort(Nachlieferung::Inferenz(_))), "noch kein Stück");
         let (marke, _) = d.vom_pod(&peer, &stueck(1, 4, true)).expect("Stück");
-        assert_eq!(marke, 2);
-        assert!(matches!(d.zahlen(4, 42, 29, &nutzer.glied(29).expect("Glied")), Schritt::Antwort(Nachlieferung::Bezahlt { anfrage: 42 })));
+        assert_eq!(marke, 2, "eine abgelehnte Zahlung ersetzt die wartende Marke nicht");
+        assert!(matches!(d.zahlen(k, 4, 42, 29, &nutzer.glied(29).expect("Glied")), Schritt::Antwort(Nachlieferung::Bezahlt { anfrage: 42 })));
         assert_eq!(d.laufend(), 0);
         let a = d.abrechnen(&z);
         assert!(matches!(a.as_slice(), [myl_consensus::block::Anweisung::KanalAbrechnen { index: 29, .. }]));
@@ -384,7 +517,7 @@ mod tests {
         assert!(matches!(d.ankuendigung(&z, 2, miner), Schritt::Warten));
         let s = myl_siegel::Epochenschluessel::probe(EpochId(0), [4; 32]);
         let bund = myl_types::pq::Schluesselbund::probe(2);
-        let a = myl_siegel::Epochenankuendigung::fuer_punkte(&bund, EpochId(0), s.punkt(), s.kapselpunkt()).expect("ankündigen");
+        let a = myl_siegel::Epochenankuendigung::fuer_punkte(&bund, EpochId(0), &s.gegenpunkte()).expect("ankündigen");
         let l = Nachlieferung::PodAnkuendigung { ankuendigung: borsh::to_vec(&a).expect("kodieren"), pipeline: Hash::sha256(b"p"), pod: PodId::new([2; 32]) };
         assert!(d.vom_pod_alle(&libp2p::PeerId::random(), &l).is_none());
         let alle = d.vom_pod_alle(&peer, &l).expect("Wartende");
@@ -393,12 +526,80 @@ mod tests {
         assert!(matches!(d.ankuendigung(&z, 4, MinerId::new([9; 32])), Schritt::Antwort(Nachlieferung::Nichts)));
     }
 
+    /// ⚑ **Fund 734, 735, 738: ein langes Stück.** Der Pod meldet `Laeuft`,
+    /// das Gateway reicht es durch; das Stück kommt, während niemand wartet,
+    /// und liegt, bis der Nutzer es abholt, auch zweimal, bis er zahlt.
+    #[test]
+    fn ein_langes_stueck_wird_abgeholt() {
+        let (mut d, z, nutzer, kanal, miner, peer) = aufbau();
+        let k = libp2p::PeerId::random();
+        assert!(matches!(d.beginnen(&z, k, 1, auftrag(&nutzer, kanal, miner, 10), [5; 32]), Schritt::AnPod { .. }));
+        let alle = d.vom_pod_alle(&peer, &Nachlieferung::Laeuft { anfrage: 42 }).expect("gehört hierher");
+        assert!(matches!(alle.as_slice(), [(1, Nachlieferung::Laeuft { anfrage: 42 })]));
+        let s0 = Stueckmeldung { anfrage: 42, nummer: 0, token: 16, letztes: false, umschlag: vec![9] };
+        let alle = d.vom_pod_alle(&peer, &Nachlieferung::Stueck(s0.clone())).expect("gehört hierher, auch ohne Wartenden");
+        assert!(alle.is_empty());
+        for marke in [2, 3] {
+            let Schritt::Antwort(Nachlieferung::Stueck(x)) = d.abholen(k, marke, 42) else { panic!("liegt") };
+            assert_eq!(x, s0);
+        }
+        // Liefert der Pod dasselbe Stück noch einmal, zählt es nicht doppelt.
+        assert!(d.vom_pod_alle(&peer, &Nachlieferung::Stueck(s0)).expect("hierher").is_empty());
+        assert!(matches!(d.zahlen(k, 4, 42, 25, &nutzer.glied(25).expect("Glied")), Schritt::AnPod { n: Nachforderung::AnonymWeiter(_), .. }));
+        // Jetzt liegt nichts mehr: Abholen fragt den Pod.
+        assert!(matches!(d.abholen(k, 5, 42), Schritt::AnPod { n: Nachforderung::AnonymAbholen { anfrage: 42 }, .. }));
+    }
+
+    /// ⚑ **Eine Antwort ging verloren**: Derselbe Beginn und dieselbe Zahlung
+    /// noch einmal holen ab, statt abgelehnt zu werden; ⛔️ ein anderer Knoten
+    /// darf weder zahlen noch abholen.
+    #[test]
+    fn wiederholte_frage_holt_ab_und_fremde_nicht() {
+        let (mut d, z, nutzer, kanal, miner, peer) = aufbau();
+        let k = libp2p::PeerId::random();
+        let fremd = libp2p::PeerId::random();
+        assert!(matches!(d.beginnen(&z, k, 1, auftrag(&nutzer, kanal, miner, 10), [5; 32]), Schritt::AnPod { n: Nachforderung::AnonymStarten(_), .. }));
+        assert!(matches!(d.beginnen(&z, k, 2, auftrag(&nutzer, kanal, miner, 10), [5; 32]), Schritt::AnPod { n: Nachforderung::AnonymAbholen { .. }, .. }));
+        assert!(matches!(d.beginnen(&z, fremd, 3, auftrag(&nutzer, kanal, miner, 10), [5; 32]), Schritt::Antwort(Nachlieferung::Inferenz(_))));
+        assert!(matches!(d.abholen(fremd, 4, 42), Schritt::Antwort(Nachlieferung::Inferenz(_))));
+        let s0 = Nachlieferung::Stueck(Stueckmeldung { anfrage: 42, nummer: 0, token: 16, letztes: false, umschlag: vec![9] });
+        let (marke, _) = d.vom_pod(&peer, &s0).expect("Stück");
+        assert_eq!(marke, 2, "die jüngste Frage bekommt es");
+        let glied = nutzer.glied(25).expect("Glied");
+        assert!(matches!(d.zahlen(fremd, 5, 42, 25, &glied), Schritt::Antwort(Nachlieferung::Inferenz(_))), "fremd zahlt nicht");
+        assert!(matches!(d.zahlen(k, 6, 42, 25, &glied), Schritt::AnPod { n: Nachforderung::AnonymWeiter(_), .. }));
+        assert!(matches!(d.zahlen(k, 7, 42, 25, &glied), Schritt::AnPod { n: Nachforderung::AnonymAbholen { anfrage: 42 }, .. }), "dieselbe Zahlung holt ab");
+        assert_eq!(d.laufend(), 1);
+    }
+
+    /// ⚑ **Der Pod war nicht zu erreichen**: Wartende auf ein Stück hören
+    /// `Laeuft`, Wartende auf eine Ankündigung `Nichts`; die Anfrage lebt.
+    #[test]
+    fn ein_unerreichbarer_pod_schickt_die_wartenden_weiter() {
+        let (mut d, z, nutzer, kanal, miner, peer) = aufbau();
+        let k = libp2p::PeerId::random();
+        assert!(matches!(d.ankuendigung(&z, 7, miner), Schritt::AnPod { .. }));
+        assert!(matches!(d.beginnen(&z, k, 1, auftrag(&nutzer, kanal, miner, 10), [5; 32]), Schritt::AnPod { .. }));
+        assert!(d.pod_gescheitert(&libp2p::PeerId::random()).is_empty());
+        let mut alle = d.pod_gescheitert(&peer);
+        alle.sort_by_key(|(m, _)| *m);
+        assert!(matches!(alle.as_slice(), [(1, Nachlieferung::Laeuft { anfrage: 42 }), (7, Nachlieferung::Nichts)]));
+        assert!(d.pod_gescheitert(&peer).is_empty(), "jede Marke einmal");
+        assert_eq!(d.laufend(), 1);
+        assert!(matches!(d.abholen(k, 2, 42), Schritt::AnPod { n: Nachforderung::AnonymAbholen { .. }, .. }));
+    }
+
     /// ⛔️ **Unbekannter Einstieg, Ablehnung des Pods.**
     #[test]
     fn unbekannter_einstieg_und_ablehnung() {
-        let (mut d, z, nutzer, kanal, miner, peer) = aufbau();
-        assert!(matches!(d.beginnen(&z, 1, auftrag(&nutzer, kanal, MinerId::new([9; 32]), 10), [5; 32]), Schritt::Antwort(_)));
-        assert!(matches!(d.beginnen(&z, 1, auftrag(&nutzer, kanal, miner, 10), [5; 32]), Schritt::AnPod { .. }));
+        let (mut d, mut z, nutzer, kanal, miner, peer) = aufbau();
+        let k = libp2p::PeerId::random();
+        assert!(matches!(d.beginnen(&z, k, 1, auftrag(&nutzer, kanal, MinerId::new([9; 32]), 10), [5; 32]), Schritt::Antwort(_)));
+        // ⛔️ Fund 746: Ohne Pod in dieser Epoche wird nichts freigegeben.
+        let paare = z.getrennt.paare.remove(&0).expect("Paare");
+        assert!(matches!(d.beginnen(&z, k, 1, auftrag(&nutzer, kanal, miner, 10), [5; 32]), Schritt::Antwort(_)));
+        z.getrennt.paare.insert(0, paare);
+        assert!(matches!(d.beginnen(&z, k, 1, auftrag(&nutzer, kanal, miner, 10), [5; 32]), Schritt::AnPod { .. }));
         let (marke, l) = d.vom_pod(&peer, &abgelehnt(42)).expect("Ablehnung");
         assert_eq!(marke, 1);
         assert!(matches!(l, Nachlieferung::Inferenz(Inferenzantwort::Abgelehnt { sitzung: 42 })));

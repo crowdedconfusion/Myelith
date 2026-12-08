@@ -509,7 +509,7 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     # Takt und Zeiten. Im kurzen Lauf derselbe Weg mit der kleinsten Menge:
     # weniger Knoten, kuerzere Abschnitte, aber jeder Stolperstein einmal.
     n = 4 if args.kurz else 6
-    epoche = 1800  # Bloecke je Epoche, wie im Protokoll
+    epoche = 600  # Bloecke je Epoche, wie im Protokoll
     betrieb = 5 if args.kurz else 30
     trennung = 5 if args.kurz else 20
     ausfall = 5 if args.kurz else 15

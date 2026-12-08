@@ -35,6 +35,23 @@ use crate::ids::{Address, EpochId, PodId};
 /// Risiko je Seite ein Stück.
 pub const STUECK_TOKEN: u32 = 16;
 
+/// ⚑ **Wie lange auf ein Stück gewartet wird**: der Shard auf sein Rechenwerk
+/// und der Knoten des Pods auf den Shard (dort mit einem kleinen Zuschlag,
+/// damit die Absage des Shards noch ankommt). 📌 Fund 736 (2026-12-06): Die
+/// Angabe stand nur beim Shard, der Knoten fragte mit seiner gewöhnlichen
+/// Frist von 45 Sekunden und verwarf jede Anfrage, deren erstes Stück länger
+/// brauchte, während der Shard weiterrechnete.
+pub const STUECK_FRIST: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// ⚑ **So lange hält eine Stelle eine Anfrage auf ein Stück**, bevor sie
+/// `Laeuft` antwortet und der Fragende nachholt (Pod gegenüber dem Gateway,
+/// Gateway gegenüber dem Nutzer). 📌 Fund 734 und 735 (2026-12-06): Beide
+/// antworteten erst mit dem fertigen Stück, und jede Anfrage im Netz endet
+/// nach 30 Sekunden; im Nachtlauf kam so keine von 140 Fragen an. Ein
+/// Drittel der Netzfrist lässt Platz für Laufzeit und Verlust auf beiden
+/// Wegen hintereinander.
+pub const HALTEN_HOECHSTENS: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// **Was der Nutzer an den Pod versiegelt.** Das Gateway sieht ihn nie.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Anfrageinhalt {
@@ -53,7 +70,16 @@ pub struct Anfrageinhalt {
     pub prompt_token: u64,
     /// Wie viele neue Token höchstens.
     pub max_token: u32,
+    /// ⚑ **Übergabe am Epochenrand** (Entscheidung vom 2026-12-07, D5):
+    /// die Token, die der Pod der vorigen Epoche schon geliefert hat. Der
+    /// Pod dieser Epoche rechnet Prompt und Präfix gestapelt vor und erzeugt
+    /// bitgleich weiter; `prompt_token` zählt das Präfix mit. Leer bei einer
+    /// neuen Frage. Höchstens [`PRAEFIX_HOECHSTENS`]. Angehängt.
+    pub praefix: Vec<u32>,
 }
+
+/// Höchstens so viele Token trägt ein Präfix ([`Anfrageinhalt::praefix`]).
+pub const PRAEFIX_HOECHSTENS: usize = 16_384;
 
 /// ⚑ **Ein anonymer Auftrag vom Gateway an den Knoten eines Pods**: der
 /// Auftrag (Prompt im Einweg-Umschlag), die offen angegebenen Prompt-Token,

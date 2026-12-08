@@ -206,6 +206,9 @@ pub struct Netzzustand {
 pub struct Pruefmarke {
     pub id: gossipsub::MessageId,
     pub von: libp2p::PeerId,
+    /// Das Topic der Nachricht; es sagt, welche Instanz das Urteil bekommt
+    /// (Eilweg oder gewoehnlicher Weg, NETWORKING 4.1).
+    pub topic: GossipTopic,
 }
 
 /// Was mit einer gehaltenen Nachricht geschieht.
@@ -365,6 +368,18 @@ pub enum NodeEvent {
         peer: Option<libp2p::PeerId>,
         eingehend: bool,
         grund: String,
+    },
+    /// ⚑ **Eine Gegenstelle liest zu langsam** (2026-12-08): Gossipsub
+    /// konnte ihr Nachrichten nicht in die Warteschlange legen, weil sie voll
+    /// war ([`crate::config::GOSSIP_WARTESCHLANGE`]). Je Herzschlag von
+    /// Gossipsub hoechstens einmal je Gegenstelle.
+    Langsam {
+        peer: libp2p::PeerId,
+        vorrang: usize,
+        uebrige: usize,
+        /// Die Warteschlange des Eilwegs (NETWORKING 4.1), sonst die des
+        /// gewoehnlichen Wegs.
+        eilweg: bool,
     },
     /// ⚑ **Ein Fuehler ist fertig** (Audit A9, [`crate::fuehler`]): Eine
     /// Gegenstelle, die sich eingehend gemeldet hat, wurde unter einer ihrer
@@ -556,7 +571,7 @@ pub async fn run_node_mit(
                     NodeCommand::Publish { topic, data, result } => {
                         let ok = swarm
                             .behaviour_mut()
-                            .gossipsub
+                            .gossip_fuer(topic)
                             .publish(topic.topic(), data)
                             .is_ok();
                         if let Some(tx) = result {
@@ -590,12 +605,19 @@ pub async fn run_node_mit(
                     }
                     NodeCommand::Zustand(reply) => {
                         let peers = swarm.connected_peers().count();
-                        let gossipsub = &swarm.behaviour().gossipsub;
+                        let behaviour = swarm.behaviour();
                         let mesh = GossipTopic::ALLE
                             .iter()
-                            .map(|t| (*t, gossipsub.mesh_peers(&t.topic().hash()).count()))
+                            .map(|t| (*t, behaviour.gossip_von(*t).mesh_peers(&t.topic().hash()).count()))
                             .collect();
-                        let schlecht_bewertete = crate::scoring::schlecht_bewertete(gossipsub);
+                        // Beide Wege: Wer auf einem unter die Schwelle fiel,
+                        // bekommt dort kein Gossip mehr.
+                        let mut schlecht_bewertete = crate::scoring::schlecht_bewertete(&behaviour.gossipsub);
+                        for p in crate::scoring::schlecht_bewertete(&behaviour.eilweg) {
+                            if !schlecht_bewertete.contains(&p) {
+                                schlecht_bewertete.push(p);
+                            }
+                        }
                         let _ = reply.send(Netzzustand {
                             peers,
                             mesh,
@@ -693,7 +715,7 @@ pub async fn run_node_mit(
                             Urteil::Ignorieren => gossipsub::MessageAcceptance::Ignore,
                             Urteil::Verwerfen => gossipsub::MessageAcceptance::Reject,
                         };
-                        let _ = swarm.behaviour_mut().gossipsub.report_message_validation_result(&marke.id, &marke.von, wirkung);
+                        let _ = swarm.behaviour_mut().gossip_fuer(marke.topic).report_message_validation_result(&marke.id, &marke.von, wirkung);
                     }
                     NodeCommand::Antwort { marke, daten } => {
                         if let Some(kanal) = offene_anfragen.remove(&marke) {
@@ -916,54 +938,80 @@ pub async fn run_node_mit(
                             grund: mit_ursachen(&error),
                         });
                     }
-                    SwarmEvent::Behaviour(MylBehaviourEvent::Gossipsub(
-                        gossipsub::Event::Message {
-                            propagation_source,
-                            message_id,
-                            message,
-                        },
-                    )) => {
-                        let urteil = validation::beurteile(
-                            &message.topic,
-                            &message.data,
-                            validator.as_ref(),
-                        );
-                        // ⚑ Gehalten, wenn der Knoten noch prüft (A47);
-                        //   sonst wie bisher sofort entschieden.
-                        let gehalten = urteil.is_ok() && validation::urteil_folgt_spaeter(&message.topic);
-                        if !gehalten {
-                            let _ = validation::report_with(
-                                &mut swarm,
-                                &message_id,
-                                &propagation_source,
-                                &message.topic,
-                                &message.data,
-                                validator.as_ref(),
-                            );
-                        }
-                        let pruefmarke = gehalten.then(|| Pruefmarke { id: message_id.clone(), von: propagation_source });
-                        match urteil {
-                            Ok(topic) => {
-                                let _ = events.send(NodeEvent::Message(InboundMessage {
-                                    topic,
-                                    data: message.data,
-                                    von: propagation_source,
-                                    pruefmarke,
-                                }));
-                            }
-                            Err(grund) => {
-                                let _ = events.send(NodeEvent::Verworfen {
-                                    topic: validation::topic_from_hash(&message.topic),
-                                    bytes: message.data.len(),
-                                    grund,
-                                });
-                            }
-                        }
+                    SwarmEvent::Behaviour(MylBehaviourEvent::Gossipsub(ereignis)) => {
+                        gossip_ereignis(&mut swarm, ereignis, false, &events, validator.as_ref());
+                    }
+                    // ⚑ Der Eilweg (NETWORKING 4.1) liefert wie der
+                    //   gewoehnliche Weg; nur `Langsam` sagt, woher.
+                    SwarmEvent::Behaviour(MylBehaviourEvent::Eilweg(ereignis)) => {
+                        gossip_ereignis(&mut swarm, ereignis, true, &events, validator.as_ref());
                     }
                     _ => {}
                 }
             }
         }
+    }
+}
+
+/// Ein Ereignis einer der beiden Gossipsub-Instanzen (`eilweg` sagt, welche).
+fn gossip_ereignis(
+    swarm: &mut Swarm<MylBehaviour>,
+    ereignis: gossipsub::Event,
+    eilweg: bool,
+    events: &mpsc::UnboundedSender<NodeEvent>,
+    validator: &(dyn PayloadValidator + Send + Sync),
+) {
+    match ereignis {
+        gossipsub::Event::SlowPeer { peer_id, failed_messages } => {
+            let _ = events.send(NodeEvent::Langsam {
+                peer: peer_id,
+                vorrang: failed_messages.priority,
+                uebrige: failed_messages.non_priority,
+                eilweg,
+            });
+        }
+        gossipsub::Event::Message { propagation_source, message_id, message } => {
+            let urteil = validation::beurteile(&message.topic, &message.data, validator);
+            // ⚑ **Jedes Topic nur auf seinem Weg** (NETWORKING 4.1). Abonniert
+            //   ist jedes nur auf einem, doch wer ein Topic auf dem falschen Weg
+            //   schickt, bekommt hier sein Urteil von der Instanz, die die
+            //   Nachricht haelt, statt von der anderen, die sie nie sah.
+            if matches!(urteil, Ok(t) if t.eilig() != eilweg) {
+                let gossip = if eilweg { &mut swarm.behaviour_mut().eilweg } else { &mut swarm.behaviour_mut().gossipsub };
+                gossip.report_message_validation_result(&message_id, &propagation_source, gossipsub::MessageAcceptance::Reject);
+                let _ = events.send(NodeEvent::Verworfen {
+                    topic: validation::topic_from_hash(&message.topic),
+                    bytes: message.data.len(),
+                    grund: Ablehnungsgrund::FremdesTopic,
+                });
+                return;
+            }
+            // ⚑ Gehalten, wenn der Knoten noch prueft (A47); sonst wie bisher
+            //   sofort entschieden.
+            let gehalten = urteil.is_ok() && validation::urteil_folgt_spaeter(&message.topic);
+            if !gehalten {
+                let _ = validation::report_with(swarm, &message_id, &propagation_source, &message.topic, &message.data, validator);
+            }
+            match urteil {
+                Ok(topic) => {
+                    let pruefmarke = gehalten.then(|| Pruefmarke { id: message_id.clone(), von: propagation_source, topic });
+                    let _ = events.send(NodeEvent::Message(InboundMessage {
+                        topic,
+                        data: message.data,
+                        von: propagation_source,
+                        pruefmarke,
+                    }));
+                }
+                Err(grund) => {
+                    let _ = events.send(NodeEvent::Verworfen {
+                        topic: validation::topic_from_hash(&message.topic),
+                        bytes: message.data.len(),
+                        grund,
+                    });
+                }
+            }
+        }
+        _ => {}
     }
 }
 

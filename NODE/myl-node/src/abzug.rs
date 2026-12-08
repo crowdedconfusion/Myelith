@@ -627,7 +627,7 @@ mod tests {
         assert!(Anker::aus_text(&format!("1801:{h}")).is_err(), "keine Grenze");
         assert!(Anker::aus_text(&format!("0:{h}")).is_err());
         assert!(Anker::aus_text("1800:abc").is_err());
-        assert!(ist_langzeit(64 * 1800) && !ist_langzeit(63 * 1800) && !ist_langzeit(0));
+        assert!(ist_langzeit(64 * BLOECKE_JE_EPOCHE) && !ist_langzeit(63 * BLOECKE_JE_EPOCHE) && !ist_langzeit(0));
     }
 
     /// Ein echter Abzug besteht; jede einzelne Abweichung fällt, und zwar
@@ -689,9 +689,9 @@ mod tests {
                 ablage.basis_setzen(2 * BLOECKE_JE_EPOCHE).expect("Basis");
             }
         }
-        assert_eq!(ablage.hoehen(), vec![2 * 1800, 64 * 1800, 65 * 1800, 66 * 1800], "die Basis bleibt");
+        assert_eq!(ablage.hoehen(), vec![2 * BLOECKE_JE_EPOCHE, 64 * BLOECKE_JE_EPOCHE, 65 * BLOECKE_JE_EPOCHE, 66 * BLOECKE_JE_EPOCHE], "die Basis bleibt");
         assert!(!ablage.bestaetigt());
-        ablage.bestaetigt_setzen(2 * 1800).expect("bestaetigt");
+        ablage.bestaetigt_setzen(2 * BLOECKE_JE_EPOCHE).expect("bestaetigt");
         assert!(ablage.bestaetigt());
         let _ = std::fs::remove_dir_all(&ordner);
     }

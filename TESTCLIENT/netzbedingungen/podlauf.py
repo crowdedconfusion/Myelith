@@ -142,7 +142,10 @@ import netzlauf_prozesse as nl  # noqa: E402
 import auftragsmappe  # noqa: E402
 from netzlauf_prozesse import Befund, Knoten, Stoerer, melde, warte  # noqa: E402
 
-EPOCHE = 1800
+# `myl_consensus::block::BLOECKE_JE_EPOCHE` und `pruefpunkt::BLOECKE_JE_PRUEFPUNKT`
+# (seit dem 2026-12-07: 6 s je Block, 600 je Epoche, 50 je Pruefpunkt).
+EPOCHE = 600
+PRUEFPUNKT = 50
 # Bis zu dieser Epoche traegt der Satz von aussen (`myl_ledger::stimmsatz::VORLAUF_EPOCHEN`).
 VORLAUF_EPOCHEN = 2
 
@@ -312,7 +315,7 @@ BAUM_AUF_PLATTE = {"m00", "m02", "m05", "m09", "m12", "m14", "m16", "m18"}
 # Die Phasen fuer `--nur` (2026-10-28): Ein kurzer Lauf prueft gezielt, was
 # sich geaendert hat; der lange faehrt alle. Die Auswertung am Ende laeuft
 # immer, sie liest nur.
-PHASEN = ("tor", "luegner", "stoerung", "last", "trennung", "verstummen", "einsteiger", "zustandslos", "dauer")
+PHASEN = ("tor", "abbruch", "luegner", "stoerung", "last", "trennung", "verstummen", "einsteiger", "zustandslos", "dauer")
 
 
 def rundlauf(a: str, b: str) -> int:
@@ -617,6 +620,12 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         ]
         if args.real:
             aus += ["--stimmsatz", str(ordner / "stimmsatz.txt")]
+        # ⚑ Vergleich der Sendewarteschlange von Gossipsub (2026-12-08):
+        #   jeder zweite Miner mit der angegebenen Laenge, die anderen mit
+        #   der Vorgabe der Netzschicht; mit `--gossip-alle` alle Miner und
+        #   der Erzeuger, fuer den Vergleich zwischen Laeufen.
+        if args.gossip_warteschlange and (args.gossip_alle or k in miner[1::2]):
+            aus += ["--gossip-warteschlange", str(args.gossip_warteschlange)]
         if args.zustandslos and name == ZUSTANDSLOSER_MINER:
             aus += ["--zustandslos"]
         # ⚑ Jeder zweite Miner mit dem Zustandsbaum auf der Platte
@@ -644,14 +653,21 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     #   gesetzt ist (siehe `credits_auffrischen`).
     vor_frage: dict = {"f": None}
 
-    def myl(*befehl: str, eingabe: str | None = None) -> subprocess.CompletedProcess:
-        """`myl` im Namensraum des Torknotens, mit Wallets in seinem Ordner."""
+    def myl(*befehl: str, eingabe: str | None = None, frist: int = 900) -> subprocess.CompletedProcess:
+        """`myl` im Namensraum des Torknotens, mit Wallets in seinem Ordner.
+        Nach `frist` Sekunden gilt der Aufruf als gescheitert (Rueckgabe 124,
+        wie `timeout`), statt den Faden mit einer Ausnahme zu beenden."""
         if befehl and befehl[0] == "frage" and vor_frage["f"] is not None:
             vor_frage["f"]()
         umgebung = {**os.environ, "MYL_WALLETS": str(erzeuger.ordner / "wallets"),
                     "MYL_EINSTELLUNGEN": str(erzeuger.ordner / "client.json")}
-        return subprocess.run(["ip", "netns", "exec", erzeuger.ns, str(args.myl), *befehl], input=eingabe,
-                              capture_output=True, text=True, env=umgebung, timeout=900)
+        try:
+            return subprocess.run(["ip", "netns", "exec", erzeuger.ns, str(args.myl), *befehl], input=eingabe,
+                                  capture_output=True, text=True, env=umgebung, timeout=frist)
+        except subprocess.TimeoutExpired as t:
+            def text(x) -> str:
+                return x.decode(errors="replace") if isinstance(x, bytes) else (x or "")
+            return subprocess.CompletedProcess(t.cmd, 124, text(t.stdout), text(t.stderr) + f"\nnach {frist} s abgebrochen")
 
     relais_angaben = ["--relais", RELAIS, "--relaisausweis", str(erzeuger.ordner / "relais.ausweis")]
 
@@ -718,6 +734,8 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         melde(f"Torknoten k0 mit Tuer {TUER} und Ortsdienst; Zahler {zahler_adresse[:16]}... ist Konto von m00")
     if args.baum_auf_platte:
         zusatz_erzeuger += ["--baum-auf-platte"]
+    if args.gossip_warteschlange and args.gossip_alle:
+        zusatz_erzeuger += ["--gossip-warteschlange", str(args.gossip_warteschlange)]
     # ⚑ `--getrennt`: der Ortsdienst des Einstiegsminers vor dem Erzeuger (📌
     #   Kurzlauf 1: danach geladen, baute der Erzeuger bei 60 ms je Slot rund
     #   tausend Bloecke vor, und die Miner holten nicht in 120 s auf),
@@ -760,14 +778,31 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         # ⚑ Das Gateway: Rolle `gateway`, ausschliesslich (kein Erzeugen,
         #   Abstimmen, Shard), mit Kontoschluessel, oeffentlicher Adresse und
         #   Einsatz; ein eigener Namensraum wie jeder Knoten.
-        gw = Knoten(len(alle) + 2, ordner, *stoerung(len(alle) - 1))
+        # 📌 **Lauf `lang-s4e` (2026-12-07):** Das Gateway lief auch mit
+        #   `--real` ueber die alte Stoerung des letzten Knotens, also 200 ms
+        #   und 5 % Verlust, waehrend kein Miner ueber 86 ms und 1 % kam. Es
+        #   fiel unter Last Hunderte Bloecke zurueck, Weiterreichungen kamen
+        #   nach dem Timeout des Relais an, und Nutzer fanden keinen Einstieg.
+        #   Ein Gateway steht im Rechenzentrum: Zone wie der Erzeuger, dazu
+        #   die Zielbaender in beide Richtungen wie beim spaeten Einsteiger.
+        gw = (Ortsknoten(len(alle) + 2, ordner, "Europe", 1, 0.05, 1000) if args.real
+              else Knoten(len(alle) + 2, ordner, *stoerung(len(alle) - 1)))
         gw.netz_anlegen()
+        if args.real:
+            for j in alle:
+                j.ziel_eintragen(gw)
+                gw.ziel_eintragen(j)
         gw.ordner.mkdir(parents=True, exist_ok=True)
         (gw.ordner / "konto.key").write_text(f"{SCHLUESSELKOPF}\n{os.urandom(32).hex()}\n")
         (gw.ordner / "konto.key").chmod(0o600)
+        # 📌 Fund 740 (2026-12-06): Mit `--real` liest es den Stimmsatz wie
+        #   jeder Knoten, ohne Konsensschluessel. Ohne Satz blieb es auf
+        #   Hoehe 2 stehen (kein Erzeuger belegt), und der Lauf wartete
+        #   stumm auf seinen Einsatz.
         gw.starten(args.programm, einstieg, False, slot,
                    ["--rolle", "gateway", "--kontoschluessel", str(gw.ordner / "konto.key"),
-                    "--oeffentlich", f"/ip4/{gw.ip}/tcp/{nl.PORT}", "--einsatz", str(GATEWAY_EINSATZ)])
+                    "--oeffentlich", f"/ip4/{gw.ip}/tcp/{nl.PORT}", "--einsatz", str(GATEWAY_EINSATZ)]
+                   + (["--stimmsatz", str(ordner / "stimmsatz.txt")] if args.real else []))
         gw.warte_auf_peer_id(30)
         alle.append(gw)
         warte(lambda: holt_auf(gw), 600, "das Gateway an der Spitze", alle)
@@ -1161,8 +1196,11 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
             befunde.append(f"Probegeld an {an[:12]}: {(r.stdout + r.stderr).strip()[-200:]}")
 
     # ---- Getrennte Kenntnis (`--getrennt`) ----------------------------------
-    getrennt = {"gefragt": 0, "beantwortet": 0, "token": 0, "credits": 0, "abweichungen": 0, "sekunden": [],
-                "fehler": [], "nutzer": {}, "gw": None}
+    getrennt = {"gefragt": 0, "beantwortet": 0, "token": 0, "credits": 0, "abweichungen": 0, "uebergaben": 0, "uebergaben_gescheitert": 0, "sekunden": [],
+                "fehler": [], "nutzer": {}, "gw": None, "ohne_einstieg": []}
+
+    def einstieg_auf_position() -> bool:
+        return any(rolle[n][0] == EINSTIEGSMINER for n in stand())
 
     def stderr_zeile(k: Knoten, muster: str) -> str | None:
         text = (k.ordner / "stderr.txt").read_text(errors="replace")
@@ -1190,6 +1228,7 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     def getrennt_fragen(e: int) -> None:
         """Je Nutzer eine Frage ueber das Gateway; Credits je Epoche, denn
         sie verfallen nach der naechsten (Fund 707)."""
+        e_miner_k = next(k for k in miner if rolle[k.name][0] == EINSTIEGSMINER)
         for i, name in enumerate(getrennt["nutzer"]):
             konto = konto_abfragen(erzeuger, getrennt["nutzer"][name]) or {}
             if int(konto.get("guthaben", 0)) < 1_500_000:
@@ -1201,22 +1240,49 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
             ende = time.monotonic() + 120
             while time.monotonic() < ende and int((konto_abfragen(erzeuger, getrennt["nutzer"][name]) or {}).get("nonce", 0)) <= n0:
                 time.sleep(2)
+            # 📌 **Lauf `kurz-s4f` (2026-12-07):** Die Runde prueft die Position
+            #   des Einstiegs nur zu Beginn; die Frage des zweiten Nutzers fiel
+            #   in die naechste Epoche ohne Einstieg und zaehlte als Absage.
+            #   Jetzt vor jeder Frage; was nicht mehr passt, wird uebersprungen.
+            if epoche() != e and not einstieg_auf_position():
+                melde(f"Epoche {e}: getrennt {name} uebersprungen, Epoche {epoche()} ohne {EINSTIEGSMINER} auf Position")
+                continue
             frage = GETRENNT_FRAGEN[(e + i) % len(GETRENNT_FRAGEN)]
             beginn = time.monotonic()
+            # ⚑ Frist: zwei Stuecke zu je hoechstens zehn Minuten Wartezeit des
+            #   Klienten (Fund 734 bis 736), dazu die Suche nach dem Einstieg.
+            # ⚑ Der Einstieg ist selbst gewaehlt (Entscheidung vom 2026-12-07,
+            #   S5): Nur m08 fuehrt hier einen Ortsdienst, alle anderen Miner
+            #   antworten ohne Ankuendigung, und das ginge seit der Regel
+            #   gegen das Lenken zulasten des Gateways. Die Kennung nennt
+            #   m08 in `shard_angekuendigt`.
+            kennung = next((z.get("kennung") for z in reversed(zeilen(e_miner_k, "shard_angekuendigt")) if z.get("kennung")), None)
+            wahl = ["--einstieg", kennung] if kennung else []
             a = myl("getrennt", name, "--gateway", getrennt["gw"], "--artefakt", str(args.artefakte), "--max-token", "32",
-                    "--credits", "512", "--epochen", "2", *relais_angaben, frage)
+                    "--credits", "512", "--epochen", "2", *wahl, *relais_angaben, frage, frist=1800)
             getrennt["gefragt"] += 1
             zeile = next((z for z in a.stderr.splitlines() if z.startswith("getrennt: ")), "")
-            m = re.search(r"getrennt: (\d+) Token in (\d+) St.cken, (\d+) Credits bezahlt, Pod (\S+), Abweichungen des Gateways (\d+)", zeile)
+            # ⚑ Seit CLIENT 0.257.0 mit Uebergaben am Epochenrand (D5).
+            m = re.search(r"getrennt: (\d+) Token in (\d+) St.cken, (\d+) Credits bezahlt, Pod (\S+), "
+                          r"(?:.bergaben (\d+), )?Abweichungen des Gateways (\d+)", zeile)
             if a.returncode == 0 and a.stdout.strip() and m:
                 getrennt["beantwortet"] += 1
                 getrennt["token"] += int(m.group(1))
                 getrennt["credits"] += int(m.group(3))
-                getrennt["abweichungen"] += int(m.group(5))
+                uebergaben = int(m.group(5) or 0)
+                getrennt["uebergaben"] += uebergaben
+                getrennt["abweichungen"] += int(m.group(6))
                 getrennt["sekunden"].append(time.monotonic() - beginn)
-                melde(f"Epoche {e}: getrennt {name}: {m.group(1)} Token, {m.group(3)} Credits, {time.monotonic() - beginn:.0f} s")
+                melde(f"Epoche {e}: getrennt {name}: {m.group(1)} Token, {m.group(3)} Credits, {time.monotonic() - beginn:.0f} s"
+                      + (f", Uebergaben {uebergaben}" if uebergaben else ""))
             else:
-                f = " | ".join(a.stderr.strip().splitlines()[-2:])[-240:]
+                # ⚑ Auch eine gescheiterte Frage zaehlt ihre Uebergaben (Lauf
+                #   `kurz-d5`, 2026-12-07): Die einzige Uebergabe des Laufs
+                #   scheiterte, und der Bericht nannte null.
+                uebergaben = a.stderr.count("Die Epoche endete nach")
+                getrennt["uebergaben"] += uebergaben
+                getrennt["uebergaben_gescheitert"] += uebergaben
+                f = " | ".join(a.stderr.strip().splitlines()[-2:])[-400:]
                 getrennt["fehler"].append(f"Epoche {e} {name}: {f}")
                 melde(f"Epoche {e}: getrennt {name} ohne Antwort ({f})")
 
@@ -1232,9 +1298,9 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         gw_konto = konto_abfragen(erzeuger, getrennt["gw"]) or {}
         zeile = (f"Getrennte Kenntnis: {getrennt['beantwortet']} von {getrennt['gefragt']} Fragen beantwortet{mitte}, "
                  f"{getrennt['token']} Token, {getrennt['credits']} Credits bezahlt, Abweichungen des Gateways "
-                 f"{getrennt['abweichungen']}; Gateway: weitergereicht {weiter}, Abrechnungen {abgerechnet}, "
+                 f"{getrennt['abweichungen']}, Uebergaben am Epochenrand {getrennt['uebergaben']} (in gescheiterten Fragen {getrennt['uebergaben_gescheitert']}); Gateway: weitergereicht {weiter}, Abrechnungen {abgerechnet}, "
                  f"Einsatz {gw_konto.get('einsatz')}; Einstieg: Ankuendigungen {angekuendigt}, belegt {belegt}, "
-                 f"abgewiesen {abgewiesen}")
+                 f"abgewiesen {abgewiesen}; Epochen ohne Einstieg auf Position {getrennt['ohne_einstieg']}")
         melde(zeile)
         bericht.append(zeile)
         for f in getrennt["fehler"][:8]:
@@ -1358,7 +1424,16 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
             try:
                 if args.getrennt and time.monotonic() >= naechste["getrennt"]:
                     naechste["getrennt"] = time.monotonic() + args.getrennt_abstand
-                    getrennt_fragen(epoche())
+                    # 📌 2026-12-06: Ankuendigen kann nur ein Miner mit eigener
+                    #    Ortsleitung, im Lauf allein der Einstieg. Steht er auf
+                    #    keiner Position, kuendigt sich niemand an, und jede
+                    #    Frage endete mit `kein Einstieg kuendigt sich an`.
+                    e = epoche()
+                    if einstieg_auf_position():
+                        getrennt_fragen(e)
+                    elif e not in getrennt["ohne_einstieg"]:
+                        getrennt["ohne_einstieg"].append(e)
+                        melde(f"Epoche {e}: {EINSTIEGSMINER} auf keiner Position, keine getrennte Frage")
                 if args.agentenauftraege and time.monotonic() >= naechste["agent"]:
                     naechste["agent"] = time.monotonic() + args.agent_abstand
                     if int((konto_abfragen(erzeuger, agenten["adresse"]) or {}).get("guthaben", 0)) < 2_000_000:
@@ -1380,6 +1455,46 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     if args.tor and phase("tor"):
         in_epoche(1)
         empfaenger_pruefen()
+
+    # ⚑ Phase `abbruch` (2026-12-07, Regel des Projektinhabers vom 6.): Ein
+    #   Nutzer fragt nach einer langen Antwort und geht nach wenigen Sekunden.
+    #   Bezahlt wird, was gerechnet ist: Die Tür bricht nach der Aufbewahrung
+    #   (180 s) ab und bucht die Pässe bis dahin; rechnete der Pod vorher zu
+    #   Ende, die ganze Antwort. Endet die Epoche vorher, rechnet der Pod
+    #   nicht zu Ende, und der Nutzer zahlt nichts. Jeder Ausgang wird
+    #   gemeldet; ein Befund ist eine Abbuchung, die nicht den Pässen folgt.
+    def abbruch_pruefen() -> None:
+        def abbuchungen() -> list[str]:
+            text = (erzeuger.ordner / "stderr.txt").read_text(errors="replace")
+            return [z for z in text.splitlines() if "myl-node: abgebucht Sitzung" in z]
+        in_epoche(epoche() + 1)
+        e0, vorher = epoche(), len(abbuchungen())
+        r = myl("frage", "--tuer", TUER, "--agent", "agent", "--token", "200", "Erzaehl mir eine lange Geschichte ueber das Meer", frist=12)
+        gegangen = r.returncode == 124
+        try:
+            warte(lambda: len(abbuchungen()) > vorher, 420, "die Abbuchung des abgebrochenen Laufs", alle)
+        except Befund:
+            zeile = (f"Abbruch durch den Nutzer (Epoche {e0}, nach 12 s gegangen: {gegangen}): keine Abbuchung in 420 s, "
+                     f"Epoche jetzt {epoche()}")
+            melde(zeile)
+            bericht.append(zeile)
+            if epoche() == e0:
+                befunde.append(f"Abbruch: in derselben Epoche keine Abbuchung ({zeile})")
+            return
+        neu = abbuchungen()[vorher]
+        m = re.search(r"abgebucht Sitzung (\d+): (\d+) Credits, Epoche (\d+), (\d+) Paesse, (\d+) Token, (\S+)", neu)
+        zeile = f"Abbruch durch den Nutzer (Epoche {e0}, nach 12 s gegangen: {gegangen}): {neu.split('myl-node: ', 1)[-1]}"
+        melde(zeile)
+        bericht.append(zeile)
+        if not m:
+            befunde.append(f"Abbruch: unlesbare Abbuchung {neu!r}")
+        elif int(m.group(2)) != int(m.group(4)) or int(m.group(2)) == 0:
+            befunde.append(f"Abbruch: abgebucht {m.group(2)} Credits fuer {m.group(4)} Paesse")
+        elif m.group(6) != "gebunden":
+            befunde.append(f"Abbruch: die Abbuchung ist an keinen Pod gebunden ({neu!r})")
+
+    if args.tor and phase("abbruch"):
+        abbruch_pruefen()
 
     # ⚑ Phase `luegner`: seine Position, Meldung und Sperre.
     if phase("luegner"):
@@ -1561,7 +1676,7 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         if 4 * stimmen >= 3 * gesamt and b1 <= b0:
             befunde.append(f"waehrend der Trennung von {zonen} kein Pruefpunkt, obwohl {stimmen} von {gesamt} Stimmen beim Erzeuger")
         # Ein Pruefpunkt, der schon fast stand, darf noch durchgehen.
-        if 2 * stimmen <= gesamt and b1 > b0 + 150:
+        if 2 * stimmen <= gesamt and b1 > b0 + PRUEFPUNKT:
             befunde.append(f"Pruefpunkt ohne Mehrheit waehrend der Trennung von {zonen}: {b0} -> {b1}")
 
     def einsteiger() -> None:
@@ -1740,13 +1855,13 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
             k.beenden(hart=True)
         melde(f"Verstummt in Epoche {e0}: {', '.join(k.name for k in still)} ({len(still)} von {len(miner)}); endgueltig bis {b0}")
         # Erst ruht die Finalitaet (zwei Pruefpunkte ohne Fortschritt) ...
-        warte(lambda: zeuge.hoehe() >= b0 + 3 * 150, 600, "drei Pruefpunkte nach dem Verstummen", lebend)
+        warte(lambda: zeuge.hoehe() >= b0 + 3 * PRUEFPUNKT, 600, "drei Pruefpunkte nach dem Verstummen", lebend)
         b1 = endgueltig()
-        if b1 > b0 + 150:
+        if b1 > b0 + PRUEFPUNKT:
             befunde.append(f"nach dem Verstummen von {len(still)} von {len(miner)} weiter endgueltig ({b0} -> {b1}): weniger als ein Drittel?")
         # ... dann kehrt sie zurueck.
         frist = 8 * EPOCHE * slot * 2 / 1000 + 600
-        dauer = warte(lambda: endgueltig() > b1 + 150, frist, "die Finalitaet kehrt zurueck", lebend)
+        dauer = warte(lambda: endgueltig() > b1 + PRUEFPUNKT, frist, "die Finalitaet kehrt zurueck", lebend)
         e1 = epoche()
         zeile = (f"Verstummen: {len(still)} von {len(miner)} Minern still ab Epoche {e0}, Finalitaet ruhte bei {b1}, "
                  f"zurueck nach {dauer:.0f} s in Epoche {e1} ({e1 - e0} Epochen)")
@@ -1859,7 +1974,9 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
                 bild = k.speicherbild()
                 if bild:
                     f.write(json.dumps({"epoche": e, "knoten": k.name,
-                                        "arenen_max": k.umgebung.get("MALLOC_ARENA_MAX"), **bild}) + "\n")
+                                        "arenen_max": k.umgebung.get("MALLOC_ARENA_MAX"),
+                                        "gossip_warteschlange": args.gossip_warteschlange if args.gossip_alle or k in miner[1::2] else None,
+                                        **bild}) + "\n")
 
     ziel_epoche = epoche() + (0 if not phase("dauer") else 1 if args.kurz else args.epochen)
     letzte = epoche()
@@ -2078,6 +2195,47 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     # ⚑ Ohne `--zwillinge` rechnet ein Pod allein: Seine Gutschriften warten
     #   die Streitfrist ab (Anlaufregel, 2026-10-28), also muss nach Fragen
     #   etwas zurueckgehalten sein, und vergütet wurde keine Gruppe.
+    # ⚑ Stufe 3, die Bindung (2026-12-07): je Epoche, was beansprucht ist
+    #   und was davon bezahlt; der letzte Stand vor der Abrechnung.
+    bindung: dict[int, tuple[int, int]] = {}
+    for z in zeilen(erzeuger, "aufnahme"):
+        for teil in filter(None, str(z.get("bindung") or "").split(",")):
+            e_b, _, rest = teil.partition(":")
+            b_, _, g_ = rest.partition("/")
+            bindung[int(e_b)] = (int(b_), int(g_))
+    zeile = "Bindung (Stufe 3): " + ("; ".join(
+        f"Epoche {e} beansprucht {b_}, gedeckt {g_} ({100 * g_ // max(b_, 1)} %)" for e, (b_, g_) in sorted(bindung.items()))
+        or "keine gebundene Arbeit gesehen")
+    melde(zeile)
+    bericht.append(zeile)
+    ungedeckt = [e for e, (b_, g_) in bindung.items() if b_ > 0 and 10 * g_ < 9 * b_]
+    if ungedeckt:
+        befunde.append(f"Bindung: in Epoche(n) {sorted(ungedeckt)} weniger als 90 % der beanspruchten Arbeit bezahlt")
+    if args.tor and frage_epochen and not bindung:
+        befunde.append("Bindung: Fragen ueber die Tuer, aber nie gebundene Arbeit gesehen")
+    # ⚑ Stufe 4, das Buch im Shard (2026-12-07): jedes Bündel aus dem Buch
+    #   der ersten Position, mit den Sitzungen aller Ortsdienste.
+    buendel_zeilen: list[tuple[str, int, int, int, int]] = []
+    abweisungen: collections.Counter = collections.Counter()
+    for k in [erzeuger] + miner:
+        datei = k.ordner / "ortsdienst.txt"
+        if not datei.exists():
+            continue
+        for z in datei.read_text(errors="replace").splitlines():
+            m = re.search(r"Bündel der Epoche (\d+): .*aus dem Buch (\d+) Segmente in (\d+) Sitzungen, eigene (\d+)", z)
+            if m:
+                buendel_zeilen.append((k.name, int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))))
+            elif "[myl-pod] Bündel:" in z or "nicht gebucht" in z:
+                grund = re.sub(r"\d+", "n", z.split("]", 1)[-1])[:90]
+                abweisungen[grund] += 1
+    fremd = [b for b in buendel_zeilen if b[2] > b[4]]
+    zeile = (f"Buch (Stufe 4): {len(buendel_zeilen)} Bündel aus dem Buch, davon {len(fremd)} mit Sitzungen eines anderen "
+             f"Ortsdienstes ({', '.join(f'{b[0]} e{b[1]} {b[2]}/{b[3]} S, eigene {b[4]}' for b in fremd[:6])}); "
+             f"Meldungen {dict(abweisungen.most_common(6))}")
+    melde(zeile)
+    bericht.append(zeile)
+    if args.tor and frage_epochen and not buendel_zeilen:
+        befunde.append("Buch: kein Bündel aus dem Buch eingereicht")
     if not args.zwillinge and frage_epochen and int(letzte.get("zurueckgehalten", 0)) == 0:
         befunde.append(f"ein Pod allein, aber nichts zurueckgehalten: {zeile}")
     # 📌 Auch der Luegner macht seine Gruppe unvollstaendig (sein Pod
@@ -2254,6 +2412,34 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
     zeile = (f"Erzeuger: {bauten} von {len(erzeugt)} Knoten bauten, je Knoten hoechstens {max(erzeugt.values(), default=0)}; "
              f"Zweigwechsel {len(wechsel)}, zurueckgenommen je Wechsel {dict(sorted(tiefen.items()))}; "
              f"Zweigsuche aufgegeben {dict(aufgegeben)}; aus der Zukunft {zukunft}; Doppelbelege {dict(doppelt)}")
+    melde(zeile)
+    bericht.append(zeile)
+    # ⚑ **Volle Warteschlangen je Weg** (NETWORKING 4.1, 2026-12-08): Der
+    #   Eilweg traegt Bloecke und Konsensrunden. Laeuft er unter Last voll,
+    #   hilft die Trennung nicht, und das soll hier stehen, nicht erst in
+    #   einer Gabel.
+    langsam = [z for k in [erzeuger] + miner for z in zeilen(k, "langsam")]
+    eilweg_voll = sum(1 for z in langsam if z.get("eilweg") is True)
+    zeile = (f"Volle Warteschlangen: gewoehnlicher Weg {len(langsam) - eilweg_voll}, Eilweg {eilweg_voll}, "
+             f"verworfen auf dem Eilweg {sum(int(z.get('uebrige', 0)) + int(z.get('vorrang', 0)) for z in langsam if z.get('eilweg') is True)}")
+    melde(zeile)
+    bericht.append(zeile)
+    # ⚑ **Kompaktbloecke** (NETWORKING 4.1, 2026-12-08): wie oft ein Knoten
+    #   Transaktionen eines Blocks nicht kannte, wie lange das Nachliefern
+    #   dauerte, und wie viele Bloecke nicht zusammenkamen.
+    knoten_alle = [erzeuger] + miner
+    fehlt = [z for k in knoten_alle for z in zeilen(k, "kompakt_fehlt")]
+    geliefert = [z for k in knoten_alle for z in zeilen(k, "kompakt_nachgeliefert")]
+    dauer = sorted(int(z.get("ms", 0)) for z in geliefert)
+    mitte = dauer[len(dauer) // 2] if dauer else 0
+    zeile = (f"Kompaktbloecke: Bloecke uebernommen {sum(len(zeilen(k, 'block_uebernommen')) for k in knoten_alle)}, "
+             f"mit Luecke {len(fehlt)} (fehlende Transaktionen {sum(int(z.get('fehlend', 0)) for z in fehlt)}), "
+             f"nachgeliefert {sum(1 for z in geliefert if z.get('vollstaendig') is True)} in Mitte {mitte} ms, hoechstens {dauer[-1] if dauer else 0} ms "
+             f"(davon aus dem Gossip {sum(1 for z in geliefert if z.get('quelle') == 'gossip')}); "
+             f"unvollstaendig {sum(1 for z in geliefert if z.get('vollstaendig') is not True)}, "
+             f"verfallen {sum(len(zeilen(k, 'kompakt_verfallen')) for k in knoten_alle)}, "
+             f"gescheitert {sum(len(zeilen(k, 'kompakt_gescheitert')) for k in knoten_alle)}, "
+             f"falsch {sum(len(zeilen(k, 'kompakt_falsch')) for k in knoten_alle)}")
     melde(zeile)
     bericht.append(zeile)
     if bauten < 2:
@@ -2620,6 +2806,10 @@ def main() -> int:
     p.add_argument("--saat", type=int, default=1)
     p.add_argument("--stoerer", action="store_true")
     p.add_argument("--arenen", type=int, help="MALLOC_ARENA_MAX fuer jeden zweiten Miner (Speichervergleich)")
+    p.add_argument("--gossip-warteschlange", type=int,
+                   help="Sendewarteschlange von Gossipsub je Verbindung fuer jeden zweiten Miner (Speichervergleich)")
+    p.add_argument("--gossip-alle", action="store_true",
+                   help="--gossip-warteschlange fuer alle Miner und den Erzeuger statt jeden zweiten")
     p.add_argument("--tor", action="store_true", help="Torknoten mit Tuer, Ortsdienst und einem Zahler mit Agent")
     p.add_argument("--getrennt", action="store_true",
                    help="getrennte Kenntnis: Gateway, Einstieg mit Ortsdienst, zwei Nutzer (mit --tor)")

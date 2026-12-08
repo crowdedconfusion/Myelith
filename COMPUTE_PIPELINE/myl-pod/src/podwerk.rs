@@ -41,7 +41,7 @@ use myl_types::latency_attest::PeerIdBytes;
 use myl_types::relais::{Podbild, Relaisantwort, Relaisfrage};
 
 use crate::coordinator::Coordinator;
-use crate::entsiegelung::Klartextwerk;
+use crate::entsiegelung::{Gebunden, Klartextwerk};
 use crate::shardweg::{Ausweis, Shardanfrage, Shardantwort, Shardweg, UeberDenKnoten};
 
 /// ⚑ **Der Rand vor dem Wechsel, in dem das Bündel eingereicht wird**
@@ -188,6 +188,26 @@ pub struct Podwerk {
     staende: Arc<Mutex<std::collections::BTreeMap<u32, Platz>>>,
     /// ⛔️ Fund 730: die Sitzungen, auf die niemand mehr wartet.
     abbrueche: Abbrueche,
+    /// ⚑ Davon die, deren Teil jemand bezahlt (2026-12-06,
+    /// [`Klartextwerk::abbrechen_bezahlt`]).
+    bezahlt_abgebrochen: Abbrueche,
+}
+
+/// ⚑ **Was ein Pod für einen Auftrag lieferte** (2026-12-06).
+#[derive(Debug)]
+struct Ausgang {
+    token: Vec<u32>,
+    segment: SegmentId,
+    /// Die Epoche des Koordinators, der rechnete (Fund 747).
+    epoche: u64,
+    pod_index: u32,
+    kennung: PodId,
+    /// Die Pässe, die dieser Lauf beansprucht.
+    durchlaeufe: u64,
+    /// Abgebrochen: was gerechnet war, noch nicht angehängt.
+    teil: Option<Vec<crate::coordinator::CompletedSegment>>,
+    /// ⚑ Abgebrochen, weil die Epoche endete (D5, Fund 726).
+    epochenende: bool,
 }
 
 /// Die Sitzungen, auf die niemand mehr wartet (Fund 730).
@@ -237,26 +257,10 @@ const DIFFERENZEN_JE_PAAR: usize = 4;
 /// erste Pod allein; ein Pod in Bereitschaft wird nie gewählt, solange es
 /// ein Paar gibt.
 pub fn paar_waehlen(bild: &Podbild, sitzung: u64) -> Option<(&myl_types::relais::Podeintrag, Option<&myl_types::relais::Podeintrag>)> {
-    let finden = |i: u32| bild.pods.iter().find(|p| p.pod_index == i);
-    let mut paare: Vec<(&myl_types::relais::Podeintrag, &myl_types::relais::Podeintrag)> = bild
-        .pods
-        .iter()
-        .filter_map(|p| p.zwilling.filter(|&z| z > p.pod_index).and_then(finden).map(|z| (p, z)))
-        .collect();
-    if paare.is_empty() {
-        return bild.pods.first().map(|p| (p, None));
-    }
-    paare.sort_by_key(|(p, _)| p.pod_index);
-    let mut h = <sha2::Sha256 as sha2::Digest>::new();
-    sha2::Digest::update(&mut h, b"myelith-paarwahl-v1");
-    for p in &bild.pods {
-        sha2::Digest::update(&mut h, p.kennung.as_bytes());
-    }
-    sha2::Digest::update(&mut h, sitzung.to_le_bytes());
-    let d = sha2::Digest::finalize(h);
-    let zahl = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
-    let (p, z) = paare[(zahl % paare.len() as u64) as usize];
-    Some((p, Some(z)))
+    // ⚑ Dieselbe Funktion wie Kette, Gateway und Mitglieder (Fund 746).
+    let (p, z) = myl_types::relais::paar_zulosen(&bild.paarglieder(), sitzung)?;
+    let finden = |i: u32| bild.pods.iter().find(|e| e.pod_index == i);
+    Some((finden(p.pod_index)?, z.and_then(|z| finden(z.pod_index))))
 }
 
 impl Podwerk {
@@ -290,7 +294,25 @@ impl Podwerk {
             })
             .map_err(|e| e.to_string())?;
         let haltemarken = haltemarken(&wortschatz);
-        Ok(Self { relais, ausweis, wortschatz, haltemarken, pipeline, deckel, staende, abbrueche: Arc::default() })
+        Ok(Self { relais, ausweis, wortschatz, haltemarken, pipeline, deckel, staende, abbrueche: Arc::default(), bezahlt_abgebrochen: Arc::default() })
+    }
+
+    /// Die Segmente einer Sitzung, die der Koordinator von `pod_index`
+    /// beansprucht, in ihrer Folge: was ins Bündel geht. Für Proben und
+    /// die Mitschrift eines Schnitts.
+    pub fn segmente_der_sitzung(&self, pod_index: u32, sitzung: u64) -> Vec<SegmentId> {
+        let Ok(platz) = self.platz(pod_index) else { return Vec::new() };
+        let Ok(g) = platz.read() else { return Vec::new() };
+        g.as_ref()
+            .map(|s| {
+                s.koordinator
+                    .completed_segments()
+                    .iter()
+                    .map(|c| c.id)
+                    .filter(|id| crate::coordinator::sitzung_und_position(id).0 == sitzung)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -336,8 +358,7 @@ fn podbild(relais: SocketAddr, ausweis: &Ausweis) -> Result<Podbild, String> {
 /// ⚑ Derselbe Stand wie das Bündel: die ersten `buendel.segmente` Segmente
 /// ([`Coordinator::kanonisch_bis`]). Was seither angehängt hat, gehört in
 /// kein Bündel dieser Epoche und nicht in die Ablage.
-fn spuren_ablegen(relais: SocketAddr, ausweis: &Ausweis, s: &Podstand, buendel: &myl_types::PoIBundle) {
-    let folge = s.koordinator.kanonisch_bis(buendel.segmente as usize);
+fn spuren_ablegen(relais: SocketAddr, ausweis: &Ausweis, s: &Podstand, buendel: &myl_types::PoIBundle, folge: &[crate::coordinator::CompletedSegment]) {
     let ablage = myl_types::Spurablage {
         epoche: buendel.epoch,
         pod: buendel.pod,
@@ -467,8 +488,11 @@ fn einreichen_wenn_faellig(
     // versucht es der nächste Blick wieder, wie bisher. Ist es abgegeben,
     // ist es eingereicht, auch wenn die Kette ablehnt: Ein zweiter Versuch
     // derselben Epoche fände dieselben Gründe.
-    let gebaut = s.koordinator.build_signed_poi_bundle().and_then(|b| Ok((borsh::to_vec(&b).map_err(|e| e.to_string())?, b)));
-    let (bytes, buendel) = match gebaut {
+    // ⚑ **Aus dem Buch der ersten Position** (Stufe 4, 2026-12-07): mit
+    //   allen gelieferten Sitzungen des Pods, auch denen anderer Ortsdienste;
+    //   jeder baut dasselbe.
+    let gebaut = s.koordinator.buendel_aus_dem_buch().and_then(|(b, folge)| Ok((borsh::to_vec(&b).map_err(|e| e.to_string())?, b, folge)));
+    let (bytes, buendel, folge) = match gebaut {
         Ok(x) => x,
         Err(f) => {
             s.eingereicht.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -479,17 +503,30 @@ fn einreichen_wenn_faellig(
     // ⚑ Stufe 2: Danach legt jedes Mitglied die Spuren ab, damit es auf die
     //   Stichprobe antworten kann, wenn sein Shard längst endete (Fund 680:
     //   nach dem Einreichen, nicht davor).
-    spuren_ablegen(relais, ausweis, s, &buendel);
+    // ⛔️ **Nicht nach einer Abweisung** (Fund 743, 2026-12-06): Im Podlauf
+    //   `kurz-g4` legte ein zweiter Ortsdienst, dessen Bündel die Kette mit
+    //   „für diesen Pod liegt schon ein Bündel vor“ abwies, seine Spuren
+    //   trotzdem ab, und Mitglieder lieferten später aus dieser Ablage. Kam
+    //   keine Antwort (Netz, Frist), ist offen, ob das Bündel in der Kette
+    //   steht; dann wird abgelegt, und das Lager wählt beim Liefern nach der
+    //   Wurzel der Kette.
+    let abgewiesen = matches!(antwort, Ok(Relaisantwort::Fehler(_)));
+    if !abgewiesen {
+        spuren_ablegen(relais, ausweis, s, &buendel, &folge);
+    }
     match antwort? {
         Relaisantwort::Erledigt(z) => {
             eprintln!(
-                "[myl-pod] Bündel der Epoche {}: {z} (unterschrieben und abgegeben in {} ms, {rest_bei_beginn} Blöcke vor dem Wechsel begonnen)",
+                "[myl-pod] Bündel der Epoche {}: {z} (unterschrieben und abgegeben in {} ms, {rest_bei_beginn} Blöcke vor dem Wechsel begonnen; aus dem Buch {} Segmente in {} Sitzungen, eigene {})",
                 s.epoche,
-                anfang.elapsed().as_millis()
+                anfang.elapsed().as_millis(),
+                buendel.segmente,
+                buendel.sitzungen.len(),
+                s.koordinator.segmentzahl()
             );
             // Die Blätter für einen Differenzbeweis nach dem Wechsel.
             if let Some(eintrag) = bild.pods.iter().find(|p| p.kennung == s.kennung) {
-                let (ausgaben, segmente) = s.koordinator.blaetter_bis(buendel.segmente as usize);
+                let (ausgaben, segmente) = crate::coordinator::blaetter_aus(&folge);
                 if let Ok(mut b) = buch.lock() {
                     b.insert(
                         (s.epoche, eintrag.pod_index),
@@ -705,7 +742,7 @@ fn ueber_pod(
     epoche: u64,
     pod: &myl_types::relais::Podeintrag,
     arbeit: Arbeit<'_>,
-) -> Result<(Vec<u32>, SegmentId, u64), String> {
+) -> Result<Ausgang, String> {
     let Arbeit { sitzung, eingabe, deckel, halt, abbruch, fluss } = arbeit;
     let passt = |g: &Option<Podstand>| g.as_ref().map(|s| (s.epoche, s.kennung)) == Some((epoche, pod.kennung));
     // Lesend, wenn der Pod schon steht; sonst schreibend besetzen und dann
@@ -772,13 +809,22 @@ fn ueber_pod(
     );
     let segment = lauf.letztes_segment.unwrap_or(SegmentId::new([0u8; 32]));
     s.koordinator.sitzung_abschliessen(sitzung);
-    Ok((token, segment, s.epoche))
+    let durchlaeufe = match &lauf.teil {
+        Some(t) => t.len() as u64,
+        None if token.is_empty() => 0,
+        None => myl_types::inferenzauftrag::preis(eingabe.len() as u64, token.len() as u64),
+    };
+    let epochenende = lauf.teil.is_some() && s.koordinator.ist_angehalten();
+    Ok(Ausgang { token, segment, epoche: s.epoche, pod_index: pod.pod_index, kennung: pod.kennung, durchlaeufe, teil: lauf.teil, epochenende })
 }
 
 impl Podwerk {
     /// Fund 730: Der Auftrag ist zu Ende; ein Abbruch für ihn ist erledigt.
     fn abbruch_vergessen(&self, sitzung: u64) {
         if let Ok(mut g) = self.abbrueche.lock() {
+            g.remove(&sitzung);
+        }
+        if let Ok(mut g) = self.bezahlt_abgebrochen.lock() {
             g.remove(&sitzung);
         }
     }
@@ -798,6 +844,11 @@ impl Podwerk {
     /// andere rechnet zu Ende und hängt an. 📌 Bis dahin begann der Zwilling
     /// erst nach der Antwort des ersten Pods: Er lag um einen Auftrag zurück,
     /// und was beim Einreichen noch lief, fehlte in seinem Bündel.
+    ///
+    /// ⚑ **Mit `zusage` nur in deren Pod und Epoche** (D5): Steht das Podbild
+    /// in einer anderen Epoche oder ist der kanonische Pod der Sitzung ein
+    /// anderer, wird nicht gerechnet. Bezahlt hat das Gateway genau diesen.
+    #[allow(clippy::too_many_arguments)]
     fn einmal(
         &self,
         bild: &Podbild,
@@ -806,11 +857,21 @@ impl Podwerk {
         eingabe: &[u32],
         deckel: u64,
         fluss: Option<&std::sync::Arc<crate::coordinator::Fluss<'static>>>,
-    ) -> Result<(Vec<u32>, SegmentId, u64), String> {
+        zusage: Option<(myl_types::ids::PodId, u64)>,
+    ) -> Result<Ausgang, String> {
         let (pod, zwilling) = paar_waehlen(bild, sitzung).ok_or("kein Pod in dieser Epoche")?;
+        if let Some((zpod, zepoche)) = zusage {
+            if bild.epoche != zepoche {
+                return Err(format!("die Zusage gilt für Epoche {zepoche}, nicht für {}", bild.epoche));
+            }
+            if pod.kennung != zpod {
+                return Err("die Zusage gilt einem anderen Pod".into());
+            }
+        }
         let Some(zwilling) = zwilling else {
             let arbeit = Arbeit { sitzung, eingabe, deckel, halt: &self.haltemarken, abbruch: &self.abbrueche, fluss: fluss.map(|f| &**f) };
-            return mit_neubesetzung(self.relais, ausweis, &self.platz(pod.pod_index)?, bild.epoche, pod, arbeit);
+            let a = mit_neubesetzung(self.relais, ausweis, &self.platz(pod.pod_index)?, bild.epoche, pod, arbeit)?;
+            return if a.teil.is_some() { self.schneiden(sitzung, eingabe.len() as u64, vec![a], zusage.is_some()) } else { Ok(a) };
         };
         let (senden, empfangen) = std::sync::mpsc::channel();
         for p in [pod, zwilling] {
@@ -831,16 +892,70 @@ impl Podwerk {
             }
         }
         drop(senden);
-        erste_antwort(empfangen)
+        // ⚑ Ein abgebrochener Teil (2026-12-06): Dann wird auf beide
+        //   gewartet und an der kürzeren Seite geschnitten.
+        let mut gesammelt = Vec::new();
+        let mut teil = false;
+        for a in empfangen.iter() {
+            teil |= a.as_ref().is_ok_and(|a| a.teil.is_some());
+            if !teil && a.as_ref().is_ok_and(|a| !a.token.is_empty()) {
+                return a;
+            }
+            gesammelt.push(a);
+        }
+        if teil {
+            return self.schneiden(sitzung, eingabe.len() as u64, gesammelt.into_iter().filter_map(Result::ok).collect(), zusage.is_some());
+        }
+        erste_antwort(gesammelt, |a: &Ausgang| !a.token.is_empty())
+    }
+
+    /// ⚑ **Der Schnitt eines abgebrochenen Laufs** (2026-12-06). Bezahlt der
+    /// Nutzer, was gerechnet war ([`Klartextwerk::abbrechen_bezahlt`]), gilt
+    /// die kürzere Seite der Zwillinge: Beide beanspruchen genau sie, ein
+    /// Zwilling, der schon zu Ende rechnete, wird darauf gekürzt, und die
+    /// Antwort hat die Token bis dorthin. Ihre Sitzungen gleichen sich so im
+    /// Bündel. Ohne Bezahler (die Leitung fiel einfach zu) gilt null: Dann
+    /// wird nichts beansprucht, wofür niemand zahlt.
+    ///
+    /// ⚑ **Am Epochenende eines gebundenen Laufs** (`gebunden`, D5) ebenso
+    /// die kürzere Seite: Das Gelieferte bezahlt der Nutzer Stück für Stück.
+    /// Ungebunden gilt dort null, und der Pod der neuen Epoche rechnet.
+    fn schneiden(&self, sitzung: u64, prompt: u64, mut ausgaenge: Vec<Ausgang>, gebunden: bool) -> Result<Ausgang, String> {
+        let epochenende = ausgaenge.iter().any(|a| a.epochenende);
+        let bezahlt = abgebrochen(&self.bezahlt_abgebrochen, sitzung) || (gebunden && epochenende);
+        let schnitt = if bezahlt { ausgaenge.iter().map(|a| a.durchlaeufe).min().unwrap_or(0) } else { 0 };
+        for a in &mut ausgaenge {
+            let Ok(platz) = self.platz(a.pod_index) else { continue };
+            let Ok(g) = platz.read() else { continue };
+            let Some(s) = g.as_ref().filter(|s| s.epoche == a.epoche && s.kennung == a.kennung) else { continue };
+            match a.teil.take() {
+                Some(t) => s.koordinator.teil_anhaengen(t, schnitt),
+                None if bezahlt && a.durchlaeufe > schnitt => {
+                    s.koordinator.sitzung_kuerzen(sitzung, schnitt);
+                }
+                None => {}
+            }
+            eprintln!("[myl-pod] Epoche {}, Pod {}: Sitzung {sitzung} abgebrochen, {schnitt} von {} Pässen beansprucht", a.epoche, a.pod_index, a.durchlaeufe);
+        }
+        let mut aus = ausgaenge.into_iter().max_by_key(|a| a.token.len()).ok_or("kein Pod antwortete")?;
+        aus.token.truncate(usize::try_from(crate::coordinator::token_zu_paessen(prompt, schnitt)).unwrap_or(usize::MAX));
+        aus.segment = match schnitt.checked_sub(1) {
+            Some(letzte) => crate::coordinator::segment_kennung(sitzung, letzte, prompt),
+            None => SegmentId::new([0u8; 32]),
+        };
+        aus.durchlaeufe = schnitt;
+        aus.teil = None;
+        aus.epochenende = epochenende;
+        Ok(aus)
     }
 }
 
 /// Die erste Antwort mit Token; kommt keine, die letzte ohne Fehler, sonst
 /// der letzte Fehler. Endet, sobald beide Seiten geantwortet haben.
-fn erste_antwort<T>(antworten: impl IntoIterator<Item = Result<(Vec<u32>, T, u64), String>>) -> Result<(Vec<u32>, T, u64), String> {
+fn erste_antwort<A>(antworten: impl IntoIterator<Item = Result<A, String>>, mit_token: impl Fn(&A) -> bool) -> Result<A, String> {
     let mut bisher = Err("kein Pod antwortete".to_string());
     for antwort in antworten {
-        if antwort.as_ref().is_ok_and(|a| !a.0.is_empty()) {
+        if antwort.as_ref().is_ok_and(&mit_token) {
             return antwort;
         }
         if bisher.is_err() || antwort.is_ok() {
@@ -865,9 +980,9 @@ fn mit_neubesetzung(
     epoche: u64,
     pod: &myl_types::relais::Podeintrag,
     arbeit: Arbeit<'_>,
-) -> Result<(Vec<u32>, SegmentId, u64), String> {
+) -> Result<Ausgang, String> {
     let ergebnis = ueber_pod(relais, ausweis, platz, epoche, pod, arbeit)?;
-    if !ergebnis.0.is_empty() || abgebrochen(arbeit.abbruch, arbeit.sitzung) || !podbild(relais, ausweis).is_ok_and(|neu| neu.epoche == epoche) {
+    if !ergebnis.token.is_empty() || ergebnis.teil.is_some() || abgebrochen(arbeit.abbruch, arbeit.sitzung) || !podbild(relais, ausweis).is_ok_and(|neu| neu.epoche == epoche) {
         return Ok(ergebnis);
     }
     if let Err(f) = neu_besetzen(relais, ausweis, platz, epoche, pod, arbeit.halt) {
@@ -878,7 +993,7 @@ fn mit_neubesetzung(
 
 impl Klartextwerk for Podwerk {
     fn rechne(&self, auftrag: &Inferenzauftrag, prompt: &[u8]) -> Inferenzantwort {
-        self.rechne_innen(auftrag, prompt, None)
+        self.rechne_innen(auftrag, prompt, None, &[], None).antwort(auftrag.sitzung)
     }
 
     fn rechne_mit_fluss(
@@ -887,7 +1002,23 @@ impl Klartextwerk for Podwerk {
         prompt: &[u8],
         fluss: std::sync::Arc<crate::coordinator::Fluss<'static>>,
     ) -> Inferenzantwort {
-        self.rechne_innen(auftrag, prompt, Some(fluss))
+        self.rechne_innen(auftrag, prompt, Some(fluss), &[], None).antwort(auftrag.sitzung)
+    }
+
+    fn rechne_gebunden(
+        &self,
+        auftrag: &Inferenzauftrag,
+        prompt: &[u8],
+        praefix: &[u32],
+        fluss: std::sync::Arc<crate::coordinator::Fluss<'static>>,
+        zusage: (myl_types::ids::PodId, u64),
+    ) -> Gebunden {
+        self.rechne_innen(auftrag, prompt, Some(fluss), praefix, Some(zusage))
+    }
+
+    fn token_gelten(&self, token: &[u32]) -> bool {
+        let n = self.wortschatz.groesse();
+        token.iter().all(|t| (*t as usize) < n)
     }
 
     fn prompt_token(&self, prompt: &[u8]) -> Option<u64> {
@@ -905,6 +1036,17 @@ impl Klartextwerk for Podwerk {
     /// Neubeginn im Pod der nächsten Epoche. 📌 Im langen Auftragslauf
     /// rechnete eine aufgegebene Runde 27 Minuten in den nächsten Auftrag
     /// hinein und wurde am Wechsel noch an den neuen Pod gegeben.
+    /// ⚑ **Wie [`Self::abbrechen`], und der Teil wird bezahlt**
+    /// (2026-12-06): Was bis hierher gerechnet ist, kommt als Antwort
+    /// zurück und wird beansprucht, bei Zwillingen bis zur kürzeren Seite
+    /// ([`Podwerk::schneiden`]).
+    fn abbrechen_bezahlt(&self, sitzung: u64) {
+        if let Ok(mut g) = self.bezahlt_abgebrochen.lock() {
+            g.insert(sitzung);
+        }
+        self.abbrechen(sitzung);
+    }
+
     fn abbrechen(&self, sitzung: u64) {
         if let Ok(mut g) = self.abbrueche.lock() {
             g.insert(sitzung);
@@ -932,23 +1074,34 @@ impl Klartextwerk for Podwerk {
 
 impl Podwerk {
     /// ⚑ Der Lauf eines Auftrags, mit oder ohne Flusssteuerung.
+    ///
+    /// ⚑ `praefix` kommt hinter den Prompt (Übergabe am Epochenrand, D5);
+    /// `zusage` bindet den Lauf an Pod und Epoche einer Freigabe, und dann
+    /// gibt es keinen Neubeginn im Pod einer späteren Epoche (Fund 649 gilt
+    /// nur ungebunden).
     fn rechne_innen(
         &self,
         auftrag: &Inferenzauftrag,
         prompt: &[u8],
         fluss: Option<std::sync::Arc<crate::coordinator::Fluss<'static>>>,
-    ) -> Inferenzantwort {
+        praefix: &[u32],
+        zusage: Option<(myl_types::ids::PodId, u64)>,
+    ) -> Gebunden {
         let sitzung = auftrag.sitzung;
         let abgelehnt = |grund: &str| {
             eprintln!("[myl-pod] abgelehnt: {grund}");
             Inferenzantwort::Abgelehnt { sitzung }
         };
         let Ok(text) = core::str::from_utf8(prompt) else {
-            return abgelehnt("kein UTF-8");
+            return Gebunden::Fertig(abgelehnt("kein UTF-8"));
         };
-        let eingabe: Vec<u32> = self.wortschatz.encode(text).iter().map(|t| *t as u32).collect();
+        let mut eingabe: Vec<u32> = self.wortschatz.encode(text).iter().map(|t| *t as u32).collect();
+        if !self.token_gelten(praefix) {
+            return Gebunden::Fertig(abgelehnt("ein Token des Präfixes liegt nicht im Wortschatz"));
+        }
+        eingabe.extend_from_slice(praefix);
         if eingabe.is_empty() {
-            return abgelehnt("leerer Prompt");
+            return Gebunden::Fertig(abgelehnt("leerer Prompt"));
         }
         // ⚑ **Der Hoechstbetrag, jetzt wo die Token gezaehlt sind** (Fund
         //   711): Kostet schon der Prompt mehr, wird nicht gerechnet, und die
@@ -959,49 +1112,71 @@ impl Podwerk {
         let prompt_token = eingabe.len() as u64;
         let Some(im_rahmen) = auftrag.neue_token_im_rahmen(prompt_token) else {
             eprintln!("[myl-pod] nicht gedeckt: {prompt_token} Prompt-Token, hoechstens {} Credits", auftrag.hoechstens);
-            return Inferenzantwort::Ungedeckt { sitzung, prompt_token };
+            return Gebunden::Fertig(Inferenzantwort::Ungedeckt { sitzung, prompt_token });
         };
         let ausweis = match self.ausweis.holen() {
             Ok(a) => a,
-            Err(f) => return abgelehnt(&f),
+            Err(f) => return Gebunden::Fertig(abgelehnt(&f)),
         };
         let deckel = u64::from(im_rahmen.min(self.deckel));
         let bild = match podbild(self.relais, &ausweis) {
             Ok(b) => b,
-            Err(f) => return abgelehnt(&f),
+            Err(f) => return Gebunden::Fertig(abgelehnt(&f)),
         };
-        let (mut token, mut segment, epoche) = match self.einmal(&bild, &ausweis, sitzung, &eingabe, deckel, fluss.as_ref()) {
+        let mut ausgang = match self.einmal(&bild, &ausweis, sitzung, &eingabe, deckel, fluss.as_ref(), zusage) {
             Ok(t) => t,
-            Err(f) => return abgelehnt(&f),
+            Err(f) => return Gebunden::Fertig(abgelehnt(&f)),
         };
+        // ⚑ **Der Nutzer brach ab und bezahlt, was gerechnet ist**
+        //   (2026-12-06): die Antwort bis zum Schnitt, auch ohne Token. Kein
+        //   Neubeginn im Pod der nächsten Epoche.
+        if abgebrochen(&self.bezahlt_abgebrochen, sitzung) {
+            self.abbruch_vergessen(sitzung);
+            return Gebunden::Fertig(self.ergebnis(sitzung, prompt_token, ausgang));
+        }
         // 📌 **Fund 649: ein Auftrag über die Epochengrenze.** Am Wechsel
         //    beenden die Knoten ihre Shards, auch mitten in einem Auftrag,
         //    und auch die Wiederholung des Koordinators trifft dann nur noch
         //    die alten Plätze. Kam kein Token und steht die Kette inzwischen
         //    in einer neuen Epoche, rechnet der Pod dieser Epoche den Auftrag
-        //    einmal neu.
-        if token.is_empty() && abgebrochen(&self.abbrueche, sitzung) {
+        //    einmal neu. ⚑ Fund 747: Die Antwort nennt dann dessen Epoche,
+        //    und bezahlt wird er.
+        if ausgang.token.is_empty() && abgebrochen(&self.abbrueche, sitzung) {
             self.abbruch_vergessen(sitzung);
-            return abgelehnt("niemand wartet mehr");
+            return Gebunden::Fertig(abgelehnt("niemand wartet mehr"));
         }
-        if token.is_empty() {
+        // ⚑ D5: gebunden kein Neubeginn; der Klient übergibt mit Präfix.
+        if ausgang.token.is_empty() && zusage.is_none() {
             if let Ok(neu) = podbild(self.relais, &ausweis) {
-                if neu.epoche != epoche {
-                    eprintln!("[myl-pod] Epoche {epoche} endete im Auftrag; der Pod der Epoche {} rechnet ihn neu", neu.epoche);
-                    match self.einmal(&neu, &ausweis, sitzung, &eingabe, deckel, fluss.as_ref()) {
-                        Ok((t, seg, _)) => {
-                            token = t;
-                            segment = seg;
-                        }
-                        Err(f) => return abgelehnt(&f),
+                if neu.epoche != ausgang.epoche {
+                    eprintln!("[myl-pod] Epoche {} endete im Auftrag; der Pod der Epoche {} rechnet ihn neu", ausgang.epoche, neu.epoche);
+                    match self.einmal(&neu, &ausweis, sitzung, &eingabe, deckel, fluss.as_ref(), None) {
+                        Ok(a) => ausgang = a,
+                        Err(f) => return Gebunden::Fertig(abgelehnt(&f)),
+                    }
+                    if abgebrochen(&self.bezahlt_abgebrochen, sitzung) {
+                        self.abbruch_vergessen(sitzung);
+                        return Gebunden::Fertig(self.ergebnis(sitzung, prompt_token, ausgang));
                     }
                 }
             }
         }
         self.abbruch_vergessen(sitzung);
-        if token.is_empty() {
-            return abgelehnt("der Pod lieferte kein Token");
+        // ⚑ D5: Die Epoche endete im gebundenen Lauf. Geliefert wird, was
+        //   beansprucht ist; der Klient übergibt mit Präfix.
+        if zusage.is_some() && ausgang.epochenende {
+            eprintln!("[myl-pod] Epoche {} endete in Sitzung {sitzung} nach {} Token; Übergabe mit Präfix", ausgang.epoche, ausgang.token.len());
+            return Gebunden::Epochenende(ausgang.token);
         }
+        if ausgang.token.is_empty() {
+            return Gebunden::Fertig(abgelehnt("der Pod lieferte kein Token"));
+        }
+        Gebunden::Fertig(self.ergebnis(sitzung, prompt_token, ausgang))
+    }
+
+    /// Die Antwort aus einem Ausgang.
+    fn ergebnis(&self, sitzung: u64, prompt_token: u64, ausgang: Ausgang) -> Inferenzantwort {
+        let Ausgang { token, segment, epoche, durchlaeufe, .. } = ausgang;
         // ⚑ Der Text ohne die Endmarke (Fund 702): Sie sagt, dass die Antwort
         //   zu Ende ist, und gehört nicht zu ihr. Die Token behalten sie, denn
         //   sie ist gerechnet und wird abgerechnet wie jedes andere.
@@ -1010,7 +1185,7 @@ impl Podwerk {
             _ => token.len(),
         };
         let ausgabe: Vec<usize> = token[..ende].iter().map(|t| *t as usize).collect();
-        Inferenzantwort::Ergebnis { sitzung, text: self.wortschatz.decode(&ausgabe), token, segment, prompt_token }
+        Inferenzantwort::Ergebnis { sitzung, text: self.wortschatz.decode(&ausgabe), token, segment, prompt_token, epoche, durchlaeufe }
     }
 
 }
@@ -1122,17 +1297,18 @@ mod tests {
         let mit = |t: u32| Ok((vec![t], (), 7u64));
         let leer = || Ok((Vec::new(), (), 7u64));
         let fehler = |f: &str| Err(f.to_string());
-        assert_eq!(erste_antwort([mit(1), mit(2)]), mit(1));
-        assert_eq!(erste_antwort([fehler("a"), mit(2)]), mit(2));
-        assert_eq!(erste_antwort([leer(), mit(2)]), mit(2));
+        let t = |a: &(Vec<u32>, (), u64)| !a.0.is_empty();
+        assert_eq!(erste_antwort([mit(1), mit(2)], t), mit(1));
+        assert_eq!(erste_antwort([fehler("a"), mit(2)], t), mit(2));
+        assert_eq!(erste_antwort([leer(), mit(2)], t), mit(2));
         // Nach der ersten mit Token liest niemand mehr.
         let mut gelesen = 0;
         let folge = [mit(1), mit(2), mit(3)].into_iter().inspect(|_| gelesen += 1);
-        assert_eq!(erste_antwort(folge), mit(1));
+        assert_eq!(erste_antwort(folge, t), mit(1));
         assert_eq!(gelesen, 1);
-        assert_eq!(erste_antwort([fehler("a"), leer()]), leer());
-        assert_eq!(erste_antwort([leer(), fehler("b")]), leer());
-        assert_eq!(erste_antwort([fehler("a"), fehler("b")]), fehler("b"));
-        assert!(erste_antwort(Vec::<Result<(Vec<u32>, (), u64), String>>::new()).is_err());
+        assert_eq!(erste_antwort([fehler("a"), leer()], t), leer());
+        assert_eq!(erste_antwort([leer(), fehler("b")], t), leer());
+        assert_eq!(erste_antwort([fehler("a"), fehler("b")], t), fehler("b"));
+        assert!(erste_antwort(Vec::<Result<(Vec<u32>, (), u64), String>>::new(), t).is_err());
     }
 }

@@ -31,7 +31,7 @@
 
 use std::sync::Mutex;
 
-use myl_siegel::{Endpunkt, Epochenpunkt, Epochenschluessel, Gegenpunkte, Kapselpunkt, Sitzungen, Umschlag};
+use myl_siegel::{Endpunkt, Epochenschluessel, Gegenpunkte, Sitzungen, Umschlag};
 use myl_types::ids::{EpochId, PodId};
 use myl_types::inferenzauftrag::{Inferenzantwort, Inferenzauftrag, MAX_NEUE_TOKEN};
 use myl_types::ortsleitung::{Ortsantwort, Ortsfrage};
@@ -115,7 +115,7 @@ pub struct Ortsweg {
     /// die Kette die zweite Abbuchung als Wiedereinreichung ab. Der
     /// Zähler beginnt bei eins, weil null der Anfangswert im Zustand
     /// ist.
-    abrechnungsnummer: std::sync::atomic::AtomicU64,
+    abrechnungsnummer: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Wohin die Credits gehen: das Konto dieses Betreibers.
     ///
     /// ⚑ **Er muss in der Positivliste des Kontrakts stehen**, sonst
@@ -184,7 +184,7 @@ impl Ortsweg {
             ankuendigung: Mutex::new(None),
             angekuendigt: Mutex::new(None),
             abrechnung: None,
-            abrechnungsnummer: std::sync::atomic::AtomicU64::new(1),
+            abrechnungsnummer: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
             empfaenger,
             einmal: crate::einmal::Einmal::default(),
         }
@@ -321,17 +321,14 @@ impl Ortsweg {
             endpunkt,
             punkt,
             kapselpunkt,
+            pruefschluessel,
         }) = self.anschluss.frage(&Ortsfrage::Gegenstelle).await
         else {
             return None;
         };
-        let roh: [u8; myl_siegel::KAPSELPUNKT_LEN] = kapselpunkt.try_into().ok()?;
         let paar = (
             Endpunkt::aus_bytes(endpunkt),
-            Gegenpunkte {
-                punkt: Epochenpunkt::aus_bytes(punkt),
-                kapselpunkt: Kapselpunkt::aus_bytes(roh),
-            },
+            Gegenpunkte::aus_roh(punkt, &kapselpunkt, &pruefschluessel)?,
         );
         if let Ok(mut g) = self.shard.lock() {
             *g = Some(paar.clone());
@@ -358,6 +355,107 @@ impl Ortsweg {
     }
 }
 
+/// ⚑ **Was die Tür zum Abbuchen eines Laufs braucht** (2026-12-06), ohne
+/// sich selbst: Abgebucht wird in der Rechnung, auch wenn niemand mehr
+/// wartet ([`crate::einmal::Einmal::holen`]).
+#[derive(Clone)]
+struct Abbuchung {
+    kanal: tokio::sync::mpsc::UnboundedSender<myl_consensus::block::Anweisung>,
+    nummern: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    abschrift: Option<crate::tuer::Kontraktabschrift>,
+    empfaenger: myl_types::ids::Address,
+    sitzung_id: myl_types::ids::SitzungId,
+    sitzung: u64,
+    vollmacht: myl_types::vollmacht::Vollmacht,
+    hoechstens: u64,
+    /// Die Epoche, in der die Anfrage begann (Fund 745): der Rückfall, wenn
+    /// die Antwort keine Epoche mit Pod nennt.
+    epoche_der_arbeit: Option<u64>,
+}
+
+/// ⚑ **Der Betrag einer Antwort** (2026-12-06), in Credits, ein Credit je
+/// Vorwärtspass (Fund 711): was der Pod beansprucht (`durchlaeufe`), bei
+/// einer fertigen Antwort ohne diese Angabe Prompt und Ausgabe nach
+/// [`myl_types::inferenzauftrag::preis`]. Nie über der Zusage der Tür.
+/// Null, wenn nichts gerechnet ist: dann wird nicht abgebucht.
+pub fn betrag_der_antwort(prompt_token: u64, neue_token: u64, durchlaeufe: u64, hoechstens: u64) -> u64 {
+    let betrag = match (durchlaeufe, neue_token) {
+        (0, 0) => 0,
+        (0, n) => myl_types::inferenzauftrag::preis(prompt_token, n),
+        (d, _) => d,
+    };
+    betrag.min(hoechstens)
+}
+
+impl Abbuchung {
+    /// ⚑ **Erst wenn gerechnet wurde, wird abgebucht**, und dann genau
+    /// einmal je Rechnung. Wer vorher bucht, kassiert für eine Anfrage, die
+    /// scheitern kann; wer gar nicht bucht, verschenkt jede. Liefert den
+    /// Betrag.
+    fn abbuchen(&self, antwort: &Ortsantwort) -> u64 {
+        let Ortsantwort::Inferenz(Inferenzantwort::Ergebnis { prompt_token, token, epoche, durchlaeufe, .. }) = antwort else {
+            return 0;
+        };
+        // ⚑ **Ein Vorwärtspass, ein Credit** (Fund 711, Entscheidung des
+        //   Projektinhabers vom 2026-11-17). **Nie über der Zusage der
+        //   Tür:** Sie ist geprüft; was darüber ginge, nähme die Kette nicht
+        //   an. Der Pod hält sie ein; die Klammer hier fängt einen Shard,
+        //   der falsch zählt, auf Kosten des Betreibers und nicht des
+        //   Nutzers. 📌 Bis zum 2026-11-17 zahlte ein Agent mit langem
+        //   Kontext rund ein Fünfundzwanzigstel seiner Rechenarbeit.
+        let betrag = betrag_der_antwort(*prompt_token, token.len() as u64, *durchlaeufe, self.hoechstens);
+        if betrag == 0 {
+            return 0;
+        }
+        let nummer = self.nummern.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let vorhaben = myl_types::sitzung::Vorhaben {
+            sitzung: self.sitzung_id,
+            handelnder: myl_types::ids::Address::aus_schluessel(&self.vollmacht.agent),
+            waehrung: myl_types::sitzung::Waehrung::Credits,
+            betrag,
+            empfaenger: self.empfaenger,
+            // ⚑ Der Beweis, dass dieser Knoten auf der Liste steht, kommt
+            //   mit der Vollmacht vom Inhaber (J1); fehlt er, weist die Kette
+            //   die Abbuchung ab.
+            empfaenger_beweis: self.vollmacht.empfaengerbeweis(&self.empfaenger),
+            bestaetigt_ausgeliefert: false,
+            nummer,
+        };
+        if let Some(a) = &self.abschrift {
+            a.vormerken(vorhaben.sitzung, vorhaben.nummer, vorhaben.betrag);
+        }
+        // ⚑ **Gebunden an Epoche, Pod und Sitzung** (Fund 745 und 746): Nur
+        //   so zählt die Zahlung für den Pod, der gerechnet hat, und nur
+        //   bezahlte Arbeit wird gutgeschrieben. ⚑ Fund 747: die Epoche des
+        //   Koordinators, der geliefert hat, wenn sie nach der liegt, in der
+        //   die Anfrage begann (am Wechsel rechnet der Pod der neuen Epoche
+        //   neu); sonst diese. Ein Werk ohne Pod nennt null. Nennt die
+        //   Abschrift keinen Pod, wird trotzdem abgebucht, ohne Bindung: Der
+        //   Nutzer hat bekommen, wofür er zahlt.
+        let epoche = match self.epoche_der_arbeit {
+            Some(beginn) if *epoche > beginn => *epoche,
+            Some(beginn) => beginn,
+            None => *epoche,
+        };
+        let gebunden = self.abschrift.as_ref().and_then(|a| a.kanonischer_pod(epoche, self.sitzung).map(|pod| (epoche, pod)));
+        let vollmacht = Some(self.vollmacht.clone());
+        // ⚑ Eine Zeile je Abbuchung (2026-12-07), ohne Inhalt der Anfrage:
+        //   Belegt im Netzlauf, dass ein abgebrochener Lauf bezahlt wird.
+        eprintln!(
+            "myl-node: abgebucht Sitzung {}: {betrag} Credits, Epoche {epoche}, {} Paesse, {} Token, {}",
+            self.sitzung,
+            durchlaeufe,
+            token.len(),
+            if gebunden.is_some() { "gebunden" } else { "ohne Pod" }
+        );
+        let _ = self.kanal.send(match gebunden {
+            Some((epoche, pod)) => myl_consensus::block::Anweisung::SitzungAusgebenFuer { vorhaben, vollmacht, epoche, pod, sitzung: self.sitzung },
+            None => myl_consensus::block::Anweisung::SitzungAusgeben { vorhaben, vollmacht },
+        });
+        betrag
+    }
+}
+
 /// Sagt, wo der Rechenweg endete, und gibt nichts zurück.
 fn gescheitert<T>(grund: &str, epoche: EpochId) -> Result<T, myl_gateway::oai::Rechenfehler> {
     eprintln!("myl-node: Rechenweg in Epoche {}: {grund}", epoche.0);
@@ -378,6 +476,10 @@ impl myl_gateway::oai::Rechenweg for Ortsweg {
         // 📌 **Jeder Abbruch sagt, wo** (2026-10-26). Die Tür meldet nur
         // „kein Pod hat gerechnet"; ohne diese Zeilen war im Torlauf nicht
         // zu sehen, an welcher der fünf Stellen der Weg endete.
+        // ⚑ **Die Epoche der Arbeit** (Fund 745), bevor gerechnet wird:
+        //   auf sie bucht die Abrechnung, auch wenn sie erst nach dem Wechsel
+        //   die Kette erreicht.
+        let epoche_der_arbeit = self.abschrift.as_ref().map(|a| a.epoche().0);
         if !self.sicherstellen_angekuendigt().await {
             return gescheitert("der Shard nahm die Ankuendigung nicht an", self.epoche());
         }
@@ -430,13 +532,46 @@ impl myl_gateway::oai::Rechenweg for Ortsweg {
         //   geht nur einmal auf (das Fenster gegen Wiedereinspielung), und
         //   wer auf dieselbe Rechnung wartet, bekommt das Geöffnete.
         let (sitzungen, pod) = (std::sync::Arc::clone(&self.sitzungen), self.pod);
+        // ⚑ **Abgebucht wird in der Rechnung, nicht beim Wartenden**
+        //   (2026-12-06): auch was fertig wird, nachdem der Nutzer ging, und
+        //   was bis zu seinem Abbruch gerechnet war. Nur was der Pod nicht
+        //   abschliessen konnte, kostet nichts: Dann beansprucht er auch
+        //   nichts.
+        let abbuchung = self.abrechnung.clone().map(|kanal| Abbuchung {
+            kanal,
+            nummern: std::sync::Arc::clone(&self.abrechnungsnummer),
+            abschrift: self.abschrift.clone(),
+            empfaenger: self.empfaenger,
+            sitzung_id: auftrag.sitzung_id,
+            sitzung: auftrag.sitzung,
+            vollmacht: auftrag.vollmacht.clone(),
+            hoechstens: auftrag.hoechstens,
+            epoche_der_arbeit,
+        });
+        let sitzung = auftrag.sitzung;
         let geholt = self
             .einmal
-            .holen(schluessel, crate::ortsklient::TUERFRIST, move || async move {
-                anschluss
-                    .frage_fuer_einen_lauf(&Ortsfrage::Inferenz(inferenz))
-                    .await
-                    .map(|a| (zusage_des_laufs, antwort_oeffnen(&sitzungen, pod, gegenstelle, &punkte, a)))
+            .holen(schluessel, crate::ortsklient::TUERFRIST, move |abbruch| async move {
+                let frage = Ortsfrage::Inferenz(inferenz);
+                let lauf = anschluss.frage_fuer_einen_lauf(&frage);
+                tokio::pin!(lauf);
+                let antwort = tokio::select! {
+                    a = &mut lauf => a,
+                    // ⚑ Niemand wartet mehr (Fund 730): ausdrücklich
+                    //   abbrechen, und was bis hierher gerechnet ist, kommt
+                    //   auf der Leitung des Laufs zurück und wird bezahlt.
+                    () = abbruch.notified() => {
+                        let _ = anschluss.frage(&Ortsfrage::Abbrechen { sitzung }).await;
+                        lauf.await
+                    }
+                };
+                antwort.map(|a| {
+                    let a = antwort_oeffnen(&sitzungen, pod, gegenstelle, &punkte, a);
+                    if let Some(b) = &abbuchung {
+                        b.abbuchen(&a);
+                    }
+                    (zusage_des_laufs, a)
+                })
             })
             .await;
         let (zusage_des_laufs, antwort) = match geholt {
@@ -486,46 +621,6 @@ impl myl_gateway::oai::Rechenweg for Ortsweg {
                 return gescheitert(&format!("der Shard rechnete nicht: {andere:?}"), self.epoche());
             }
         };
-        // ⚑ **Erst wenn gerechnet wurde, wird abgebucht.** Wer vorher
-        // bucht, kassiert für eine Anfrage, die scheitern kann; wer gar
-        // nicht bucht, verschenkt jede.
-        if let Some(kanal) = &self.abrechnung {
-            let e = &ergebnis;
-            let nummer = self
-                .abrechnungsnummer
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let vorhaben = myl_types::sitzung::Vorhaben {
-                sitzung: auftrag.sitzung_id,
-                handelnder: myl_types::ids::Address::aus_schluessel(&auftrag.vollmacht.agent),
-                waehrung: myl_types::sitzung::Waehrung::Credits,
-                // ⚑ **Ein Vorwärtspass, ein Credit** (Fund 711, Entscheidung
-                // des Projektinhabers vom 2026-11-17): Prompt und Ausgabe,
-                // so wie der Pod sie als vTFE beansprucht, und mindestens
-                // einer. **Nie über der Zusage der Tür:** Sie ist geprüft;
-                // was darüber ginge, nähme die Kette nicht an. Der Pod hält
-                // sie ein; die Klammer hier fängt einen Shard, der falsch
-                // zählt, auf Kosten des Betreibers und nicht des Nutzers.
-                //
-                // 📌 Bis zum 2026-11-17 stand hier `neue_token.max(1)`: Ein
-                // Agent mit langem Kontext zahlte rund ein
-                // Fünfundzwanzigstel seiner Rechenarbeit.
-                betrag: myl_types::inferenzauftrag::preis(e.prompt_token, e.neue_token).min(auftrag.hoechstens).max(1),
-                empfaenger: self.empfaenger,
-                // ⚑ Der Beweis, dass dieser Knoten auf der Liste steht,
-                //   kommt mit der Vollmacht vom Inhaber (J1); fehlt er,
-                //   weist die Kette die Abbuchung ab.
-                empfaenger_beweis: auftrag.vollmacht.empfaengerbeweis(&self.empfaenger),
-                bestaetigt_ausgeliefert: false,
-                nummer,
-            };
-            if let Some(a) = &self.abschrift {
-                a.vormerken(vorhaben.sitzung, vorhaben.nummer, vorhaben.betrag);
-            }
-            let _ = kanal.send(myl_consensus::block::Anweisung::SitzungAusgeben {
-                vorhaben,
-                vollmacht: Some(auftrag.vollmacht.clone()),
-            });
-        }
         Ok(ergebnis)
     }
 
@@ -677,4 +772,18 @@ mod tests {
         assert!(!super::an_der_zusage_gekuerzt(6_903, 483, lauf + 29), "gegen die groessere Zusage gemessen");
         assert!(!super::an_der_zusage_gekuerzt(6_903, 482, lauf), "ein Token vor der Grenze ist nicht gekuerzt");
     }
+
+    /// ⚑ **Der Betrag einer Antwort** (2026-12-06): die Pässe, die der Pod
+    /// beansprucht, auch für einen abgebrochenen Teil des Prompts; ohne diese
+    /// Angabe der Preis aus Prompt und Ausgabe; nie über der Zusage. ⛔️ Ohne
+    /// Gerechnetes nichts.
+    #[test]
+    fn der_betrag_folgt_den_paessen() {
+        assert_eq!(super::betrag_der_antwort(10, 4, 13, 100), 13, "fertig: die Pässe");
+        assert_eq!(super::betrag_der_antwort(10, 0, 6, 100), 6, "im Prompt abgebrochen: was gerechnet war");
+        assert_eq!(super::betrag_der_antwort(10, 4, 0, 100), 13, "ohne Angabe: der Preis");
+        assert_eq!(super::betrag_der_antwort(10, 4, 13, 8), 8, "nie über der Zusage");
+        assert_eq!(super::betrag_der_antwort(10, 0, 0, 100), 0, "nichts gerechnet, nichts abgebucht");
+    }
 }
+

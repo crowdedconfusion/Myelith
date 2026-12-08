@@ -3,7 +3,8 @@
 //! Kombination der Behaviours für Phase 1:
 //! - **Gossipsub** — Nachrichtenaustausch (Topics ab Punkt 1.3,
 //!   Validierung ab Punkt 1.4), signierte Nachrichten
-//!   (`MessageAuthenticity::Signed`).
+//!   (`MessageAuthenticity::Signed`). Zweimal: der gewoehnliche Weg und der
+//!   Eilweg fuer Bloecke und Konsensrunden (Punkt 4.1).
 //! - **Kademlia-DHT** — Peer-Discovery (Punkt 1.2), unter dem
 //!   Myelith-eigenen Protokoll-Namen [`crate::discovery::KAD_PROTOCOL`].
 //! - **Identify** — Protokoll-/Agent-Version und Adressen-Austausch
@@ -44,7 +45,10 @@ use libp2p::{
     StreamProtocol, Swarm, SwarmBuilder,
 };
 
-use crate::config::{NetConfig, AGENT_VERSION, MAX_GOSSIP_MESSAGE_BYTES, PROTOCOL_VERSION};
+use crate::config::{
+    NetConfig, AGENT_VERSION, EILWEG_PROTOKOLL, EILWEG_WARTESCHLANGE, MAX_GOSSIP_MESSAGE_BYTES, PROTOCOL_VERSION,
+};
+use crate::gossip::GossipTopic;
 use crate::discovery::KAD_PROTOCOL;
 use crate::identity::NodeIdentity;
 use crate::limits::Adressvielfalt;
@@ -74,7 +78,14 @@ pub struct MylBehaviour {
     pub grenzen: connection_limits::Behaviour,
     /// Herkunftsgrenze: eingehende Verbindungen je Adressbereich.
     pub adressvielfalt: Adressvielfalt,
+    /// Der gewoehnliche Weg: Transaktionen, Buendel, Atteste und alles
+    /// uebrige ausser dem Eilweg.
     pub gossipsub: gossipsub::Behaviour,
+    /// ⚑ **Der Eilweg** ([`crate::config::EILWEG_PROTOKOLL`],
+    /// NETWORKING 4.1): Bloecke und Konsensrunden in einer eigenen
+    /// Gossipsub-Instanz, mit eigener Warteschlange je Verbindung. Welches
+    /// Topic wohin gehoert, sagt [`crate::gossip::GossipTopic::eilig`].
+    pub eilweg: gossipsub::Behaviour,
     pub kad: kad::Behaviour<kad::store::MemoryStore>,
     pub identify: identify::Behaviour,
     pub ping: ping::Behaviour,
@@ -100,6 +111,63 @@ pub struct MylBehaviour {
     pub mdns: Toggle<mdns::tokio::Behaviour>,
 }
 
+impl MylBehaviour {
+    /// Die Gossipsub-Instanz, ueber die ein Topic geht (Eilweg oder
+    /// gewoehnlicher Weg).
+    pub fn gossip_fuer(&mut self, topic: GossipTopic) -> &mut gossipsub::Behaviour {
+        if topic.eilig() {
+            &mut self.eilweg
+        } else {
+            &mut self.gossipsub
+        }
+    }
+
+    /// Wie [`Self::gossip_fuer`], nur lesend.
+    pub fn gossip_von(&self, topic: GossipTopic) -> &gossipsub::Behaviour {
+        if topic.eilig() {
+            &self.eilweg
+        } else {
+            &self.gossipsub
+        }
+    }
+}
+
+/// Baut eine Gossipsub-Instanz; `protokoll` `None` heisst die Protokollnamen
+/// der Bibliothek (bis Fassung 1.3), sonst genau dieser Name in Fassung 1.1.
+///
+/// - `max_transmit_size`: hartes Transport-Groessenlimit.
+/// - `validate_messages()`: Nachrichten werden gehalten, bis die
+///   Validierung (Punkt 1.4, `validation::report`) sie freigibt; nichts
+///   Ungueltiges wird weiterverbreitet.
+/// - `ValidationMode::Strict`: jede Nachricht muss einen gueltigen Absender
+///   mit Signatur tragen; unsignierte oder imitierte Nachrichten scheitern
+///   auf Protokollebene.
+/// - Peer-Scoring (Punkt 4.3): begrenzt, was eine Verbindung dem Angreifer
+///   nuetzt, nachdem `connection_limits` begrenzt hat, wie viele er bekommt.
+///   Begruendung der Werte in `crate::scoring`.
+fn baue_gossip(
+    identity: &NodeIdentity,
+    protokoll: Option<&'static str>,
+    warteschlange: usize,
+) -> Result<gossipsub::Behaviour, Box<dyn std::error::Error + Send + Sync>> {
+    let mut bauplan = gossipsub::ConfigBuilder::default();
+    bauplan
+        .max_transmit_size(MAX_GOSSIP_MESSAGE_BYTES)
+        .validate_messages()
+        .validation_mode(gossipsub::ValidationMode::Strict)
+        .connection_handler_queue_len(warteschlange.max(1));
+    if let Some(name) = protokoll {
+        bauplan.protocol_id(name, gossipsub::Version::V1_1);
+    }
+    let gossip_config = bauplan.build().map_err(|e| format!("Gossipsub-Konfiguration fehlgeschlagen: {}", e))?;
+    let mut gossip = gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Signed(identity.keypair().clone()), gossip_config)
+        .map_err(|e| format!("Gossipsub-Verhalten fehlgeschlagen: {}", e))?;
+    gossip
+        .with_peer_score(scoring::standard_parameter(), scoring::standard_schwellen())
+        .map_err(|e| format!("Gossipsub-Peer-Scoring fehlgeschlagen: {}", e))?;
+    Ok(gossip)
+}
+
 /// Baut den Swarm aus Identität und Konfiguration.
 ///
 /// Führt kein `listen_on` aus — das entscheidet der Aufruufer (Tests
@@ -108,32 +176,8 @@ pub fn build_swarm(
     identity: &NodeIdentity,
     config: &NetConfig,
 ) -> Result<Swarm<MylBehaviour>, Box<dyn std::error::Error + Send + Sync>> {
-    // Gossipsub-Konfiguration:
-    // - `max_transmit_size`: hartes Transport-Größenlimit.
-    // - `validate_messages()`: Nachrichten werden gehalten, bis die
-    //   Validierung (Punkt 1.4, `validation::report`) sie freigibt —
-    //   nichts Ungültiges wird weiterverbreitet.
-    // - `ValidationMode::Strict`: jede Nachricht muss einen gültigen
-    //   Absender mit Signatur tragen — unsignierte/imitierte
-    //   Nachrichten scheitern auf Protokollebene.
-    let gossipsub_config = gossipsub::ConfigBuilder::default()
-        .max_transmit_size(MAX_GOSSIP_MESSAGE_BYTES)
-        .validate_messages()
-        .validation_mode(gossipsub::ValidationMode::Strict)
-        .build()
-        .map_err(|e| format!("Gossipsub-Konfiguration fehlgeschlagen: {}", e))?;
-    let mut gossipsub = gossipsub::Behaviour::new(
-        gossipsub::MessageAuthenticity::Signed(identity.keypair().clone()),
-        gossipsub_config,
-    )
-    .map_err(|e| format!("Gossipsub-Verhalten fehlgeschlagen: {}", e))?;
-
-    // Peer-Scoring (Punkt 4.3): begrenzt, was eine Verbindung dem
-    // Angreifer nützt, nachdem `connection_limits` begrenzt hat, wie
-    // viele er bekommt. Begründung der Werte in `crate::scoring`.
-    gossipsub
-        .with_peer_score(scoring::standard_parameter(), scoring::standard_schwellen())
-        .map_err(|e| format!("Gossipsub-Peer-Scoring fehlgeschlagen: {}", e))?;
+    let gossipsub = baue_gossip(identity, None, config.gossip_warteschlange)?;
+    let eilweg = baue_gossip(identity, Some(EILWEG_PROTOKOLL), EILWEG_WARTESCHLANGE)?;
 
     // Kademlia unter eigenem Protokoll-Namen (Protokoll-Isolation,
     // kein Mitsprechen in fremden Kademlia-Netzen auf demselben Port).
@@ -206,6 +250,7 @@ pub fn build_swarm(
                 grenzen,
                 adressvielfalt,
                 gossipsub,
+                eilweg,
                 kad,
                 identify,
                 ping,

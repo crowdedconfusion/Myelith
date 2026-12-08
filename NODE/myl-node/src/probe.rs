@@ -118,7 +118,8 @@ impl Probe {
     pub fn topic(&self) -> Option<GossipTopic> {
         match self {
             Probe::Netz | Probe::Nachrichtenfluss => None,
-            Probe::Blockkette => Some(GossipTopic::Blocks),
+            // ⚑ Volle Knoten empfangen Bloecke kompakt (NETWORKING 4.1).
+            Probe::Blockkette => Some(GossipTopic::Kompaktbloecke),
             Probe::PoiBuendel => Some(GossipTopic::PoiBundles),
             Probe::Challenge => Some(GossipTopic::Challenges),
             Probe::Transaktion => Some(GossipTopic::Transactions),

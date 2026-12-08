@@ -567,10 +567,19 @@ pub struct LedgerState {
     /// mehr schlachtbar.
     pub doppelbelege: crate::sammlung::Sammlung<(Address, u8, u64), crate::transitions::Doppelbuchung>,
 
-    /// ⚑ **Der Grundpreis je Byte** (2026-10-27, Festlegung des
-    /// Projektinhabers, G1): wandert je Block um höchstens ein Achtel um das
-    /// Ziel und fällt nie unter den Boden des Netzes. Die Kette setzt ihn.
-    pub grundpreis_je_byte: u64,
+    /// ⚑ **Der Grundpreis je Gebühreneinheit, in Tausendsteln** eines
+    /// Kleinstbetrags (2026-10-27, Festlegung des Projektinhabers, G1; in
+    /// Tausendsteln seit dem 2026-12-08, `myl_consensus::block::PREIS_TEILE`):
+    /// fällt nie unter den Boden des Netzes. Die Kette setzt ihn nach jedem
+    /// Block aus [`Self::grundpreis_ueberschuss`]. Ein Stand von vorher (1 je
+    /// Einheit) hebt der erste Block auf den Boden (1 000).
+    pub grundpreis_milli: u64,
+
+    /// ⚑ **Der Überschuss über dem Ziel**, aus dem der Grundpreis folgt
+    /// (Entscheidung vom 2026-12-07): die Summe dessen,
+    /// was Blöcke über dem Ziel verbrauchten, abzüglich dessen, was sie
+    /// darunter blieben, nie unter null.
+    pub grundpreis_ueberschuss: u64,
 
     /// Die Gebühren der laufenden Epoche; beim Wechsel geteilt.
     pub gebuehren_epoche: u64,
@@ -928,7 +937,8 @@ impl LedgerState {
             letzter_slot: 0,
             stichproben_offen: Vec::new(),
             doppelbelege: Default::default(),
-            grundpreis_je_byte: 0,
+            grundpreis_milli: 0,
+            grundpreis_ueberschuss: 0,
             gebuehren_epoche: 0,
             gebuehren_validatoren: 0,
             pruefpunkt_stimmen: Default::default(),
@@ -1416,7 +1426,8 @@ impl LedgerState {
             erzeugersaat,
             letzter_slot,
             stichproben_offen,
-            grundpreis_je_byte,
+            grundpreis_milli,
+            grundpreis_ueberschuss,
             gebuehren_epoche,
             gebuehren_validatoren,
             credit_preis_fein,
@@ -1477,7 +1488,8 @@ impl LedgerState {
         erzeugersaat.serialize(&mut aus).expect("in einen Vec");
         letzter_slot.serialize(&mut aus).expect("in einen Vec");
         stichproben_offen.serialize(&mut aus).expect("in einen Vec");
-        grundpreis_je_byte.serialize(&mut aus).expect("in einen Vec");
+        grundpreis_milli.serialize(&mut aus).expect("in einen Vec");
+        grundpreis_ueberschuss.serialize(&mut aus).expect("in einen Vec");
         gebuehren_epoche.serialize(&mut aus).expect("in einen Vec");
         gebuehren_validatoren.serialize(&mut aus).expect("in einen Vec");
         credit_preis_fein.serialize(&mut aus).expect("in einen Vec");
@@ -2178,7 +2190,7 @@ mod tests {
                 a.account_mut(&adresse(i)).balance = u64::from(runde) * 1000 + u64::from(i);
             }
             a.pruefvolumen.insert(MinerId::new([runde; 32]), u64::from(runde));
-            a.grundpreis_je_byte = u64::from(runde) + 1;
+            a.grundpreis_milli = u64::from(runde) + 1;
             if runde == 3 {
                 a.accounts.remove(&adresse(7));
             }
@@ -2194,7 +2206,7 @@ mod tests {
         for r in (0..5u8).rev() {
             b.pruefvolumen.insert(MinerId::new([r; 32]), u64::from(r));
         }
-        b.grundpreis_je_byte = 5;
+        b.grundpreis_milli = 5;
         assert_eq!(b.wurzel(), a.wurzel());
         // Ein anderer Kopfwert ist eine andere Wurzel.
         b.zwillinge_einig += 1;

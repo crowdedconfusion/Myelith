@@ -309,6 +309,7 @@ async fn ein_neu_gestarteter_knoten_stimmt_mit_dem_durchlaufenden_ueberein() {
         kette_mb: 2048,
         archiv_ausfuhr: None,
         vollarchiv: false,
+        gossip_warteschlange: None,
         horchadressen: vec!["/ip4/127.0.0.1/tcp/0".to_string()],
         bootstrap,
         rolle: Rolle::Teilnehmer,

@@ -487,11 +487,11 @@ mod tests {
         }
     }
 
-    /// Ein zulässiger Vorschlag: die Blockzeit von 2 s auf 3 s.
+    /// Ein zulässiger Vorschlag: die Blockzeit von 6 s auf 8 s.
     fn harmloser_vorschlag() -> ParameterVorschlag {
         ParameterVorschlag {
             parameter: Parameter::Blockzeit,
-            neuer_wert: Wert::Ganzzahl(3_000),
+            neuer_wert: Wert::Ganzzahl(8_000),
         }
     }
 

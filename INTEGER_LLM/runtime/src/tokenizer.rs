@@ -26,6 +26,13 @@ impl Tokenizer {
         encoding.get_ids().iter().map(|&id| id as usize).collect()
     }
 
+    /// Wie viele Token der Wortschatz kennt, samt hinzugefuegten. Eine
+    /// Token-ID darunter hat eine Zeile im Embedding; eine von aussen
+    /// gegebene (ein Praefix) wird dagegen geprueft.
+    pub fn groesse(&self) -> usize {
+        self.inner.get_vocab_size(true)
+    }
+
     /// Decodiert Token-IDs zu Text.
     pub fn decode(&self, tokens: &[usize]) -> String {
         let ids: Vec<u32> = tokens.iter().map(|&t| t as u32).collect();

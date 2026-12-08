@@ -100,6 +100,10 @@ pub struct Kontraktabschrift {
     /// ⚑ **Fund 707:** Abrechnungen dieser Tür, die die Kette noch nicht
     /// kennt.
     offen: Arc<Mutex<Vec<Vormerkung>>>,
+    /// ⚑ **Die Pods der laufenden und der vorigen Epoche** (Fund 746), wie
+    /// die Kette sie für die Paarwahl führt: Die Tür bucht ihre Abrechnung
+    /// auf den kanonischen Pod der Sitzung.
+    paare: Arc<Mutex<BTreeMap<u64, Vec<myl_types::relais::Paarglied>>>>,
 }
 
 impl Kontraktabschrift {
@@ -146,6 +150,9 @@ impl Kontraktabschrift {
         if let Ok(mut g) = self.stand.lock() {
             *g = neu;
         }
+        if let Ok(mut g) = self.paare.lock() {
+            g.clone_from(&zustand.getrennt.paare);
+        }
         // ⚑ **Nach den Kontrakten und nicht davor.** Wer die Epoche
         // zuerst setzte, hätte einen Augenblick lang die neue Epoche
         // über dem alten Stand: genau die Verwechslung, gegen die die
@@ -165,6 +172,13 @@ impl Kontraktabschrift {
     /// Die Epoche des zuletzt abgelegten Standes.
     pub fn epoche(&self) -> myl_types::ids::EpochId {
         myl_types::ids::EpochId(self.epoche.load(Ordering::Relaxed))
+    }
+
+    /// ⚑ **Der Pod, der eine Sitzung in `epoche` rechnet** (Fund 746), nach
+    /// dem zuletzt abgelegten Stand; `None`, wenn die Kette ihn nicht nennt.
+    pub fn kanonischer_pod(&self, epoche: u64, sitzung: u64) -> Option<myl_types::ids::PodId> {
+        let g = self.paare.lock().ok()?;
+        myl_types::relais::kanonischer_pod(g.get(&epoche)?, sitzung)
     }
 
     /// Wie viele Kontrakte die Abschrift führt.
@@ -353,6 +367,22 @@ mod tests {
         a.setzen(&zustand);
         assert_eq!(a.anzahl(), 1);
         assert_eq!(a.nachschlagen(id).map(|(k, _)| k), Some(k));
+    }
+
+    /// ⚑ **Die Tür kennt den Pod, der eine Sitzung rechnet** (Fund 746):
+    /// aus den Paaren, die die Kette führt, für jede Epoche, die sie führt;
+    /// vor dem Abgleich und für eine fremde Epoche keiner.
+    #[test]
+    fn die_abschrift_nennt_den_kanonischen_pod() {
+        use myl_types::relais::Paarglied;
+        let mut zustand = myl_ledger::LedgerState::genesis(1);
+        let (p, z) = (myl_types::pod_kennung(3, 0), myl_types::pod_kennung(3, 1));
+        zustand.getrennt.paare.insert(3, vec![Paarglied { pod_index: 0, kennung: p, zwilling: Some(1) }, Paarglied { pod_index: 1, kennung: z, zwilling: Some(0) }]);
+        let a = Kontraktabschrift::neu();
+        assert_eq!(a.kanonischer_pod(3, 9), None, "vor dem Abgleich");
+        a.setzen(&zustand);
+        assert_eq!(a.kanonischer_pod(3, 9), Some(p), "der kleinere Index des einzigen Paars");
+        assert_eq!(a.kanonischer_pod(4, 9), None, "eine Epoche, die die Kette nicht führt");
     }
 
     /// ⚑ **Das Guthaben des Inhabers, abzüglich des Vorgemerkten** (Fund

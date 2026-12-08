@@ -54,6 +54,9 @@ struct Anfragestand {
     bezahlt: u64,
     token_je_stueck: Vec<u32>,
     fertig: bool,
+    /// Das bekannte Glied des Kanals vor der Anzahlung und der Index danach
+    /// ([`Vermittlung::zuruecknehmen`]).
+    anzahlung: ((u64, Hash), u64),
 }
 
 /// Warum die Vermittlung etwas abweist.
@@ -158,6 +161,7 @@ impl Vermittlung {
             return Err(Vermittlungsfehler::Ueberzahlt { verlangt, gezahlt });
         }
         let laenge = k.obergrenze.saturating_sub(k.bekannt.0).clamp(1, LAENGE_HOECHSTENS);
+        let vorher = k.bekannt;
         let gezahlt = self.zahlung(&kanal, index, glied)?;
         let kette = Hashkette::neu(start, laenge.max(gezahlt)).ok_or(Vermittlungsfehler::UeberDieSperre)?;
         let zusage = Freigabezusage { gateway: self.gateway, pod, epoche, anfrage: nummer, wurzel: kette.wurzel(), laenge: kette.laenge() };
@@ -165,7 +169,7 @@ impl Vermittlung {
         let g = kette.glied(gezahlt).ok_or(Vermittlungsfehler::UeberDieSperre)?;
         self.anfragen.insert(
             nummer,
-            Anfragestand { kanal, kette, prompt_token, bezahlt: gezahlt, token_je_stueck: Vec::new(), fertig: false },
+            Anfragestand { kanal, kette, prompt_token, bezahlt: gezahlt, token_je_stueck: Vec::new(), fertig: false, anzahlung: (vorher, index) },
         );
         Ok((freigabe, gezahlt, g))
     }
@@ -218,19 +222,74 @@ impl Vermittlung {
         self.anfragen.remove(&nummer);
     }
 
-    /// ⚑ **Was abzurechnen ist**: je Kanal das höchste Glied über dem
-    /// abgerechneten (für `Anweisung::KanalAbrechnen`), in Schritten von
-    /// höchstens [`myl_types::kanal::ABRECHNUNG_SCHRITTE_HOECHSTENS`] (die
-    /// Kette prüft nicht weiter). Das Glied eines Zwischenstands kennt das
-    /// Gateway nur, wenn der Nutzer es offengelegt hat; es rechnet deshalb das
-    /// höchste bekannte ab, sobald es in einem Schritt erreichbar ist.
-    pub fn abzurechnen(&self) -> Vec<(SitzungId, u64, Hash)> {
+    /// ⚑ **Eine Anfrage ohne ein einziges Stück vergessen und ihre Anzahlung
+    /// zurücknehmen** (2026-12-07). Der Nutzer hört „abgelehnt“ und setzt
+    /// seine Kette dorthin zurück, wo das Gateway sie vor der Anzahlung
+    /// kannte; das Gateway tut dasselbe. Nur wenn seither keine andere Zahlung
+    /// auf dem Kanal kam und nichts darüber abgerechnet ist, sonst bleibt es
+    /// beim Vergessen. Gibt an, ob zurückgenommen wurde.
+    ///
+    /// 📌 Die Anzahlung blieb bis dahin verbucht, auch wenn der Pod den Beginn
+    /// ablehnte. Der Klient zahlte dann ab einem Glied, das hinter dem
+    /// bekannten lag, und jede weitere Frage auf dem Kanal scheiterte. Mit
+    /// der Bindung eines Pods an die Epoche seiner Zusage (Entscheidung 5)
+    /// trifft das am Epochenrand jedes Gateway, das hinter der Kette steht.
+    pub fn zuruecknehmen(&mut self, nummer: u64) -> bool {
+        let Some(a) = self.anfragen.remove(&nummer) else {
+            return false;
+        };
+        if !a.token_je_stueck.is_empty() {
+            return false;
+        }
+        let ((vorher, glied), bis) = a.anzahlung;
+        match self.kanaele.get_mut(&a.kanal) {
+            Some(k) if k.bekannt.0 == bis && k.abgerechnet <= vorher => {
+                k.bekannt = (vorher, glied);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// ⚑ **Was abzurechnen ist**: je Kanal die Strecke vom abgerechneten bis
+    /// zum höchsten bekannten Glied (für `Anweisung::KanalAbrechnen`), als
+    /// `(sitzung, von, index, glied)` in Stufen von höchstens
+    /// [`myl_types::kanal::ABRECHNUNG_SCHRITTE_HOECHSTENS`] (die Kette prüft
+    /// nicht weiter).
+    ///
+    /// ⛔️ 📌 **Bis 2026-12-07 blieb ein Kanal liegen**, sobald der Nutzer mehr
+    /// als eine Stufe auf einmal offenlegte: Das Gateway glaubte, ein
+    /// Zwischenglied nur nach einer eigenen Offenlegung zu kennen. Aus `w_k`
+    /// folgt aber jedes Glied darunter durch Hashen
+    /// ([`myl_types::hashkette::stufen`]); abgerechnet wurde dann nie, und der
+    /// Kanal löste sich mit allem Gesperrten zum Nutzer zurück auf.
+    ///
+    /// ⛔️ **Eine Anzahlung ohne Stück wird nicht abgerechnet** (Podlauf
+    /// `lang-d5`, 2026-12-08): Abgerechnet wird je Kanal höchstens bis zum
+    /// Stand vor der ältesten Anzahlung, für die noch kein Stück kam. 📌 Das
+    /// Gateway rechnete die Anzahlung 0,6 s nach dem Beginn auf der Kette ab;
+    /// lehnte der Pod danach ab, konnte [`Self::zuruecknehmen`] nicht mehr
+    /// zurück (`abgerechnet` über dem Stand davor), der Nutzer setzte seine
+    /// Kette trotzdem zurück, und jede weitere Frage auf dem Kanal scheiterte
+    /// mit `ZuWenig { gezahlt: 0 }`, bis er verfiel.
+    pub fn abzurechnen(&self) -> Vec<(SitzungId, u64, u64, Hash)> {
         self.kanaele
             .iter()
-            .filter(|(_, k)| {
-                k.bekannt.0 > k.abgerechnet && k.bekannt.0 - k.abgerechnet <= myl_types::kanal::ABRECHNUNG_SCHRITTE_HOECHSTENS
+            .flat_map(|(s, k)| {
+                let offen = self
+                    .anfragen
+                    .values()
+                    .filter(|a| a.kanal == *s && a.token_je_stueck.is_empty())
+                    .map(|a| a.anzahlung.0)
+                    .min_by_key(|(i, _)| *i);
+                let bis = match offen {
+                    Some((i, g)) if i < k.bekannt.0 => (i, g),
+                    _ => k.bekannt,
+                };
+                myl_types::hashkette::stufen(k.abgerechnet, (bis.0, &bis.1), myl_types::kanal::ABRECHNUNG_SCHRITTE_HOECHSTENS)
+                    .into_iter()
+                    .map(move |(von, index, glied)| (*s, von, index, glied))
             })
-            .map(|(s, k)| (*s, k.bekannt.0, k.bekannt.1))
             .collect()
     }
 }
@@ -295,7 +354,7 @@ mod tests {
         assert_eq!(v.bezahlen(42, 55, &glied(55)), Ok(None), "fertig: nur bezahlt");
         // Genau der Preis der ganzen Anfrage: 19 + 37 − 1 = 55.
         assert_eq!(myl_types::inferenzauftrag::preis(19, 37), 55);
-        assert_eq!(v.abzurechnen(), vec![(sitzung, 55, glied(55))]);
+        assert_eq!(v.abzurechnen(), vec![(sitzung, 0, 55, glied(55))]);
     }
 
     /// ⛔️ **Fremde Glieder, rückwärts, über die Sperre, doppelte Nummer.**
@@ -319,5 +378,61 @@ mod tests {
         v.kanal_aus_der_kette(sitzung, &kanal(Address::new([0; 32]), &nutzer, 0));
         v.stueck(&stueck(1, 1, 3, true)).expect("Stück");
         assert!(v.bezahlen(1, 28, &nutzer.glied(28).expect("Glied")).is_ok(), "die Sperre blieb");
+    }
+
+    /// ⚑ **Ohne Stück abgelehnt, Anzahlung zurück** (2026-12-07): Der Nutzer
+    /// beginnt danach mit derselben Anzahlung neu, und sie trägt. Gegenproben:
+    /// nach einem Stück und nach einer späteren Zahlung auf dem Kanal bleibt
+    /// es beim Vergessen.
+    #[test]
+    fn ohne_stueck_abgelehnt_wird_die_anzahlung_zurueckgenommen() {
+        let bund = myl_types::pq::Schluesselbund::probe(5);
+        let mut v = Vermittlung::neu(bund).expect("Vermittlung");
+        let nutzer = Hashkette::neu([1; 32], 2_000).expect("Kette");
+        let sitzung = SitzungId::new([7; 32]);
+        v.kanal_aus_der_kette(sitzung, &kanal(v.gateway(), &nutzer, 500));
+        let glied = |i: u64| nutzer.glied(i).expect("Glied");
+        let pod = PodId::new([2; 32]);
+        v.beginnen(1, sitzung, 10, pod, EpochId(3), [9; 32], 10, &glied(10)).expect("begonnen");
+        assert!(v.zuruecknehmen(1));
+        // Dieselbe Anzahlung trägt noch einmal, unter neuer Nummer.
+        v.beginnen(2, sitzung, 10, pod, EpochId(4), [9; 32], 10, &glied(10)).expect("neu begonnen");
+        // Nach einem Stück nicht.
+        v.stueck(&stueck(2, 0, 16, false)).expect("Stück");
+        assert!(!v.zuruecknehmen(2));
+        assert_eq!(v.beginnen(3, sitzung, 10, pod, EpochId(4), [9; 32], 10, &glied(10)).err(), Some(Vermittlungsfehler::ZuWenig { verlangt: 10, gezahlt: 0 }));
+        // Nach einer späteren Zahlung auf demselben Kanal nicht.
+        v.beginnen(4, sitzung, 10, pod, EpochId(4), [9; 32], 20, &glied(20)).expect("begonnen");
+        v.beginnen(5, sitzung, 10, pod, EpochId(4), [9; 32], 30, &glied(30)).expect("begonnen");
+        assert!(!v.zuruecknehmen(4));
+        assert!(v.zuruecknehmen(5));
+        // 4 ist vergessen (ohne Rücknahme), hält also nichts mehr zurück.
+        assert_eq!(v.abzurechnen(), vec![(sitzung, 0, 20, glied(20))]);
+    }
+
+    /// ⛔️ **Abgerechnet wird keine Anzahlung, solange kein Stück kam**
+    /// (Podlauf `lang-d5`): Sonst stünde sie auf der Kette, und lehnte der Pod
+    /// danach ab, bliebe der Kanal des Nutzers für immer uneins.
+    #[test]
+    fn eine_anzahlung_ohne_stueck_wird_nicht_abgerechnet() {
+        let bund = myl_types::pq::Schluesselbund::probe(5);
+        let mut v = Vermittlung::neu(bund).expect("Vermittlung");
+        let nutzer = Hashkette::neu([1; 32], 2_000).expect("Kette");
+        let sitzung = SitzungId::new([7; 32]);
+        v.kanal_aus_der_kette(sitzung, &kanal(v.gateway(), &nutzer, 500));
+        let glied = |i: u64| nutzer.glied(i).expect("Glied");
+        let pod = PodId::new([2; 32]);
+        v.beginnen(1, sitzung, 10, pod, EpochId(3), [9; 32], 10, &glied(10)).expect("begonnen");
+        assert!(v.abzurechnen().is_empty(), "nichts vor dem ersten Stück");
+        // Der Pod lehnt ab: zurückgenommen, und dieselbe Anzahlung trägt neu.
+        assert!(v.zuruecknehmen(1));
+        assert!(v.abzurechnen().is_empty());
+        v.beginnen(2, sitzung, 10, pod, EpochId(3), [9; 32], 10, &glied(10)).expect("neu begonnen");
+        v.stueck(&stueck(2, 0, 16, false)).expect("Stück");
+        assert_eq!(v.abzurechnen(), vec![(sitzung, 0, 10, glied(10))]);
+        // Gegenprobe: abgerechnet steht danach, und eine Anfrage, die nur
+        // vergessen wird, hält nichts mehr zurück.
+        v.beenden(2);
+        assert_eq!(v.abzurechnen(), vec![(sitzung, 0, 10, glied(10))]);
     }
 }

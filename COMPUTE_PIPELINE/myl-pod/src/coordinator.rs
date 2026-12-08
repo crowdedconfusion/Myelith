@@ -58,7 +58,10 @@ pub const WIEDERHOLUNGEN_NACH_TRANSPORTFEHLER: usize = 2;
 pub const MAX_ABGESCHLOSSENE: usize = myl_types::MAX_SEGMENTE_JE_BUENDEL as usize;
 
 /// Ein abgeschlossenes Segment mit den gesammelten Übergangs-Signaturen.
-#[derive(Debug, Clone)]
+///
+/// Borsh seit Stufe 4 (2026-12-07): Die erste Position des Pods hält die
+/// Segmente jeder abgeschlossenen Sitzung in ihrem Buch.
+#[derive(Debug, Clone, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct CompletedSegment {
     pub id: SegmentId,
     pub trace: Vec<[u8; 32]>,
@@ -207,7 +210,7 @@ fn segment_id_from(session_id: u64, position: u64, prompt_laenge: u64) -> Segmen
 
 /// Was ein Lauf liefert: die erzeugten Token und das letzte Segment dieses
 /// Laufs (für die Abrechnung der Antwort), `None` ohne Segment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Lauf {
     pub token: Vec<u32>,
     pub letztes_segment: Option<SegmentId>,
@@ -216,6 +219,36 @@ pub struct Lauf {
     /// (Simulation vom 2026-11-20): Eine Abweichung nach einer Wiederholung
     /// zeigt auf einen Shard, der die Sitzung nicht vergessen hatte.
     pub wiederholt: bool,
+    /// ⚑ **Ein abgebrochener Lauf und was bis dahin gerechnet war**
+    /// (2026-12-06): Die Segmente stehen in der Folge ihrer Positionen ab 0
+    /// und sind **noch nicht angehängt**. Ob sie beansprucht werden, und bis
+    /// wohin, entscheidet der Aufrufer: nur wenn jemand den Teil bezahlt,
+    /// und bei Zwillingen bis zur kürzeren Seite
+    /// ([`Coordinator::teil_anhaengen`]). `token` hält dann die Token bis
+    /// hierher. `None` bei jedem anderen Ausgang.
+    pub teil: Option<Vec<CompletedSegment>>,
+}
+
+/// Die Kennung des Segments an `position` einer Sitzung ([`segment_id_from`]).
+pub fn segment_kennung(session_id: u64, position: u64, prompt_laenge: u64) -> SegmentId {
+    segment_id_from(session_id, position, prompt_laenge)
+}
+
+/// Position und Sitzung einer Segmentkennung ([`segment_id_from`]).
+pub fn sitzung_und_position(id: &SegmentId) -> (u64, u64) {
+    let b = id.as_bytes();
+    let zahl = |r: std::ops::Range<usize>| u64::from_le_bytes(b[r].try_into().unwrap_or([0; 8]));
+    (zahl(0..8), zahl(8..16))
+}
+
+/// ⚑ **Wie viele Token zu `durchlaeufe` Pässen gehören** (2026-12-06): Der
+/// Prefill mit `prompt` Positionen bringt das erste Token mit seinem letzten
+/// Pass, jeder weitere Pass eines. Vor dem Ende des Prefills keines.
+pub fn token_zu_paessen(prompt: u64, durchlaeufe: u64) -> u64 {
+    if prompt == 0 {
+        return 0;
+    }
+    durchlaeufe.saturating_sub(prompt - 1)
 }
 
 /// ⚑ **Eine Grenze für gleichzeitige Läufe** (2026-11-15), vor der Arbeit:
@@ -332,7 +365,55 @@ fn sitzungen_passen(da: &[SegmentId], neu: &[SegmentId], deckel: usize) -> bool 
 }
 
 /// Die Blätter des Bündels; siehe [`Coordinator::blaetter`].
-fn blaetter_aus(liste: &[CompletedSegment]) -> (Vec<myl_types::Ausgabenzeugnis>, Vec<myl_types::Segmentzeugnis>) {
+/// ⚑ **So gross wird ein Teil eines Abschlusses höchstens** (Stufe 4): die
+/// Hälfte einer Anfrage über das Netz (`myl_types::protocol::MAX_ANFRAGE_BYTES`,
+/// 4 MiB). 📌 Eine Sitzung mit 6 000 Pässen beim 35B trägt über 10 MB
+/// Segmente; in einem Stück käme sie nie bei der ersten Position an.
+pub const ABSCHLUSS_TEIL_BYTES: usize = 2 * 1024 * 1024;
+
+/// Ungefähre Grösse eines Segments auf dem Draht (Borsh), nach oben gerundet.
+fn segmentgroesse(c: &CompletedSegment) -> usize {
+    32 * (c.trace.len() + c.pod_path.len() + 4) + 96 * c.signatures.len() + 2 * c.eingabe.len() + 64
+}
+
+/// ⚑ Teilt die Segmente einer Sitzung in Teile höchstens `budget` Bytes,
+/// jeder mit der Position seines ersten Segments; mindestens ein Teil (auch
+/// leer, für das Herausnehmen).
+pub fn abschluss_teile(segmente: Vec<CompletedSegment>, budget: usize) -> Vec<(u64, Vec<CompletedSegment>)> {
+    let mut teile: Vec<(u64, Vec<CompletedSegment>)> = vec![(0, Vec::new())];
+    let mut groesse = 0usize;
+    for (position, c) in segmente.into_iter().enumerate() {
+        let g = segmentgroesse(&c);
+        if groesse + g > budget && !teile.last().is_some_and(|t| t.1.is_empty()) {
+            teile.push((position as u64, Vec::new()));
+            groesse = 0;
+        }
+        groesse += g;
+        if let Some(t) = teile.last_mut() {
+            t.1.push(c);
+        }
+    }
+    teile
+}
+
+/// ⚑ **Ob ein Bündel genau das aus diesen Segmenten ist** (Stufe 4): Zahl,
+/// Segmentwurzel, Ausgabenwurzel und Sitzungsliste. Die erste Position prüft
+/// damit vor ihrer Unterschrift gegen ihr Buch.
+pub fn buendel_passt_zu(buendel: &PoIBundle, liste: &[CompletedSegment]) -> bool {
+    if liste.is_empty() || buendel.segmente as usize != liste.len() {
+        return false;
+    }
+    let (ausgaben, zeugnisse) = blaetter_aus(liste);
+    let (Ok(wurzel), Ok(ausgabenwurzel), Ok(sitzungen)) =
+        (segments_root(&zeugnisse), myl_types::ausgabenwurzel(&ausgaben), myl_types::sitzungszeugnisse(&ausgaben))
+    else {
+        return false;
+    };
+    buendel.segments_root == wurzel && buendel.ausgabenwurzel == ausgabenwurzel && buendel.sitzungen == sitzungen
+}
+
+/// Die Blätter eines Bündels aus diesen Segmenten (Ausgaben- und Segmentzeugnisse).
+pub fn blaetter_aus(liste: &[CompletedSegment]) -> (Vec<myl_types::Ausgabenzeugnis>, Vec<myl_types::Segmentzeugnis>) {
     let folge = kanonisch_ordnen(liste);
     let ausgaben = folge
         .iter()
@@ -529,23 +610,32 @@ impl Coordinator {
         let _platz = self.tor.eintreten();
         let mut ablage = Vec::new();
         let mut wiederholt = false;
-        let token = match self.ein_durchlauf(session_id, prompt_tokens, max_new_tokens, true, &mut ablage, fluss) {
-            Some(t) => t,
-            // Fund 726: Die Epoche ist vorbei; der Pod der neuen rechnet.
+        let mut teil_token = Vec::new();
+        let token = match self.ein_durchlauf(session_id, prompt_tokens, max_new_tokens, true, &mut ablage, &mut teil_token, fluss) {
+            Some(()) => std::mem::take(&mut teil_token),
+            // Fund 726: Die Epoche ist vorbei. ⚑ Seit 2026-12-07 (D5) wie
+            //   ein Abbruch mit dem, was bis hierher gerechnet war, noch nicht
+            //   angehängt: Ein an seine Zusage gebundener Lauf liefert und
+            //   beansprucht es, ein ungebundener verwirft es (Schnitt bei null)
+            //   und der Pod der neuen Epoche rechnet (Fund 649).
             None if self.ist_angehalten() => {
                 self.sitzung_abschliessen(session_id);
-                eprintln!("[coordinator] Sitzung {session_id}: angehalten, die Epoche ist vorbei");
-                return Lauf { token: Vec::new(), letztes_segment: None, wiederholt };
+                eprintln!("[coordinator] Sitzung {session_id}: angehalten nach {} Pässen und {} Token, die Epoche ist vorbei", ablage.len(), teil_token.len());
+                let letztes_segment = ablage.last().map(|c| c.id);
+                return Lauf { token: teil_token, letztes_segment, wiederholt, teil: Some(ablage) };
             }
-            // Fund 730: Niemand wartet mehr auf sie.
+            // Fund 730: Niemand wartet mehr auf sie. ⚑ Seit 2026-12-06 mit
+            //   dem, was bis hierher gerechnet war, noch nicht angehängt.
             None if self.ist_abgebrochen(session_id) => {
                 self.sitzung_abschliessen(session_id);
-                eprintln!("[coordinator] Sitzung {session_id}: abgebrochen, niemand wartet mehr");
-                return Lauf { token: Vec::new(), letztes_segment: None, wiederholt };
+                eprintln!("[coordinator] Sitzung {session_id}: abgebrochen nach {} Pässen und {} Token", ablage.len(), teil_token.len());
+                let letztes_segment = ablage.last().map(|c| c.id);
+                return Lauf { token: teil_token, letztes_segment, wiederholt, teil: Some(ablage) };
             }
             None => {
                 wiederholt = true;
                 ablage.clear();
+                teil_token.clear();
                 self.sitzung_abschliessen(session_id);
                 eprintln!("[coordinator] Sitzung {session_id}: eine Runde ging verloren, der Auftrag wird neu gerechnet");
                 // ⚑ **Fund 725 (2026-11-24): Die Wiederholung als Stapel.**
@@ -558,15 +648,89 @@ impl Coordinator {
                 //   verlorene Runde mit 4 693 Token 20 bis 37 Minuten über den
                 //   alten Pod weiter, neben dem Pod der neuen Epoche, bevor das
                 //   Podwerk den Auftrag weitergeben konnte.
-                match self.ein_durchlauf(session_id, prompt_tokens, max_new_tokens, true, &mut ablage, fluss) {
-                    Some(t) => t,
-                    None => return Lauf { token: Vec::new(), letztes_segment: None, wiederholt },
+                match self.ein_durchlauf(session_id, prompt_tokens, max_new_tokens, true, &mut ablage, &mut teil_token, fluss) {
+                    Some(()) => std::mem::take(&mut teil_token),
+                    None if self.ist_abgebrochen(session_id) && !self.ist_angehalten() => {
+                        self.sitzung_abschliessen(session_id);
+                        let letztes_segment = ablage.last().map(|c| c.id);
+                        return Lauf { token: teil_token, letztes_segment, wiederholt, teil: Some(ablage) };
+                    }
+                    None => return Lauf { token: Vec::new(), letztes_segment: None, wiederholt, teil: None },
                 }
             }
         };
         let letztes_segment = ablage.last().map(|c| c.id);
-        self.anhaengen(ablage);
-        Lauf { token, letztes_segment, wiederholt }
+        let n = ablage.len() as u64;
+        if self.anhaengen(ablage.clone()) {
+            self.abschluss_melden(session_id, n, ablage);
+        }
+        Lauf { token, letztes_segment, wiederholt, teil: None }
+    }
+
+    /// ⚑ **Meldet eine gelieferte Sitzung jedem Shard als abgeschlossen**
+    /// (Stufe 4, 2026-12-07): mit der Zahl ihrer Pässe, der ersten Position
+    /// dazu ihre Segmente. Erst damit kommt sie in ein Bündel; eine
+    /// angehaltene Sitzung wird nie gemeldet. Alle Shards zugleich, ein
+    /// Fehler wird gemeldet und nicht wiederholt: Ein geschlossenes Buch
+    /// heisst, das Bündel der Epoche steht schon.
+    fn abschluss_melden(&self, sitzung: u64, durchlaeufe: u64, segmente: Vec<CompletedSegment>) {
+        let (epoche, pod) = (self.epoch.0, self.pod_id);
+        let teile = abschluss_teile(segmente, ABSCHLUSS_TEIL_BYTES);
+        let teile = &teile;
+        std::thread::scope(|faeden| {
+            for j in 0..self.weg.shardzahl() {
+                faeden.spawn(move || {
+                    // Die erste Position bekommt die Segmente, Teil für Teil
+                    // in Folge; jede andere einen Abschluss ohne.
+                    let leer = [(0u64, Vec::new())];
+                    let folge: &[(u64, Vec<CompletedSegment>)] = if j == 0 { teile } else { &leer };
+                    for (ab, segmente) in folge {
+                        let frage = crate::shardweg::Shardanfrage::Abschliessen { epoche, pod, sitzung, durchlaeufe, ab: *ab, segmente: segmente.clone() };
+                        match self.weg.frage(j, &frage) {
+                            Ok(crate::shardweg::Shardantwort::Erledigt) => {}
+                            andere => {
+                                eprintln!("[coordinator] Sitzung {sitzung}: Abschluss bei Shard {j} ab {ab} nicht gebucht: {andere:?}");
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// ⚑ **Hängt einen abgebrochenen, bezahlten Teil an** (2026-12-06),
+    /// gekürzt auf die ersten `durchlaeufe` Pässe: So beanspruchen zwei
+    /// Zwillinge dieselbe Länge, und ihre Sitzungen gleichen sich.
+    pub fn teil_anhaengen(&self, mut teil: Vec<CompletedSegment>, durchlaeufe: u64) {
+        teil.truncate(usize::try_from(durchlaeufe).unwrap_or(usize::MAX));
+        let Some(sitzung) = teil.first().map(|c| sitzung_und_position(&c.id).0) else { return };
+        let n = teil.len() as u64;
+        if self.anhaengen(teil.clone()) {
+            self.abschluss_melden(sitzung, n, teil);
+        }
+    }
+
+    /// ⚑ **Kürzt eine schon angehängte Sitzung** auf die ersten
+    /// `durchlaeufe` Pässe (2026-12-06): Ein Zwilling rechnete zu Ende,
+    /// während der andere abgebrochen wurde, und bezahlt ist die kürzere
+    /// Seite. Liefert, wie viele Segmente wegfielen.
+    pub fn sitzung_kuerzen(&self, session_id: u64, durchlaeufe: u64) -> usize {
+        let mut liste = self.liste();
+        let vorher = liste.len();
+        liste.retain(|c| {
+            let (s, p) = sitzung_und_position(&c.id);
+            s != session_id || p < durchlaeufe
+        });
+        let weg = vorher - liste.len();
+        let mut bleibt: Vec<CompletedSegment> = liste.iter().filter(|c| sitzung_und_position(&c.id).0 == session_id).cloned().collect();
+        drop(liste);
+        bleibt.sort_by_key(|c| c.position);
+        if weg > 0 {
+            // Stufe 4: der Schnitt auch im Buch der Shards.
+            self.abschluss_melden(session_id, bleibt.len() as u64, bleibt);
+        }
+        weg
     }
 
     /// Die Segmente eines Laufs zu den übrigen, bis zum Deckel.
@@ -582,13 +746,15 @@ impl Coordinator {
     /// Sitzung darüber hinaus brächte, kommt ganz nicht hinein: Ein
     /// Bündel mit zu langer Liste gälte gar nicht, und das kostete die
     /// Arbeit der ganzen Epoche statt der einen Sitzung.
-    fn anhaengen(&self, ablage: Vec<CompletedSegment>) {
+    /// Liefert, ob der Lauf ganz angehängt wurde (Stufe 4: nur dann wird er
+    /// abgeschlossen).
+    fn anhaengen(&self, ablage: Vec<CompletedSegment>) -> bool {
         let mut liste = self.liste();
         let kennungen = |l: &[CompletedSegment]| l.iter().map(|c| c.id).collect::<Vec<_>>();
         if !sitzungen_passen(&kennungen(&liste), &kennungen(&ablage), myl_types::SITZUNGEN_JE_BUENDEL_HOECHSTENS) {
             drop(liste);
             self.verworfen.fetch_add(ablage.len() as u64, Ordering::Relaxed);
-            return;
+            return false;
         }
         let frei = MAX_ABGESCHLOSSENE.saturating_sub(liste.len());
         let zuviel = ablage.len().saturating_sub(frei);
@@ -597,6 +763,7 @@ impl Coordinator {
         if zuviel > 0 {
             self.verworfen.fetch_add(zuviel as u64, Ordering::Relaxed);
         }
+        zuviel == 0
     }
 
     /// Die Liste der Segmente, auch nach einer Panik in einem anderen Lauf:
@@ -607,7 +774,9 @@ impl Coordinator {
 
     /// Ein Durchlauf; `None`, sobald eine Runde zu einem Shard scheitert.
     /// `stapel`: der Prefill als Stapel je Shard (Fund 650). Die Segmente
-    /// gehen nach `ablage`.
+    /// gehen nach `ablage`, die Token nach `generated`: Beide bleiben dem
+    /// Aufrufer auch nach einem Abbruch (2026-12-06), daher zwei Ausgaben.
+    #[allow(clippy::too_many_arguments)]
     fn ein_durchlauf(
         &self,
         session_id: u64,
@@ -615,9 +784,9 @@ impl Coordinator {
         max_new_tokens: u64,
         stapel: bool,
         ablage: &mut Vec<CompletedSegment>,
+        generated: &mut Vec<u32>,
         fluss: Option<&Fluss<'_>>,
-    ) -> Option<Vec<u32>> {
-        let mut generated = Vec::new();
+    ) -> Option<()> {
 
         // 1) Prefill: Prompt-Tokens durch die Pipeline schicken (je Token
         //    eine Nachricht, Position 0..P-1). Das letzte Prompt-Token
@@ -677,7 +846,7 @@ impl Coordinator {
         if generated.last().is_some_and(|t| self.haltemarken.contains(t)) {
             pending_feedback = None;
         }
-        if !generated.is_empty() && fluss.is_some_and(|f| !f(&generated)) {
+        if !generated.is_empty() && fluss.is_some_and(|f| !f(generated)) {
             pending_feedback = None;
         }
 
@@ -704,13 +873,13 @@ impl Coordinator {
             if generated.last().is_some_and(|t| self.haltemarken.contains(t)) {
                 break;
             }
-            if fluss.is_some_and(|f| !f(&generated)) {
+            if fluss.is_some_and(|f| !f(generated)) {
                 break;
             }
             pending_feedback = feedback_opt;
         }
 
-        Some(generated)
+        Some(())
     }
 
     /// Vermerkt ein abgeschlossenes Segment, also einen Vorwärtspass.
@@ -794,6 +963,14 @@ impl Coordinator {
                         return None;
                     }
                 }
+            }
+            // ⚠️ `zip` bricht an der kürzeren Seite ab, ohne ein Wort: Eine
+            //   Nachricht ohne Ergebnis fiele still weg. Durch die Sammelstelle
+            //   ist es je Nachricht genau eines; geprüft wird es trotzdem
+            //   (Durchsicht vom 2026-12-07).
+            if outs.len() != unterwegs.len() {
+                eprintln!("[coordinator] Shard {shard_idx}: {} Ergebnisse für {} Nachrichten", outs.len(), unterwegs.len());
+                return None;
             }
             let mut weiter = Vec::new();
             for ((i, _), out) in unterwegs.into_iter().zip(outs) {
@@ -1028,10 +1205,14 @@ impl Coordinator {
     /// **Dasselbe für die ersten `n` abgeschlossenen Segmente**, also für
     /// den Stand eines Bündels mit `n` Segmenten.
     ///
-    /// ⚑ Die Liste wächst nur, und ein Lauf hängt seine Segmente in einem
-    /// Zug an ([`Self::rechne`]); ein Bündel mit `n` Segmenten ist deshalb
-    /// genau der Anfang der Länge `n`, auch wenn danach weitere Läufe
-    /// angehängt haben.
+    /// ⚑ Ein Lauf hängt seine Segmente in einem Zug an ([`Self::rechne`]);
+    /// ein Bündel mit `n` Segmenten ist deshalb genau der Anfang der Länge
+    /// `n`, auch wenn danach weitere Läufe angehängt haben.
+    ///
+    /// ⚠️ **Nur solange dazwischen nichts gekürzt wurde**:
+    /// [`Self::sitzung_kuerzen`] nimmt Segmente heraus (2026-12-06), und
+    /// danach meint `n` einen anderen Anfang. Bis heute ruft es nur eine
+    /// Probe mit `n` unter der Länge (Durchsicht vom 2026-12-07).
     pub fn kanonisch_bis(&self, n: usize) -> Vec<CompletedSegment> {
         let liste = self.liste();
         let n = n.min(liste.len());
@@ -1101,11 +1282,17 @@ impl Coordinator {
         //   Aggregat aus derselben Liste. Läuft nebenher eine Sitzung,
         //   kommen ihre Segmente ganz oder gar nicht hinein, nie zur Hälfte
         //   ([`Self::rechne`] hängt in einem Zug an).
-        let liste = self.liste();
+        let liste = self.liste().clone();
+        self.buendel_aus(&liste)
+    }
+
+    /// Der Inhalt eines Bündels aus diesen Segmenten (ohne die
+    /// Unterschriften der Mitglieder).
+    fn buendel_aus(&self, liste: &[CompletedSegment]) -> Result<PoIBundle, String> {
         if liste.is_empty() {
             return Err("keine abgeschlossenen Segmente".to_string());
         }
-        let (ausgaben, zeugnisse) = blaetter_aus(&liste);
+        let (ausgaben, zeugnisse) = blaetter_aus(liste);
         let root = segments_root(&zeugnisse).map_err(|e| e.to_string())?;
         let wurzel_der_ausgaben = myl_types::ausgabenwurzel(&ausgaben).map_err(|e| e.to_string())?;
         // ⚑ **Je Sitzung ein Eintrag** (Stufe 1 je Sitzung): Die Kette
@@ -1117,7 +1304,6 @@ impl Coordinator {
         // Summe, also gleich in jeder Folge.
         let all_sigs: Vec<BlsSignature> = liste.iter().flat_map(|c| c.signatures.clone()).collect();
         let segmente = liste.len() as u32;
-        drop(liste);
         let agg = if all_sigs.is_empty() {
             BlsSignature([0u8; 96])
         } else {
@@ -1182,16 +1368,59 @@ impl Coordinator {
     /// Bündel: Ein Aggregat gilt gegen **alle** Mitglieder, nicht gegen
     /// eine Mehrheit, und ein unvollständiges wäre wertlos.
     pub fn build_signed_poi_bundle(&self) -> Result<PoIBundle, String> {
-        let bundle = self.build_poi_bundle()?;
-        let botschaft = Self::signierbotschaft(&bundle);
+        self.buendel_aus_dem_buch().map(|(b, _)| b)
+    }
+
+    /// ⚑ **Das Buch der ersten Position** (Stufe 4, 2026-12-07): alle
+    /// abgeschlossenen Segmente dieses Pods in dieser Epoche, gleich, welcher
+    /// Ortsdienst sie in Auftrag gab, in Seiten. Die Abfrage schliesst das
+    /// Buch.
+    pub fn buch_holen(&self) -> Result<Vec<CompletedSegment>, String> {
+        let mut alle: Vec<CompletedSegment> = Vec::new();
+        loop {
+            let frage = crate::shardweg::Shardanfrage::Buch { epoche: self.epoch.0, pod: self.pod_id, ab: alle.len() as u64 };
+            match self.weg.frage(0, &frage)? {
+                crate::shardweg::Shardantwort::Buch { gesamt, segmente } => {
+                    // ⛔️ Höchstens so viel, wie ein Bündel tragen kann
+                    //   (Durchsicht vom 2026-12-07): Sonst hielte eine erste
+                    //   Position, die eine riesige Gesamtzahl nennt und
+                    //   weiter Seiten liefert, diese Schleife ohne Ende fest
+                    //   und füllte den Speicher.
+                    let hoechstens = u64::from(myl_types::MAX_SEGMENTE_JE_BUENDEL);
+                    if gesamt > hoechstens || (alle.len() + segmente.len()) as u64 > gesamt {
+                        return Err(format!("Shard 0 nennt ein Buch von {gesamt} Segmenten, höchstens {hoechstens}"));
+                    }
+                    let leer = segmente.is_empty();
+                    alle.extend(segmente);
+                    if alle.len() as u64 >= gesamt || leer {
+                        return Ok(alle);
+                    }
+                }
+                crate::shardweg::Shardantwort::Fehler(e) => return Err(e),
+                andere => return Err(format!("Shard 0 antwortete mit {andere:?} statt seines Buchs")),
+            }
+        }
+    }
+
+    /// ⚑ **Das Bündel aus dem Buch** (Stufe 4, 2026-12-07), unterschrieben,
+    /// mit seinen Segmenten in Bündelfolge (für Ablage und Blätter).
+    ///
+    /// 📌 Bis hierher baute jeder Ortsdienst sein Bündel aus seinem eigenen
+    /// Koordinator; zwei über demselben Pod bauten zwei, und die Arbeit des
+    /// Verlierers kam in keines (Fund 743). Jetzt baut jeder aus dem Buch der
+    /// ersten Position dasselbe, und die Mitglieder unterschreiben je Epoche
+    /// und Pod nur eines.
+    pub fn buendel_aus_dem_buch(&self) -> Result<(PoIBundle, Vec<CompletedSegment>), String> {
+        let liste = self.buch_holen()?;
+        let bundle = self.buendel_aus(&liste)?;
+        let folge: Vec<CompletedSegment> = kanonisch_ordnen(&liste).into_iter().cloned().collect();
         // ⚑ **Dieselbe Zahl wie im Bündel, und das wird geprüft**
         // (Fund 187). Sie ging auseinander: Das Bündel trug eine Eins,
-        // die Shards rechneten gegen die wirkliche Zahl. Ein Bündel,
-        // dessen Signatur für eine andere Segmentzahl gegeben wurde als
-        // die, die darin steht, ist nicht prüfbar.
+        // die Shards rechneten gegen die wirkliche Zahl. Seit Fund 744
+        // geht das Bündel selbst an die Shards, und jeder liest Zahl und
+        // Anspruch aus genau der Struktur, über die er unterschreibt.
         // 📌 Seit Sitzungen nebeneinander laufen (2026-11-15), aus dem Bündel
         //   und nicht neu aus der Liste: Dazwischen kann ein Lauf anhängen.
-        let segmente = u64::from(bundle.segmente);
         let zuschnitte = self.besetzung.zuschnitte.clone();
 
         // ⚑ **Jeder Shard unterschreibt selbst.** Der Koordinator kann
@@ -1202,10 +1431,8 @@ impl Coordinator {
         for j in 0..self.weg.shardzahl() {
             match self.weg.frage(
                 j,
-                &crate::shardweg::Shardanfrage::Unterschreibe {
-                    botschaft: botschaft.clone(),
-                    vtfe: bundle.vtfe_claimed,
-                    segmente,
+                &crate::shardweg::Shardanfrage::UnterschreibeBuendel {
+                    buendel: Box::new(bundle.clone()),
                     zuschnitte: zuschnitte.clone(),
                 },
             )? {
@@ -1217,10 +1444,7 @@ impl Coordinator {
             }
         }
         let agg = aggregate_signatures(&sigs).map_err(|e| e.to_string())?;
-        Ok(PoIBundle {
-            aggregate_sig: BlsSignature(agg.0),
-            ..bundle
-        })
+        Ok((PoIBundle { aggregate_sig: BlsSignature(agg.0), ..bundle }, folge))
     }
 
     /// Die abgeschlossenen Segmente (für Tests/Inspektion).
@@ -1305,6 +1529,18 @@ impl Coordinator {
         self.verworfen.fetch_add(vorgaenger.verworfene_segmente(), Ordering::Relaxed);
         if !eigene.is_empty() {
             self.anhaengen(eigene);
+        }
+        // ⚑ Stufe 4: die geerbten Sitzungen auch bei den Shards des neuen
+        //   Koordinators abschliessen. Ein Vertreter hat sie nicht gerechnet
+        //   und lehnt ab; steht er an der ersten Position, kommen sie in kein
+        //   Bündel (gemeldet, nicht still).
+        let mut je: std::collections::BTreeMap<u64, Vec<CompletedSegment>> = std::collections::BTreeMap::new();
+        for c in self.liste().iter() {
+            je.entry(sitzung_und_position(&c.id).0).or_default().push(c.clone());
+        }
+        for (sitzung, mut segmente) in je {
+            segmente.sort_by_key(|c| c.position);
+            self.abschluss_melden(sitzung, segmente.len() as u64, segmente);
         }
         Ok(zahl)
     }
@@ -1474,4 +1710,22 @@ mod tests {
         drop(tor.eintreten());
         assert_eq!(*tor.frei.lock().expect("Tor"), 1);
     }
+
+    /// ⚑ **Pässe und Token eines abgebrochenen Laufs** (2026-12-06): Der
+    /// Prefill über `P` Positionen bringt das erste Token mit seinem letzten
+    /// Pass; davor keines. Bei einer fertigen Antwort stimmen Pässe und
+    /// Preis überein. Die Kennung trägt Sitzung und Position lesbar.
+    #[test]
+    fn paesse_token_und_kennung() {
+        assert_eq!(token_zu_paessen(5, 0), 0);
+        assert_eq!(token_zu_paessen(5, 4), 0, "Prefill nicht fertig");
+        assert_eq!(token_zu_paessen(5, 5), 1);
+        assert_eq!(token_zu_paessen(5, 9), 5);
+        assert_eq!(token_zu_paessen(0, 9), 0);
+        for k in 1..20u64 {
+            assert_eq!(token_zu_paessen(5, myl_types::inferenzauftrag::preis(5, k)), k);
+        }
+        assert_eq!(sitzung_und_position(&segment_kennung(11, 7, 5)), (11, 7));
+    }
 }
+

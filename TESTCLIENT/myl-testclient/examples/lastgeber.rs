@@ -70,19 +70,38 @@ const QUELLEN: std::ops::Range<u8> = 0..myl_node::kette::PROBEKONTEN;
 /// etwas Luft.
 const RESERVE_JE_KONTO: u64 = 4 * myl_tokenomics::UNITS_PER_MYL;
 
-/// Rund so viele Bytes hat eine Überweisung oder ein Burn.
-const BYTES_JE_TX: u64 = 200;
+/// ⚑ **Die Gebühreneinheiten einer Transaktion, gemessen statt geschätzt**
+/// (2026-12-08): einmal an einem unterschriebenen Burn und einer
+/// unterschriebenen Überweisung, die größere zählt.
+///
+/// 📌 Bis dahin stand hier „rund 200 Byte“ plus eine Prüfeinheit, 1 200
+/// Einheiten. Seit ML-DSA wiegt ein Burn rund 9 450. Jeder Absender bekam so
+/// 100 000 und konnte genau 10 Burns bezahlen; in drei Podläufen
+/// (`lang-d5`, `lang-d5c`, `lang-d5d`) nahm die Kette in der Stufe 50/s genau
+/// 1 000 von 3 008 auf, der Rest lag unbezahlbar im Mempool, und weil die
+/// Zählung dieselbe Schätzung nahm, hiess er „verloren“ statt „ohne Guthaben“.
+static EINHEITEN_JE_TX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// Misst [`EINHEITEN_JE_TX`] einmal.
+fn einheiten_messen(netzwert: &Hash, sk: &Schluesselbund, nach: Address) -> Result<(), String> {
+    let burn = Transaktion::signiere(netzwert, sk, 0, Anweisung::Burn { betrag: 1 }).map_err(|e| format!("{e:?}"))?;
+    let ueberweisung = Transaktion::signiere(netzwert, sk, 0, Anweisung::Ueberweisung { nach, betrag: u64::MAX })
+        .map_err(|e| format!("{e:?}"))?;
+    let _ = EINHEITEN_JE_TX.set(burn.gebuehreneinheiten().max(ueberweisung.gebuehreneinheiten()));
+    Ok(())
+}
 
 /// **Was ein Burn von 1 kostet** beim Grundpreis `grundpreis`: der Betrag
-/// und die Gebühr nach Einheiten (Bytes plus eine Prüfeinheit).
+/// und die Gebühr.
 fn kosten_je_burn(grundpreis: u64) -> u64 {
     1 + gebuehr(grundpreis)
 }
 
 /// Die Gebühr einer Transaktion beim Grundpreis `grundpreis`, wie die Kette
-/// sie rechnet (`Transaktion::gebuehreneinheiten`), mit runden Bytes.
-fn gebuehr(grundpreis: u64) -> u64 {
-    grundpreis.max(1) * (BYTES_JE_TX + myl_consensus::block::PRUEFEINHEIT)
+/// sie rechnet (`Transaktion::gebuehreneinheiten`), nach der Messung.
+fn gebuehr(grundpreis_milli: u64) -> u64 {
+    let einheiten = *EINHEITEN_JE_TX.get().expect("einheiten_messen vor der ersten Gebuehr");
+    myl_consensus::block::gebuehr_fuer(grundpreis_milli.max(myl_consensus::block::PREIS_TEILE), einheiten)
 }
 /// So viele Überweisungen je Quelle und Runde: unter der Grenze des
 /// Mempools je Absender (64).
@@ -206,7 +225,7 @@ fn ausstatten(l: &Leitung, absender: &[(Schluesselbund, Address)], mut ziel: u64
             if rest.is_empty() {
                 break;
             }
-            let bedarf = ziel + stand.aufschlag_konto + gebuehr(stand.grundpreis_je_byte);
+            let bedarf = ziel + stand.aufschlag_konto + gebuehr(stand.grundpreis_milli);
             let zahl = rest.len().min(JE_RUNDE).min((stand.guthaben.saturating_sub(RESERVE_JE_KONTO) / bedarf) as usize);
             let mut fehler = Vec::new();
             for (i, nach) in rest[..zahl].iter().enumerate() {
@@ -338,7 +357,7 @@ fn stufe(l: &Leitung, absender: &[(Schluesselbund, Address)], rate: u64, dauer: 
     // Der Grundpreis während der Stufe, einmal je halbe Sekunde.
     while Instant::now() < ende {
         if let Ok(s) = l.stand(&absender[0].1) {
-            preis_max.fetch_max(s.grundpreis_je_byte, Ordering::Relaxed);
+            preis_max.fetch_max(s.grundpreis_milli, Ordering::Relaxed);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -377,7 +396,7 @@ fn stufe(l: &Leitung, absender: &[(Schluesselbund, Address)], rate: u64, dauer: 
             // 📌 `kurz-last` (2026-11-03): In einer gedeckelten Stufe bleibt
             //    ein Absender an der Nummer stehen, die er nicht mehr bezahlen
             //    kann; das ist kein Verlust der Kette, aber auch keine Aufnahme.
-            if s.guthaben < kosten_je_burn(s.grundpreis_je_byte) {
+            if s.guthaben < kosten_je_burn(s.grundpreis_milli) {
                 ohne_guthaben += fehlt;
             } else {
                 verloren += fehlt;
@@ -407,7 +426,7 @@ fn stufe(l: &Leitung, absender: &[(Schluesselbund, Address)], rate: u64, dauer: 
 fn abklingen(l: &Leitung, a: &Address, boden: u64) -> Result<(), String> {
     let beginn = Instant::now();
     loop {
-        let preis = l.stand(a)?.grundpreis_je_byte;
+        let preis = l.stand(a)?.grundpreis_milli;
         if preis <= boden {
             println!("[last] grundpreis wieder am boden ({boden}) nach {} s", beginn.elapsed().as_secs());
             return Ok(());
@@ -437,7 +456,10 @@ fn lauf(a: &[String]) -> Result<(), String> {
         let a = adresse(&sk)?;
         absender.push((sk, a));
     }
-    let boden = l.stand(&absender[0].1)?.grundpreis_je_byte;
+    let stand = l.stand(&absender[0].1)?;
+    let boden = stand.grundpreis_milli;
+    einheiten_messen(&stand.netzwert, &absender[0].0, absender[0].1)?;
+    println!("[last] je Transaktion {} Gebuehreneinheiten", gebuehr(myl_consensus::block::PREIS_TEILE));
     for rate in raten {
         // Vor jeder Stufe nachfüllen, nach dem Bedarf dieser Stufe: Burns je
         // Absender mal ihre Kosten am Boden, mit einem Viertel Reserve

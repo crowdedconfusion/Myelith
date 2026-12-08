@@ -237,6 +237,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "getrandom"
+version = "0.2.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "wasi",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -349,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "myl-gateway"
-version = "0.19.0"
+version = "0.21.1"
 dependencies = [
  "async-trait",
  "borsh",
@@ -361,11 +372,12 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.81.0"
+version = "0.88.0"
 dependencies = [
  "blst",
  "borsh",
  "curve25519-dalek",
+ "getrandom",
  "hex",
  "ml-dsa",
  "sha2",
@@ -479,9 +491,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

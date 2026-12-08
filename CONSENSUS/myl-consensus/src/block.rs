@@ -46,7 +46,14 @@ use myl_types::ids::{Address, MinerId};
 /// Wie viele Blöcke auf eine Epoche gehen.
 ///
 /// **Abgeleitet, nicht gesetzt:** Epochenlänge geteilt durch Blockzeit,
-/// also 3600 s / 2 s. Beide sind Governance-Parameter
+/// also 3600 s / 6 s.
+///
+/// ⚑ **Seit dem 2026-12-07 6 s statt 2 s** (Entscheidung des
+/// Projektinhabers nach Abwägung der Sicherheit): Ein voller Block braucht
+/// weltweit rund 2,3 s bis zu allen Knoten; bei 2 s entstehen vor der
+/// Endgültigkeit regelmässig Gabeln, teure Blöcke drängen die Prüfung über
+/// den Slot, und eine Uhrabweichung von einer Sekunde ist ein halber Slot.
+/// Die Stunde je Epoche bleibt, also 600 Blöcke. Beide sind Governance-Parameter
 /// (`myl_governance::Parameter::{Epochenlaenge, Blockzeit}`), und ein
 /// Test dort hält diese Zahl gegen sie.
 ///
@@ -57,7 +64,7 @@ use myl_types::ids::{Address, MinerId};
 /// abhängig, der sich ändern kann, während der Block schon in der Kette
 /// steht. Wer die Epochenlänge ändern will, ändert damit einen
 /// Konsensvertrag und nicht einen Parameter.
-pub const BLOECKE_JE_EPOCHE: u64 = 1_800;
+pub const BLOECKE_JE_EPOCHE: u64 = 600;
 
 /// Die Epoche, zu der eine Blockhöhe gehört.
 ///
@@ -701,9 +708,14 @@ pub enum Anweisung {
     },
     /// Das Gateway rechnet einen Kanal bis zu einem offengelegten Glied ab,
     /// zugeordnet der Epoche der Anfragen. Angehängt.
+    ///
+    /// ⚑ `von` ist die Untergrenze des schon Abgerechneten (Entscheidung vom
+    /// 2026-12-07): gültig bei `von ≤ abgerechnet < index`; die Gebühr zählt
+    /// `index − von`, die Kette prüft vom gespeicherten Glied aus.
     KanalAbrechnen {
         sitzung: myl_types::ids::SitzungId,
         epoche: u64,
+        von: u64,
         index: u64,
         glied: myl_types::hash::Hash,
     },
@@ -717,10 +729,26 @@ pub enum Anweisung {
     },
     /// Ein Pod belegt die Freigabe eines Gateways mit dem höchsten Glied, das
     /// er bekam. Angehängt.
+    ///
+    /// ⚑ `von` wie bei [`Anweisung::KanalAbrechnen`]: gültig bei `von ≤
+    /// belegt < index`, Gebühr nach `index − von`.
     FreigabeBelegen {
         freigabe: myl_types::freigabe::Freigabe,
+        von: u64,
         index: u64,
         glied: myl_types::hash::Hash,
+    },
+    /// ⚑ **Die Tür bucht auf Epoche, Pod und Sitzung der Arbeit**
+    /// (Fund 745): wie [`Anweisung::SitzungAusgeben`], dazu als bezahlt
+    /// gezählt für `pod` in `epoche` (die laufende oder die vorige). Die
+    /// Kette nimmt nur den kanonischen Pod der Sitzung an (Fund 746), also
+    /// den, der sie rechnet. Angehängt.
+    SitzungAusgebenFuer {
+        vorhaben: Vorhaben,
+        vollmacht: Option<myl_types::vollmacht::Vollmacht>,
+        epoche: u64,
+        pod: myl_types::ids::PodId,
+        sitzung: u64,
     },
 }
 
@@ -1006,8 +1034,13 @@ impl Transaktion {
             // ⚑ Getrennte Kenntnis: zwei Unterschriften des Gateways und je
             //   256 Glieder eine Prüfeinheit, damit Hashketten im Block nicht
             //   zum Preis von Bytes zu haben sind.
-            Anweisung::FreigabeBelegen { index, .. } => 2 + index / 256,
-            Anweisung::KanalAbrechnen { index, .. } => index / 256 + 1,
+            // ⚑ **Nach der Strecke `index − von`** (Entscheidung vom
+            //   2026-12-07): Die Kette prüft vom gebuchten Glied aus, und `von`
+            //   ist dessen Untergrenze. 📌 Bis dahin zählte der absolute Index:
+            //   Eine späte Abrechnung eines langen Kanals kostete bis zum
+            //   Sechzehnfachen dessen, was sie prüfen liess.
+            Anweisung::FreigabeBelegen { von, index, .. } => 2 + index.saturating_sub(*von) / 256,
+            Anweisung::KanalAbrechnen { von, index, .. } => index.saturating_sub(*von) / 256 + 1,
             _ => 0,
         };
         self.gebuehrenbytes().saturating_add(PRUEFEINHEIT.saturating_mul(pruefungen.saturating_add(2)))
@@ -1065,6 +1098,25 @@ pub struct GepruefteTransaktion(Transaktion);
 /// Grundpreis erst bei rund 3 000 Transaktionen je Block. ⚠️ Vorläufig bis
 /// zur Messung der Prüfrate auf der kleinsten zugelassenen Maschine.
 pub const PRUEFEINHEIT: u64 = 1_000;
+
+/// ⚑ **Der Grundpreis zählt in Tausendsteln** eines Kleinstbetrags je
+/// Gebühreneinheit (2026-12-08, Podläufe `lang-d5` bis `lang-d5e`). 📌 Mit
+/// einem Boden von 1 je Einheit war der Boden zugleich die kleinste Stufe:
+/// Der Preis nach dem Überschuss (`boden · exp(überschuss / F)`, abgerundet)
+/// verließ ihn erst bei `ln 2 · F`, rund 150 volle Blöcke ohne Pause, und
+/// stieg dann gleich auf das Doppelte. Ein ganzzahliger Preis braucht einen
+/// Boden weit über eins, damit er in kleinen Schritten folgen kann. Hier
+/// bleibt die Gebühr am Boden dieselbe, nur die Auflösung wird feiner: Der
+/// Preis reagiert schon auf ein Tausendstel von `F`.
+pub const PREIS_TEILE: u64 = 1_000;
+
+/// **Die Gebühr** für `einheiten` Gebühreneinheiten beim Grundpreis
+/// `preis_milli` (Tausendstel je Einheit), aufgerundet: Kette, Mempool und
+/// Wallets rechnen sie gleich.
+pub fn gebuehr_fuer(preis_milli: u64, einheiten: u64) -> u64 {
+    let g = (u128::from(preis_milli) * u128::from(einheiten)).div_ceil(u128::from(PREIS_TEILE));
+    u64::try_from(g).unwrap_or(u64::MAX)
+}
 
 /// ⚑ **Prüft die Unterschriften vieler Transaktionen auf einmal**
 /// (2026-10-28): erst als Stapel ([`myl_types::bls::verify_batch`]); trägt
@@ -1494,6 +1546,25 @@ mod tests {
     fn burn(n: u8, betrag: u64) -> Transaktion {
         Transaktion::signiere(&netz(), &schluessel(n), 0, Anweisung::Burn { betrag })
             .expect("signieren")
+    }
+
+    /// ⚑ **Entscheidung 7: Die Gebühr einer Abrechnung zählt die Strecke
+    /// `index − von`, nicht den absoluten Index.** Gleich lang kodiert, also
+    /// gleiche Bytes; der Unterschied sind genau die Prüfeinheiten.
+    #[test]
+    fn die_abrechnung_zahlt_nach_der_strecke() {
+        let abrechnung = |von: u64| {
+            Transaktion::signiere(
+                &netz(),
+                &schluessel(4),
+                0,
+                Anweisung::KanalAbrechnen { sitzung: myl_types::ids::SitzungId::new([1; 32]), epoche: 0, von, index: 4_096, glied: Hash::sha256(b"g") },
+            )
+            .expect("signieren")
+        };
+        let (lang, kurz) = (abrechnung(0), abrechnung(4_000));
+        assert_eq!(lang.gebuehrenbytes(), kurz.gebuehrenbytes());
+        assert_eq!(lang.gebuehreneinheiten() - kurz.gebuehreneinheiten(), 16 * PRUEFEINHEIT, "17 gegen eine Prüfeinheit");
     }
 
     /// ⚑ **H7: Ein gekürzter Block hat denselben Hash wie der volle**, mit

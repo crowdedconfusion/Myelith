@@ -1,7 +1,7 @@
 # INTEGER_LLM: Inferenz ganz ohne Gleitkomma (`kernels`, `runtime`, `pipeline`, θ_v)
 
-> **Version:** 0.154.3 (θ_v 0.22.0; kernels 0.93.0, runtime 0.107.1, pipeline 0.15.6)
-> **Datum:** 2026-12-04
+> **Version:** 0.155.1 (θ_v 0.22.0; kernels 0.93.1, runtime 0.108.0, pipeline 0.15.7)
+> **Datum:** 2026-12-08
 > **Status:** Rechnet die Modelle des Katalogs bitgleich auf der CPU
 > (`reference`, `cpu-simd` mit NEON und AVX2), auf Apple-Grafik (`metal`)
 > und, nach bestandener Selbstprüfung, auf Karten von NVIDIA und AMD. Das
@@ -671,6 +671,15 @@ aber die numerische Validierung erfolgt ausschließlich auf GPU-Hardware
   volle Paritätstests nur auf GPU-Runnern (nightly oder PR-basiert)
 
 ## Changelog
+
+### v0.155.1 (2026-12-08): Die Gleitkomma-Prüfung kennt die getrennte Kenntnis
+
+- `tests/audit/test_no_float.py` führt `myl-ledger/src/getrennt.rs`, `myl-types/src/hashkette.rs`, `kanal.rs` und `freigabe.rs` im Konsenspfad. 📌 Sie kamen am 2026-12-06 in die Konsens-Kisten, und die Prüfung der Vollständigkeit schlug seitdem an. Keine der vier enthält Gleitkomma.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert haben sich nur die Sperrdateien von kernels (0.93.1), runtime und pipeline (0.15.7).
+
+### v0.155.0 (2026-12-07): Grösse des Wortschatzes (runtime 0.108.0)
+
+- `Tokenizer::groesse`: wie viele Token der Wortschatz kennt, samt hinzugefügten. Der Pod prüft damit ein von aussen gegebenes Präfix, bevor es ins Embedding geht. Am Rechenpfad nichts geändert.
 
 ### v0.154.3 (2026-12-04): `pin-project-lite` 0.2.19 (runtime 0.107.1, pipeline 0.15.6)
 

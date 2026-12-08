@@ -232,7 +232,7 @@ pub const BLOCK_NEULINGE_HOECHSTENS: usize = 16;
 /// ⚑ **Das Ziel des Grundpreises in Gebühreneinheiten** (2026-10-28,
 /// Festlegung des Projektinhabers): rund 500 Transaktionen je Block (je
 /// Prüfeinheit plus rund 200 Bytes). Ist ein Block voller, steigt der Preis,
-/// ist er leerer, sinkt er, je Block um höchstens ein Achtel. Bis zum
+/// ist er leerer, sinkt er ([`naechster_ueberschuss`]). Bis zum
 /// 2026-10-28 ein halber Block in Bytes, rund 3 000 Transaktionen, weit über
 /// dem, was ein Knoten prüft. ⚠️ Vorläufig bis zur Messung auf der
 /// kleinsten zugelassenen Maschine.
@@ -242,8 +242,21 @@ pub const GRUNDPREIS_ZIEL_EINHEITEN: u64 = 500 * (myl_consensus::block::PRUEFEIN
 /// das Doppelte des Ziels.
 pub const BLOCK_EINHEITEN_HOECHSTENS: u64 = 2 * GRUNDPREIS_ZIEL_EINHEITEN;
 
-/// Um höchstens den so vielten Teil wandert der Grundpreis je Block.
-pub const GRUNDPREIS_SCHRITT_TEILER: u64 = 8;
+/// Ab so vielen gemerkten Wählern werden alte Stimmen vergessen
+/// ([`Kette::stimme_vermerken`]).
+pub const STIMMEN_GEMERKT_HOECHSTENS: usize = 1024;
+
+/// ⚑ **Wie träge der Grundpreis ist, je Millisekunde Takt** (Entscheidung
+/// vom 2026-12-07): der Bruch `F` aus `preis = boden · exp(überschuss / F)`
+/// ist `ziel · GRUNDPREIS_TRAEGHEIT_MS / takt`. Damit steigt der Preis bei
+/// vollen Blöcken um ein Achtel je zwölf Sekunden, gleich bei jedem Takt:
+/// `1 / ln(9/8) = 8,4903`, mal 12 000 ms.
+pub const GRUNDPREIS_TRAEGHEIT_MS: u64 = 101_884;
+
+/// So weit läuft der Überschuss höchstens, in Vielfachen des Bruchs: Der
+/// Preis erreicht dann `boden · e^10`, rund das 22 026-Fache, und
+/// [`myl_tokenomics::exp_approx::exp_approx`] rechnet bis genau dorthin.
+pub const GRUNDPREIS_UEBERSCHUSS_BRUECHE: u64 = 10;
 
 /// ⚑ **Die Teilung der Gebühren** (Festlegung des Projektinhabers): von
 /// dreizehn Teilen drei an die Treasury, zehn an die Validatoren.
@@ -256,23 +269,44 @@ pub const HINTERLEGT_ANMELDUNG: u8 = 0;
 /// Siehe [`HINTERLEGT_ANMELDUNG`].
 pub const HINTERLEGT_SITZUNG: u8 = 1;
 
-/// Der Grundpreis des nächsten Blocks aus dem jetzigen und den Bytes, die
-/// dieser Block an Gebühren gezählt hat.
+/// Der Bruch `F` des Grundpreises bei einem Takt von `slot_ms`
+/// ([`GRUNDPREIS_TRAEGHEIT_MS`]); mindestens eins.
+pub fn grundpreis_bruch(slot_ms: u64) -> u64 {
+    let f = u128::from(GRUNDPREIS_ZIEL_EINHEITEN) * u128::from(GRUNDPREIS_TRAEGHEIT_MS) / u128::from(slot_ms.max(1));
+    u64::try_from(f).unwrap_or(u64::MAX).max(1)
+}
+
+/// ⚑ **Der Überschuss nach einem Block** (Entscheidung vom 2026-12-07):
+/// was ein Block über dem Ziel verbrauchte, kommt dazu,
+/// was er darunter blieb, geht ab; nie unter null, nie über
+/// [`GRUNDPREIS_UEBERSCHUSS_BRUECHE`] Brüche.
 ///
-/// `preis · (bytes − ziel) / ziel / 8`. ⚑ **Mindestens eins
-/// nach oben**, wenn der Block über dem Ziel lag; sonst bliebe ein Preis
-/// von eins für immer bei eins, weil ein Achtel davon null ist. Nie unter
-/// dem Boden.
-pub fn naechster_grundpreis(preis: u64, bytes: u64, boden: u64) -> u64 {
-    let ziel = GRUNDPREIS_ZIEL_EINHEITEN as u128;
-    let p = preis as u128;
-    let neu = if bytes as u128 > ziel {
-        let schritt = p * (bytes as u128 - ziel) / ziel / GRUNDPREIS_SCHRITT_TEILER as u128;
-        p + schritt.max(1)
-    } else {
-        p - p * (ziel - bytes as u128) / ziel / GRUNDPREIS_SCHRITT_TEILER as u128
-    };
-    u64::try_from(neu).unwrap_or(u64::MAX).max(boden)
+/// 📌 **Warum nicht mehr der Preis selbst** (Podlauf `lang-s4g`): Die alte
+/// Regel rechnete `preis · (1 ± abstand / 8)` je Block und rundete ab. Unter
+/// acht verlor ein Schritt nach unten alles, einer nach oben gewann
+/// mindestens eins; der Preis rastete ein und lag nach der Laststufe bei 7
+/// statt 1. Der Überschuss ist eine Summe ganzer Einheiten, er verliert
+/// nichts, und der Preis folgt aus ihm allein: Gleich viel über und unter
+/// dem Ziel ergibt wieder denselben Preis.
+pub fn naechster_ueberschuss(ueberschuss: u64, einheiten: u64, bruch: u64) -> u64 {
+    ueberschuss
+        .saturating_add(einheiten)
+        .saturating_sub(GRUNDPREIS_ZIEL_EINHEITEN)
+        .min(bruch.saturating_mul(GRUNDPREIS_UEBERSCHUSS_BRUECHE))
+}
+
+/// ⚑ **Der Grundpreis aus dem Überschuss**: `boden · exp(überschuss / F)`,
+/// ganzzahlig über der eingefrorenen Tabelle, abgerundet, nie unter dem
+/// Boden.
+pub fn grundpreis_aus(ueberschuss: u64, bruch: u64, boden: u64) -> u64 {
+    // Die Eingabe von `exp_approx` hat 16 Nachkommabits, die Ausgabe 32;
+    // ueber 10 rechnet sie nicht (Probe `der_grundpreis_folgt_dem_ueberschuss`).
+    const EINS: u128 = 1 << 16;
+    let f = u128::from(bruch.max(1));
+    let x = (u128::from(ueberschuss) * EINS / f).min(10 * EINS);
+    let e = myl_tokenomics::exp_approx::exp_approx(x as i64).max(0) as u128;
+    let p = (u128::from(boden) * e) >> 32;
+    u64::try_from(p).unwrap_or(u64::MAX).max(boden)
 }
 
 /// Eine wartende Transaktion im Mempool.
@@ -291,6 +325,11 @@ struct Wartend {
     bytes: usize,
     /// Ob der Absender bei der Aufnahme ein Neuling war.
     neuling: bool,
+    /// Die Kennung, einmal bei der Aufnahme.
+    kennung: Hash,
+    /// ⚑ Was sie den Absender kostet (die Gebühr beim Grundpreis der
+    /// Aufnahme), einmal bei der Aufnahme ([`Kette::aufnehmen_mit_grund`]).
+    kosten: u64,
 }
 
 impl Wartend {
@@ -303,6 +342,23 @@ impl Wartend {
         let ((a, an), (b, bn)) = (self.preis(), andere.preis());
         a * bn < b * an
     }
+}
+
+/// ⚑ **Je Absender nach Nummer, auf den Plätzen seines Eingangs**
+/// (Durchsicht vom 2026-12-07): Die Verzahnung der Absender bleibt die des
+/// Eingangs, aber eine Nummer, die ihre Vorgängerin im Gossip überholt hat,
+/// steht wieder hinter ihr. So kommen beide in denselben Block.
+fn nach_nummer_ordnen(liste: Vec<Wartend>) -> Vec<Wartend> {
+    let plaetze: Vec<Address> = liste.iter().map(|w| w.absender).collect();
+    let mut je: std::collections::HashMap<Address, Vec<Wartend>> = std::collections::HashMap::new();
+    for w in liste {
+        je.entry(w.absender).or_default().push(w);
+    }
+    for v in je.values_mut() {
+        // Absteigend, damit `pop` die kleinste Nummer gibt.
+        v.sort_by_key(|w| std::cmp::Reverse(w.tx.nonce));
+    }
+    plaetze.iter().filter_map(|a| je.get_mut(a).and_then(Vec::pop)).collect()
 }
 
 /// **Die schon geprüften Unterschriften** (Skalierung, 2026-10-29): je
@@ -346,14 +402,27 @@ impl Unterschriften {
 struct Mempool {
     liste: Vec<Wartend>,
     je_absender: std::collections::HashMap<Address, usize>,
+    /// Je Absender und Nummer die Kennung der wartenden Transaktion: eine
+    /// Nummer wartet höchstens einmal (Durchsicht vom 2026-12-07).
+    nummern: std::collections::HashMap<(Address, u64), Hash>,
     neulinge: usize,
     /// Die Zahl der Plätze, Vorgabe [`MEMPOOL_HOECHSTENS`].
     plaetze: usize,
+    /// Je Absender die Summe der [`Wartend::kosten`] (2026-12-08), damit die
+    /// Prüfung auf Deckung nicht über den ganzen Mempool läuft (Fund 668).
+    kosten_je_absender: std::collections::HashMap<Address, u64>,
 }
 
 impl Default for Mempool {
     fn default() -> Self {
-        Self { liste: Vec::new(), je_absender: Default::default(), neulinge: 0, plaetze: MEMPOOL_HOECHSTENS }
+        Self {
+            liste: Vec::new(),
+            je_absender: Default::default(),
+            nummern: Default::default(),
+            neulinge: 0,
+            plaetze: MEMPOOL_HOECHSTENS,
+            kosten_je_absender: Default::default(),
+        }
     }
 }
 
@@ -370,19 +439,54 @@ impl Mempool {
         self.je_absender.get(a).copied().unwrap_or(0)
     }
 
+    /// Was die wartenden Transaktionen von `a` zusammen kosten.
+    fn kosten_je_absender(&self, a: &Address) -> u64 {
+        self.kosten_je_absender.get(a).copied().unwrap_or(0)
+    }
+
+    /// Bucht eine entnommene Transaktion aus den Zählern.
+    fn ausbuchen(&mut self, w: &Wartend) {
+        self.nummern.remove(&(w.absender, w.tx.nonce));
+        if let Some(n) = self.je_absender.get_mut(&w.absender) {
+            *n = n.saturating_sub(1);
+        }
+        if let Some(k) = self.kosten_je_absender.get_mut(&w.absender) {
+            *k = k.saturating_sub(w.kosten);
+        }
+        self.neulinge -= usize::from(w.neuling);
+    }
+
     /// Die Absender der wartenden Transaktionen.
     fn absender(&self) -> impl Iterator<Item = Address> + '_ {
         self.je_absender.keys().copied()
     }
 
+    /// ⚑ Die wartenden Transaktionen zu diesen Kennungen, je Kennung eine
+    /// Stelle (NETWORKING 4.1, Kompaktbloecke). Ein Verzeichnis je Aufruf:
+    /// Bei 6 000 Wartenden kostet das weniger als die Kopie eines Blocks.
+    fn nach_kennungen(&self, kennungen: &[Hash]) -> Vec<Option<Transaktion>> {
+        let verzeichnis: std::collections::HashMap<&Hash, &Transaktion> = self.liste.iter().map(|w| (&w.kennung, &w.tx)).collect();
+        kennungen.iter().map(|k| verzeichnis.get(k).map(|t| (*t).clone())).collect()
+    }
+
+    /// Die Kennung der Transaktion, die für `absender` mit `nonce` wartet.
+    fn wartet(&self, absender: &Address, nonce: u64) -> Option<Hash> {
+        self.nummern.get(&(*absender, nonce)).copied()
+    }
+
     fn hinein(&mut self, w: Wartend) {
+        self.nummern.insert((w.absender, w.tx.nonce), w.kennung);
         *self.je_absender.entry(w.absender).or_insert(0) += 1;
+        let k = self.kosten_je_absender.entry(w.absender).or_insert(0);
+        *k = k.saturating_add(w.kosten);
         self.neulinge += usize::from(w.neuling);
         self.liste.push(w);
     }
 
     fn alle_nehmen(&mut self) -> Vec<Wartend> {
         self.je_absender.clear();
+        self.kosten_je_absender.clear();
+        self.nummern.clear();
         self.neulinge = 0;
         std::mem::take(&mut self.liste)
     }
@@ -415,10 +519,21 @@ impl Mempool {
             return false;
         };
         let w = self.liste.remove(i);
-        if let Some(n) = self.je_absender.get_mut(&w.absender) {
-            *n = n.saturating_sub(1);
+        self.ausbuchen(&w);
+        true
+    }
+
+    /// Ersetzt die wartende Transaktion mit Absender und Nummer von `neu`,
+    /// wenn `neu` je Einheit mehr bietet; `true`, wenn sie ersetzt ist.
+    fn ersetzen(&mut self, neu: &Wartend) -> bool {
+        let Some(i) = self.liste.iter().position(|w| w.absender == neu.absender && w.tx.nonce == neu.tx.nonce) else {
+            return false;
+        };
+        if !self.liste[i].billiger_als(neu) {
+            return false;
         }
-        self.neulinge -= usize::from(w.neuling);
+        let w = self.liste.remove(i);
+        self.ausbuchen(&w);
         true
     }
 
@@ -458,6 +573,50 @@ impl Mempool {
             }
         }
         true
+    }
+}
+
+/// ⚑ **Warum der Mempool eine Transaktion abweist** (2026-12-08). 📌 Bis
+/// hierher kannte der Aufrufer nur „nein“, und eine Wallet las „Nummer
+/// verbraucht, eine andere wartet mit derselben Nummer, Mempool voll oder zu
+/// viele vom selben Absender“; in den Podläufen `lang-d5` und `lang-d5b`
+/// blieb so offen, welcher Grund eine Kanaleröffnung abwies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Abweisung {
+    /// Ein zustandsloser Knoten führt keinen Mempool.
+    OhneMempool,
+    /// Die Nummer ist im Zustand schon verbraucht.
+    NummerVerbraucht,
+    /// Das Kontingent der Neulinge ist voll.
+    NeulingeVoll,
+    /// Mit derselben Nummer wartet schon eine, die nicht weniger bietet.
+    NummerWartet,
+    /// Der Absender hat schon [`MEMPOOL_JE_ABSENDER`] wartende.
+    AbsenderVoll,
+    /// Der Mempool ist voll, und nichts bietet weniger.
+    MempoolVoll,
+    /// Die wartenden des Absenders und diese zusammen kosten mehr, als er hat.
+    Ungedeckt {
+        /// Was alle zusammen kosten.
+        noetig: u64,
+        /// Was er hat.
+        guthaben: u64,
+    },
+}
+
+impl std::fmt::Display for Abweisung {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OhneMempool => write!(f, "dieser Knoten führt keinen Mempool"),
+            Self::NummerVerbraucht => write!(f, "Nummer schon verbraucht"),
+            Self::NeulingeVoll => write!(f, "zu viele neue Konten im Mempool"),
+            Self::NummerWartet => write!(f, "mit derselben Nummer wartet schon eine, die nicht weniger bietet"),
+            Self::AbsenderVoll => write!(f, "zu viele wartende vom selben Absender ({MEMPOOL_JE_ABSENDER})"),
+            Self::MempoolVoll => write!(f, "Mempool voll"),
+            Self::Ungedeckt { noetig, guthaben } => {
+                write!(f, "nicht gedeckt: alle wartenden dieses Absenders kosten {noetig}, Guthaben {guthaben}")
+            }
+        }
     }
 }
 
@@ -503,10 +662,13 @@ fn voll_ziehen(
 
 /// Was [`Kette::zuschreibung_der_epoche`] liefert.
 struct Epochenzuschreibung {
-    /// Was in dieser Epoche ausgeschüttet wird.
-    zuschreibung: myl_tokenomics::Zuschreibung,
-    /// Was erst nach der Streitfrist gutgeschrieben wird (Anlaufregel).
-    zurueck: std::collections::BTreeMap<myl_types::ids::MinerId, u64>,
+    /// ⚑ Was je Pod verdient wäre, sobald bezahlt (Fund 745): zurückgehalten
+    /// bis zum Abschluss der nächsten Epoche
+    /// ([`myl_ledger::getrennt::binden`]).
+    bezahlt_je_pod: Vec<(myl_types::ids::PodId, std::collections::BTreeMap<myl_types::ids::MinerId, u64>)>,
+    /// Dasselbe für Pods, die allein rechneten: danach erst nach der
+    /// Streitfrist (Anlaufregel).
+    zurueck_je_pod: Vec<(myl_types::ids::PodId, std::collections::BTreeMap<myl_types::ids::MinerId, u64>)>,
     /// Die Pods, die allein rechneten: Jedes ihrer Segmente wird gezogen.
     allein: Vec<myl_types::ids::PodId>,
     /// Die gültig unterschriebenen Bündel (für die Stichprobe).
@@ -529,7 +691,7 @@ struct Epochenzuschreibung {
 #[derive(Debug, Default)]
 struct NachZwillingen {
     /// Vergütet in dieser Epoche.
-    bezahlt: Vec<myl_tokenomics::Podabrechnung>,
+    bezahlt: Vec<(myl_types::ids::PodId, myl_tokenomics::Podabrechnung)>,
     /// Ein Pod, der allein rechnete (Anlaufregel): erst nach der
     /// Streitfrist.
     allein: Vec<(u32, myl_tokenomics::Podabrechnung)>,
@@ -651,9 +813,9 @@ fn nach_zwillingen(
             continue;
         }
         let n = gruppe.len() as u64;
-        aus.bezahlt.extend(da.into_iter().map(|(_, mut r)| {
+        aus.bezahlt.extend(da.into_iter().map(|(b, mut r)| {
             r.vtfe_pod /= n;
-            r
+            (b.pod, r)
         }));
         aus.einig += 1;
     }
@@ -682,8 +844,8 @@ fn je_sitzung(
                 return false;
             }
             if g.gleich > 0 {
-                aus.bezahlt.push(anteil_je_paar(ra, g.gleich, a.segmente));
-                aus.bezahlt.push(anteil_je_paar(rb, g.gleich, b.segmente));
+                aus.bezahlt.push((a.pod, anteil_je_paar(ra, g.gleich, a.segmente)));
+                aus.bezahlt.push((b.pod, anteil_je_paar(rb, g.gleich, b.segmente)));
             }
             if g.abweichend != (0, 0) {
                 aus.verschieden.push((a.clone(), b.clone()));
@@ -819,11 +981,35 @@ fn ist_neuling(z: &LedgerState, a: &Address) -> bool {
     k.balance == 0 && k.staked == 0 && !z.miner.contains_key(&myl_types::ids::MinerId::new(*a.as_bytes()))
 }
 
+/// ⚑ **Wer seine wartenden Gebühren vorab decken muss** (2026-12-08): jeder
+/// ausser Neulingen und registrierten Minern.
+///
+/// 📌 **Warum Miner nicht** (Podlauf `kurz-u1`, 2026-12-08): Ein Miner
+/// unterschreibt Bündel, Zusagen und Prüfungen mit dem Schlüssel seines
+/// Minerkontos, und das trägt oft kein freies Guthaben, bis eine Gutschrift
+/// kommt. Bis zur Deckungsregel wartete seine Anweisung so lange im Mempool;
+/// mit ihr wies der eigene Mempool jedes Bündel sofort ab, und die Bindung
+/// blieb in allen Epochen leer. Ein Miner ist registriert und gesperrt, also
+/// keine billige Identität; die Obergrenze je Absender gilt für ihn weiter.
+fn muss_decken(z: &LedgerState, a: &Address) -> bool {
+    !ist_neuling(z, a) && !z.miner.contains_key(&myl_types::ids::MinerId::new(*a.as_bytes()))
+}
+
 /// So viele codierte Gruppen hält die Kette für Splitter vor (Fund 632).
 /// Mit einer einzigen erzwang jede Anfrage nach einer anderen Gruppe eine
 /// neue Codierung von 1024 Blöcken, auch unter ehrlichen Splittern, die
 /// verschiedene Gruppen zugleich holen.
 pub const TEILGRUPPEN_BEHALTEN: usize = 8;
+
+/// So viele vergangene Abschnitte hält die Kette mit ihren Gruppenwurzeln
+/// vor, für Nachrücker (C2).
+pub const ALTABSCHNITTE_BEHALTEN: usize = 16;
+
+/// ⚑ **Ein vergangener Abschnitt, der nicht im Speicher liegt, wird
+/// höchstens so oft neu begonnen** (Durchsicht vom 2026-12-07). Gerechnet
+/// wird er seit S9 in Scheiben ([`Kette::altabschnitt_vorarbeiten`]), nie am
+/// Stück in der Ereignisschleife.
+pub const ALTABSCHNITT_KALT_ABSTAND: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Der Startwert, an dem die Probekette hängt.
 ///
@@ -1216,6 +1402,12 @@ pub struct Kette {
     /// Die zuletzt angewandten Prüfpunktzertifikate (für den Anker eines
     /// leichten Abzugs).
     zertifikate: std::collections::VecDeque<myl_consensus::pruefpunkt::Pruefpunktzertifikat>,
+    /// ⚑ **Die jüngste geprüfte Stimme je Miner** (Entscheidung vom
+    /// 2026-12-07, S5): aus den Zertifikaten der Blöcke und den Stimmen aus
+    /// dem Netz, als Lebenszeichen eines Einstiegs im Podbild. Nur im
+    /// Speicher; nach einem Neustart füllt es sich mit den nächsten
+    /// Prüfpunkten.
+    stimmen_zuletzt: std::collections::BTreeMap<myl_types::ids::MinerId, u64>,
     /// ⚑ Die Wechselbelege (7.3, 7.4), je Epoche einer: aus eigenen Blöcken
     /// oder von Gegenstellen geprüft ([`crate::wechsel`]).
     wechselbelege: std::collections::BTreeMap<u64, crate::wechsel::Wechselbeleg>,
@@ -1331,9 +1523,15 @@ pub struct Kette {
     /// weniger sind als Gruppen im Abschnitt, ist die Rechnung unterwegs
     /// ([`Kette::gruppenwurzeln_vorarbeiten`]).
     teilcache: Option<(u64, Vec<Hash>)>,
-    /// Die Gruppenwurzeln eines vergangenen Abschnitts, zuletzt gerechnet
-    /// (C2): für Nachrücker, die ihren Teil holen.
-    altcache: Option<(u64, Vec<Hash>)>,
+    /// Die Gruppenwurzeln vergangener Abschnitte, zuletzt gerechnet (C2):
+    /// für Nachrücker, die ihren Teil holen. Höchstens
+    /// [`ALTABSCHNITTE_BEHALTEN`], je Abschnitt rund 3,5 KiB.
+    altcache: std::collections::VecDeque<(u64, Vec<Hash>)>,
+    /// Wann zuletzt ein Abschnitt ohne Zwischenspeicher begonnen wurde.
+    altkalt: Option<std::time::Instant>,
+    /// ⚑ Der vergangene Abschnitt, dessen Gruppenwurzeln gerade in Scheiben
+    /// entstehen (Grenze, Wurzeln bis hierher; S9). Höchstens einer.
+    altarbeit: Option<(u64, Vec<Hash>)>,
     /// Die Grösse des laufenden Abschnitts in Archivform (D), einmal gerechnet.
     teilbytes: Option<(u64, u64)>,
     /// Die zuletzt codierten Gruppen, höchstens [`TEILGRUPPEN_BEHALTEN`]:
@@ -1511,6 +1709,7 @@ impl Kette {
             eigene_konten: std::collections::BTreeMap::new(),
             eigene_unbekannt: std::collections::BTreeSet::new(),
             zertifikate: std::collections::VecDeque::new(),
+            stimmen_zuletzt: std::collections::BTreeMap::new(),
             wechselbelege: std::collections::BTreeMap::new(),
             belege_ohne_folge: std::collections::BTreeSet::new(),
             anker_von_aussen: None,
@@ -1537,7 +1736,9 @@ impl Kette {
             archivkennung: None,
             baum: Some(Default::default()),
             teilcache: None,
-            altcache: None,
+            altcache: std::collections::VecDeque::new(),
+            altkalt: None,
+            altarbeit: None,
             teilbytes: None,
             teilgruppe: std::collections::VecDeque::new(),
             rueckwege: std::collections::VecDeque::new(),
@@ -1872,16 +2073,28 @@ impl Kette {
         if stelle >= ab.teil_bis.saturating_sub(ab.teil_ab) || teil >= code.n as u64 {
             return None;
         }
-        let wurzeln = match &self.altcache {
-            Some((g, w)) if *g == grenze => w.clone(),
-            _ => {
-                let mut w = Vec::with_capacity((ab.teil_bis - ab.teil_ab) as usize);
-                for g in ab.teil_ab..ab.teil_bis {
-                    let teile = self.gruppenteile(g, code)?;
-                    w.push(myl_types::archivteile::gruppenwurzel(&teile)?);
+        // ⛔️ **Ein Abschnitt ohne Zwischenspeicher nur selten und nur in
+        //   Scheiben** (Durchsicht vom 2026-12-07, S9). Seine Gruppenwurzeln
+        //   zu rechnen heisst, jede Gruppe des Abschnitts zu lesen und zu
+        //   codieren (rund 112 Gruppen zu 1024 Blöcken). 📌 Das geschah am
+        //   Stück in der Ereignisschleife, und der Speicher hielt einen
+        //   einzigen Abschnitt: Wer abwechselnd Teile zweier alter Abschnitte
+        //   erfragte, erzwang die ganze Rechnung bei jeder Anfrage. Jetzt hält
+        //   die Kette mehrere Abschnitte; ein fehlender wird höchstens alle
+        //   [`ALTABSCHNITT_KALT_ABSTAND`] begonnen, einer zur Zeit, und
+        //   [`Self::altabschnitt_vorarbeiten`] rechnet ihn in Scheiben. Bis er
+        //   fertig ist: `None`, und der Nachrücker fragt später oder einen
+        //   anderen.
+        let wurzeln = match self.altcache.iter().find(|(g, _)| *g == grenze) {
+            Some((_, w)) => w.clone(),
+            None => {
+                let jetzt = std::time::Instant::now();
+                if self.altarbeit.is_some() || self.altkalt.is_some_and(|t| jetzt.saturating_duration_since(t) < ALTABSCHNITT_KALT_ABSTAND) {
+                    return None;
                 }
-                self.altcache = Some((grenze, w.clone()));
-                w
+                self.altkalt = Some(jetzt);
+                self.altarbeit = Some((grenze, Vec::with_capacity((ab.teil_bis - ab.teil_ab) as usize)));
+                return None;
             }
         };
         if myl_types::archivteile::teilwurzel(&wurzeln)? != ab.wurzel {
@@ -1890,6 +2103,45 @@ impl Kette {
         let teile = self.gruppenteile(ab.teil_ab + stelle, code)?;
         let bw = myl_types::archivteile::Teilbeweis::bauen(&teile, teil as usize, &wurzeln, stelle as usize)?;
         Some((teile[teil as usize].clone(), bw))
+    }
+
+    /// ⚑ **Rechnet an den Gruppenwurzeln eines vergangenen Abschnitts weiter,
+    /// in Scheiben** (S9, wie [`Self::gruppenwurzeln_vorarbeiten`] für den
+    /// laufenden): höchstens `frist` lang, mindestens eine Gruppe. Fertig
+    /// geht der Abschnitt in den Zwischenspeicher. `true`, wenn nichts mehr
+    /// zu rechnen ist. Ein Abschnitt, der nicht mehr im Zustand steht oder
+    /// dessen Blöcke fehlen, wird verworfen.
+    pub fn altabschnitt_vorarbeiten(&mut self, frist: std::time::Duration) -> bool {
+        let Some((grenze, mut wurzeln)) = self.altarbeit.take() else {
+            return true;
+        };
+        let Some(ab) = self.zustand.archiv.alte.iter().find(|x| x.grenze == grenze).cloned() else {
+            return true;
+        };
+        let Some(code) = myl_types::archivteile::Code::fuer(ab.splitter.len()) else {
+            return true;
+        };
+        let anzahl = ab.teil_bis.saturating_sub(ab.teil_ab);
+        let start = std::time::Instant::now();
+        while (wurzeln.len() as u64) < anzahl {
+            let g = ab.teil_ab + wurzeln.len() as u64;
+            let Some(w) = self.gruppenteile(g, code).and_then(|t| myl_types::archivteile::gruppenwurzel(&t)) else {
+                return true;
+            };
+            wurzeln.push(w);
+            if start.elapsed() >= frist {
+                break;
+            }
+        }
+        if (wurzeln.len() as u64) < anzahl {
+            self.altarbeit = Some((grenze, wurzeln));
+            return false;
+        }
+        if self.altcache.len() >= ALTABSCHNITTE_BEHALTEN {
+            self.altcache.pop_front();
+        }
+        self.altcache.push_back((grenze, wurzeln));
+        true
     }
 
     /// **Setzt die geprüfte Geschichte vor die Kette** und entfernt die
@@ -2355,6 +2607,49 @@ impl Kette {
         self.mempool.behalten(|w| {
             hoehe.saturating_sub(w.seit) < WARTEN_HOECHSTENS_HOEHEN && w.tx.nonce >= boden.get(&w.absender).copied().unwrap_or(0)
         });
+        // ⚑ **Was nicht mehr gedeckt ist, fällt** (2026-12-08): je Absender
+        //   die höchsten Nummern, bis der Rest in sein Guthaben passt; nie aus
+        //   der Mitte, sonst entstünde eine Lücke. Neulinge und Miner nicht
+        //   ([`muss_decken`]).
+        let ueber: Vec<(Address, u64)> = self
+            .mempool
+            .absender()
+            .filter(|a| muss_decken(&self.zustand, a))
+            .filter_map(|a| {
+                let guthaben = self.zustand.account(&a).balance;
+                let summe = self.mempool.kosten_je_absender(&a);
+                (summe > guthaben).then(|| (a, summe - guthaben))
+            })
+            .collect();
+        if ueber.is_empty() {
+            return;
+        }
+        let mut raus: std::collections::HashSet<(Address, u64)> = std::collections::HashSet::new();
+        for (a, mut zu_viel) in ueber {
+            let mut seine: Vec<(u64, u64)> =
+                self.mempool.liste.iter().filter(|w| w.absender == a).map(|w| (w.tx.nonce, w.kosten)).collect();
+            seine.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
+            for (nonce, kosten) in seine {
+                if zu_viel == 0 {
+                    break;
+                }
+                raus.insert((a, nonce));
+                zu_viel = zu_viel.saturating_sub(kosten);
+            }
+        }
+        self.mempool.behalten(|w| !raus.contains(&(w.absender, w.tx.nonce)));
+    }
+
+    /// Was `tx` den Absender sicher kostet, wenn sie jetzt in einen Block
+    /// käme: die Gebühr beim Grundpreis, nie unter dem Boden.
+    ///
+    /// ⚑ **Nur die Gebühr, nicht der Betrag.** Eine Anweisung, die am Betrag
+    /// scheitert, verbraucht ihre Nummer trotzdem und zahlt die Gebühr
+    /// (`eine_gescheiterte_anweisung_zahlt_die_gebuehr`); die Kette nimmt
+    /// sie also, und der Mempool soll nichts abweisen, was die Kette nähme.
+    fn kosten_von(&self, tx: &Transaktion) -> u64 {
+        let boden = crate::netz::Netz::des_zustands(&self.zustand).gebuehren.boden_milli;
+        myl_consensus::block::gebuehr_fuer(self.zustand.grundpreis_milli.max(boden), tx.gebuehreneinheiten())
     }
 
     /// Nimmt einen Block in den Zwischenspeicher und wirft heraus,
@@ -2460,6 +2755,19 @@ impl Kette {
         self.mempool.len()
     }
 
+    /// ⚑ **Die wartenden Transaktionen zu diesen Kennungen** (NETWORKING 4.1):
+    /// je Kennung eine Stelle, `None`, wo keine wartet. Damit setzt der
+    /// Knoten einen Kompaktblock zusammen ([`crate::kompakt`]).
+    pub fn aus_dem_mempool(&self, kennungen: &[Hash]) -> Vec<Option<Transaktion>> {
+        self.mempool.nach_kennungen(kennungen)
+    }
+
+    /// Ob die Transaktion `kennung` mit dieser Nummer noch im Mempool wartet;
+    /// `None` ohne Mempool (zustandslos). Für [`crate::nachsenden`].
+    pub fn wartet_noch(&self, absender: &Address, nonce: u64, kennung: &Hash) -> Option<bool> {
+        (!self.zustandslos).then(|| self.mempool.wartet(absender, nonce) == Some(*kennung))
+    }
+
     /// Nimmt eine Transaktion in den Mempool; `false`, wenn ihre Nummer
     /// schon verbraucht ist oder der Mempool voll ist.
     ///
@@ -2473,21 +2781,76 @@ impl Kette {
     /// kommt in den Speicher der geprüften Unterschriften, und der Block
     /// prüft sie nicht noch einmal.
     pub fn aufnehmen_geprueft(&mut self, g: myl_consensus::block::GepruefteTransaktion) -> bool {
+        self.aufnehmen_geprueft_mit_grund(g).is_ok()
+    }
+
+    /// Wie [`Self::aufnehmen_geprueft`], mit dem Grund einer Abweisung.
+    pub fn aufnehmen_geprueft_mit_grund(&mut self, g: myl_consensus::block::GepruefteTransaktion) -> Result<(), Abweisung> {
         let tx = g.inhalt().clone();
         self.unterschriften.merken(tx.kennung());
-        self.aufnehmen(tx)
+        self.aufnehmen_mit_grund(tx)
     }
 
     pub fn aufnehmen(&mut self, tx: Transaktion) -> bool {
+        self.aufnehmen_mit_grund(tx).is_ok()
+    }
+
+    /// Wie [`Self::aufnehmen`], mit dem Grund einer Abweisung.
+    ///
+    /// ⚑ **Nur, was der Absender bezahlen kann** (2026-12-08): Die Kosten
+    /// aller wartenden Transaktionen desselben Absenders und dieser zusammen
+    /// dürfen sein Guthaben nicht übersteigen. 📌 In drei Podläufen
+    /// (`lang-d5`, `lang-d5c`, `lang-d5d`) konnte jeder von 100 Absendern
+    /// 10 Burns bezahlen und schickte 30; jede einzelne war bei der Aufnahme
+    /// gedeckt, alle zusammen nicht. Die übrigen 2 008 lagen 256 Höhen lang
+    /// unbezahlbar im Mempool und in den Plätzen ihrer Absender, und die
+    /// Blöcke blieben leer.
+    /// ⚠️ Gegen Fund 627 abgewogen: Ein Guthaben, das erst im selben Block
+    /// käme, zählt nicht. Neulinge (Konto ohne Guthaben) sind davon
+    /// ausgenommen; sie haben ihr eigenes, kleines Kontingent
+    /// ([`MEMPOOL_NEULINGE_HOECHSTENS`]) genau für diesen Fall. Registrierte
+    /// Miner ebenso ([`muss_decken`]).
+    pub fn aufnehmen_mit_grund(&mut self, tx: Transaktion) -> Result<(), Abweisung> {
         // ⚑ Ein zustandsloser Knoten führt keinen Mempool: Er erzeugt keine
         //   Blöcke und kann fremde Nummern nicht prüfen.
         if self.zustandslos {
-            return false;
+            return Err(Abweisung::OhneMempool);
         }
         let absender = tx.absender_adresse();
         let neuling = ist_neuling(&self.zustand, &absender);
-        if tx.nonce < self.nonce_boden(&absender) || (neuling && self.mempool.neulinge >= MEMPOOL_NEULINGE_HOECHSTENS) {
-            return false;
+        if tx.nonce < self.nonce_boden(&absender) {
+            return Err(Abweisung::NummerVerbraucht);
+        }
+        if neuling && self.mempool.neulinge >= MEMPOOL_NEULINGE_HOECHSTENS {
+            return Err(Abweisung::NeulingeVoll);
+        }
+        let kosten = self.kosten_von(&tx);
+        // ⛔️ **Eine Nummer wartet höchstens einmal** (Durchsicht vom
+        //   2026-12-07, Lauf `lang-s4d`). 📌 Eine Wallet, deren
+        //   Transaktionen nicht in Blöcke kamen, sandte sie alle 10 s erneut,
+        //   und jede Kopie kam wieder in den Mempool, bis zum Kontingent des
+        //   Absenders: 2000 bis 5900 Wartende. Dieselbe Transaktion noch
+        //   einmal gilt als angenommen und wird weiterverbreitet, aber nicht
+        //   doppelt geführt. Eine andere mit derselben Nummer ersetzt die
+        //   wartende nur, wenn sie je Einheit mehr bietet: So kommt, wer zu wenig Gebühr zugesagt hatte,
+        //   mit derselben Nummer und mehr doch noch hinein.
+        let kennung = tx.kennung();
+        if let Some(wartende) = self.mempool.wartet(&absender, tx.nonce) {
+            if wartende == kennung {
+                return Ok(());
+            }
+            let bytes = borsh::to_vec(&tx).map_or(usize::MAX, |b| b.len());
+            let neu = Wartend { seit: self.hoehe, tx, absender, bytes, neuling, kennung, kosten };
+            if !self.mempool.ersetzen(&neu) {
+                return Err(Abweisung::NummerWartet);
+            }
+            self.mempool.hinein(neu);
+            return Ok(());
+        }
+        let guthaben = self.zustand.account(&absender).balance;
+        let noetig = self.mempool.kosten_je_absender(&absender).saturating_add(kosten);
+        if muss_decken(&self.zustand, &absender) && noetig > guthaben {
+            return Err(Abweisung::Ungedeckt { noetig, guthaben });
         }
         // 📌 **Eine niedrigere Nummer geht vor** (`kurz-gabel`, 2026-11-05):
         //   Nach einem Zweigwechsel kommen die Transaktionen des verlassenen
@@ -2497,15 +2860,15 @@ impl Kette {
         //   angenommene Transaktionen kamen in keinen Block. Jetzt fällt dafür
         //   das Ende seiner Nummernkette, nie die Mitte.
         if self.mempool.je_absender(&absender) >= MEMPOOL_JE_ABSENDER && !self.mempool.ende_tauschen(&absender, tx.nonce) {
-            return false;
+            return Err(Abweisung::AbsenderVoll);
         }
         let bytes = borsh::to_vec(&tx).map_or(usize::MAX, |b| b.len());
-        let w = Wartend { seit: self.hoehe, tx, absender, bytes, neuling };
+        let w = Wartend { seit: self.hoehe, tx, absender, bytes, neuling, kennung, kosten };
         if self.mempool.voll() && !self.mempool.verdraengen(&w) {
-            return false;
+            return Err(Abweisung::MempoolVoll);
         }
         self.mempool.hinein(w);
-        true
+        Ok(())
     }
 
     /// Liest eine Transaktion aus Gossip-Bytes und nimmt sie auf.
@@ -2986,10 +3349,12 @@ impl Kette {
         // ⚑ Stufe 1: nach Zwillingsgruppen.
         let gruppen = Self::zwillinge_der_laufenden_epoche(zustand);
         let n = nach_zwillingen(gueltig, &gruppen);
-        let allein: Vec<myl_tokenomics::Podabrechnung> = n.allein.iter().map(|(_, r)| r.clone()).collect();
+        let je_pod = |r: &myl_tokenomics::Podabrechnung| {
+            myl_tokenomics::zuschreiben_aus_abrechnung(&verteilung, std::slice::from_ref(r)).unwrap_or_default().je_miner
+        };
         Epochenzuschreibung {
-            zuschreibung: myl_tokenomics::zuschreiben_aus_abrechnung(&verteilung, &n.bezahlt).unwrap_or_default(),
-            zurueck: myl_tokenomics::zuschreiben_aus_abrechnung(&verteilung, &allein).unwrap_or_default().je_miner,
+            bezahlt_je_pod: n.bezahlt.iter().map(|(pod, r)| (*pod, je_pod(r))).collect(),
+            zurueck_je_pod: n.allein.iter().map(|(i, r)| (myl_types::pod_kennung(epoche, *i), je_pod(r))).collect(),
             allein: n.allein.iter().map(|(i, _)| myl_types::pod_kennung(epoche, *i)).collect(),
             bezeugt,
             einig: n.einig,
@@ -3088,7 +3453,24 @@ impl Kette {
         let kennung = u.erzeuger();
         let hoehe = block.header.height;
         let e = epoche_fuer_hoehe(hoehe);
-        let satz = self.erzeugersatz(e).or_else(|| self.erzeugersatz(self.zustand.epoch.0));
+        let auf_der_spitze = hoehe == self.hoehe + 1 && block.header.prev_block_hash == self.letzter_hash;
+        // ⛔️ **Ein Block eines anderen Zweigs wird nicht gegen den eigenen
+        //   Zustand geurteilt** (Podlauf `lang-s4`, 2026-12-07). Wer ruht
+        //   (Inaktivität, säumige Saat), steht im Zustand des Zweigs, und
+        //   nach einer Spaltung ruht auf jeder Seite die andere. Geprüft
+        //   wurde trotzdem mit dem eigenen Satz, vor der Frage nach dem
+        //   Anschluss: Jede Seite wies die Erzeuger der anderen als
+        //   unbelegt ab, statt den Zweig zu suchen, bewertete die Absender
+        //   ab, und die Kette fand nie wieder zusammen (sechs gegen acht
+        //   Knoten, 70 min). Der Erzeuger gilt im Zusammenhang des eigenen
+        //   Zweigs (sein Vorgaenger), und was sich nicht gleich prüfen
+        //   lässt, wird nicht verworfen.
+        //   Abseits der Spitze genügt deshalb die Unterschrift eines
+        //   Mitglieds aus einem der Sätze ohne den Filter des Ruhens
+        //   ([`Self::zweigsatz`]). Voll geprüft wird der Block, wenn die
+        //   Zweigsuche ihn auf seinem Zweig nachspielt; dort ist er die
+        //   Spitze.
+        let satz = if auf_der_spitze { self.erzeugersatz(e).or_else(|| self.erzeugersatz(self.zustand.epoch.0)) } else { self.zweigsatz(e) };
         let Some(satz) = satz else {
             // Ohne Satz nur mit mitgeführtem ML-DSA-Schlüssel (lernendes Netz).
             return self.stimmsatz.is_none() && self.lernt_erzeuger && block.erzeuger() == Ok(Some(kennung));
@@ -3103,9 +3485,33 @@ impl Kette {
         //   unter dem eigenen letzten; das ist kein falscher Erzeuger, sondern
         //   eine Gabel, und die muss als `PasstNichtAn` zur Zweigsuche
         //   (Nachtlauf `nacht-rotation`, 2026-11-04).
-        hoehe != self.hoehe + 1
-            || block.header.prev_block_hash != self.letzter_hash
-            || (block.header.slot > self.zustand.letzter_slot && self.erzeuger_fuer(hoehe, block.header.slot) == Some(kennung))
+        !auf_der_spitze || (block.header.slot > self.zustand.letzter_slot && self.erzeuger_fuer(hoehe, block.header.slot) == Some(kennung))
+    }
+
+    /// ⚑ **Wer abseits der eigenen Spitze erzeugen kann** (2026-12-07): die
+    /// Mitglieder der Sätze der Epoche `epoche` und der laufenden, ohne den
+    /// Filter des Ruhens (der hängt am Zweig), dazu der Satz von aussen.
+    /// Nur wer für immer ausgeschlossen ist (`getilgt`, ein Doppelbeleg),
+    /// fehlt; `None` ohne jedes Mitglied.
+    fn zweigsatz(&self, epoche: u64) -> Option<myl_consensus::validator::VotingSet> {
+        use myl_consensus::validator::{VotingMember, VotingSet};
+        let getilgt = |m: &myl_types::MinerId| self.zustand.mitwirkung.get(m).is_some_and(|w| w.getilgt);
+        let mut mitglieder = std::collections::BTreeMap::new();
+        for e in [epoche, self.zustand.epoch.0] {
+            for (m, k, w) in myl_ledger::stimmsatz::satz_der_epoche(&self.zustand, e).into_iter().flatten() {
+                if !getilgt(m) {
+                    mitglieder.entry(*m).or_insert_with(|| VotingMember { pubkey: k.bls, weight: *w, pq_schluessel: k.pq.clone() });
+                }
+            }
+        }
+        if let Some(aussen) = self.stimmsatz.as_ref() {
+            for (m, v) in aussen.members() {
+                if !getilgt(m) {
+                    mitglieder.entry(*m).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        (!mitglieder.is_empty()).then(|| VotingSet::from_members(mitglieder))
     }
 
     /// ⚑ **Aus wem der Erzeuger einer Epoche gezogen wird** (2026-11-04):
@@ -3494,6 +3900,29 @@ impl Kette {
 
     /// Der jüngste gerechtfertigte Prüfpunkt (ein Zertifikat, noch nicht
     /// endgültig); über ihm wird gestimmt.
+    /// ⚑ **Eine geprüfte Stimme vermerken** (Entscheidung 6): nur die
+    /// jüngste je Miner. Vermerkt wird nur, wer gültig gestimmt hat, also
+    /// ein Mitglied eines Stimmsatzes; sind es mehr als
+    /// [`STIMMEN_GEMERKT_HOECHSTENS`], fällt, was zwei Epochen unter dieser
+    /// Stimme liegt.
+    pub fn stimme_vermerken(&mut self, wer: &myl_types::ids::MinerId, hoehe: u64) {
+        let e = self.stimmen_zuletzt.entry(*wer).or_insert(0);
+        if hoehe <= *e {
+            return;
+        }
+        *e = hoehe;
+        if self.stimmen_zuletzt.len() > STIMMEN_GEMERKT_HOECHSTENS {
+            let grenze = hoehe.saturating_sub(2 * BLOECKE_JE_EPOCHE);
+            self.stimmen_zuletzt.retain(|_, h| *h >= grenze);
+        }
+    }
+
+    /// Die Höhe der jüngsten geprüften Stimme dieses Miners; null, wenn
+    /// keine bekannt ist.
+    pub fn letzte_stimme(&self, wer: &myl_types::ids::MinerId) -> u64 {
+        self.stimmen_zuletzt.get(wer).copied().unwrap_or(0)
+    }
+
     pub fn gerechtfertigt_bis(&self) -> u64 {
         self.zustand.pruefpunkt_gerechtfertigt.0
     }
@@ -3882,6 +4311,25 @@ impl Kette {
         bestaetigt
     }
 
+    /// ⚑ **Die Pods der laufenden Epoche für die Paarwahl** (Fund 746):
+    /// dieselben, in derselben Folge und mit denselben Zwillingen wie das
+    /// Podbild, nach dem der Ortsdienst rechnet (`Knoten::podbild`).
+    pub fn paarglieder_der_laufenden_epoche(zustand: &LedgerState) -> Vec<myl_types::relais::Paarglied> {
+        let zuteilung = Self::zuteilung_der_laufenden_epoche(zustand);
+        let gruppen = Self::zwillinge_der_laufenden_epoche(zustand);
+        let zwilling = |i: u32| gruppen.iter().find(|g| g.contains(&i)).and_then(|g| g.iter().copied().find(|&j| j != i));
+        zuteilung
+            .pods
+            .iter()
+            .filter(|p| Self::grenzen_des_pods(zustand, p).is_some())
+            .map(|p| myl_types::relais::Paarglied {
+                pod_index: p.pod_index,
+                kennung: myl_types::pod_kennung(zustand.epoch.0, p.pod_index),
+                zwilling: zwilling(p.pod_index),
+            })
+            .collect()
+    }
+
     /// ⚑ **Die Zwillingsgruppen der laufenden Epoche** (Stufe 1, Whitepaper
     /// 3.4; Festlegung des Projektinhabers vom 2026-10-28): aus den Pods, die
     /// einen Schnitt haben, nach `myl_scheduler::zwillingsgruppen` (Paare;
@@ -4218,8 +4666,29 @@ impl Kette {
         // Vor der Ausschüttung, die den Zähler leert: gekauft zum Preis
         // dieser Epoche.
         let nachgefragt = nachgefragte_vtfe(zustand.burn_epoche, zustand.credit_price);
-        let Epochenzuschreibung { mut zuschreibung, zurueck, allein, bezeugt, einig, uneinig, verschieden, vorbehalten, pflicht } =
+        // ⚑ **Getrennte Kenntnis** (2026-12-05): Gegenrechnung der vorigen
+        //   Epoche, Topf der Gateways nach der Streitfrist. ⚑ Seit Fund 745
+        //   vor der Zuschreibung: Die Bindung braucht die Grundlage.
+        let _ = myl_ledger::getrennt::epoche_abschliessen(zustand, alte_epoche, myl_ledger::einsatz::SPERRFRIST_EPOCHEN);
+        // ⚑ **Die Bindung an die Zahlung** (Fund 745, Stufe 3): Was die Pods
+        //   der vorigen Epoche verdient hätten, wird jetzt gutgeschrieben,
+        //   je Zwillingsgruppe höchstens so viel, wie für sie bezahlt wurde;
+        //   ihre Vorbehalte im selben Verhältnis, bevor einer frei wird.
+        let bindung = match alte_epoche.checked_sub(1) {
+            Some(vorige) => myl_ledger::getrennt::bindung_abrechnen(zustand, vorige, myl_tokenomics::VTFE_UNITS_PER_TFE),
+            None => myl_ledger::getrennt::Bindungsabschluss::default(),
+        };
+        let mut zuschreibung = myl_tokenomics::Zuschreibung { je_miner: bindung.sofort, reserve_ohne_anteil: Vec::new() };
+        let zurueck = bindung.nach_streitfrist;
+        let Epochenzuschreibung { bezahlt_je_pod, zurueck_je_pod, allein, bezeugt, einig, uneinig, verschieden, vorbehalten, pflicht } =
             Self::zuschreibung_der_epoche(zustand);
+        // Was diese Epoche verdient hätte, wartet auf ihre Zahlung.
+        for (pod, je) in bezahlt_je_pod {
+            myl_ledger::getrennt::binden(zustand, alte_epoche, pod, false, je);
+        }
+        for (pod, je) in zurueck_je_pod {
+            myl_ledger::getrennt::binden(zustand, alte_epoche, pod, true, je);
+        }
         zustand.zwillinge_einig = zustand.zwillinge_einig.saturating_add(einig);
         zustand.zwillinge_uneinig = zustand.zwillinge_uneinig.saturating_add(uneinig);
         // ⚑ **Anlaufregel** (Stufe 1, Festlegung des Projektinhabers vom
@@ -4305,9 +4774,6 @@ impl Kette {
             treasury_eingang,
             crate::archiv::WARTE_EPOCHEN,
         );
-        // ⚑ **Getrennte Kenntnis** (2026-12-05): Gegenrechnung der vorigen
-        //   Epoche, Topf der Gateways nach der Streitfrist.
-        let _ = myl_ledger::getrennt::epoche_abschliessen(zustand, alte_epoche, myl_ledger::einsatz::SPERRFRIST_EPOCHEN);
         // ⚑ **Stufe 2 wird gezogen, und zwar hier** (Punkt 45, Fund
         // 114). Vorher lief sie in keinem Knoten, und `p` aus Anhang
         // B.1 war null. Gezogen wird aus den **bezeugten** Bündeln,
@@ -4508,6 +4974,7 @@ impl Kette {
         ausgaben: &mut Pruefausgaben,
         schon_geprueft: &dyn Fn(&Transaktion) -> bool,
         kapazitaet_je_pod: u64,
+        slot_ms: u64,
     ) -> Vec<bool> {
         // ⚑ **Die Historie zuerst** (Archivknoten, Stufe A2): der Hash des
         //   Vorgängers, also des Blocks, an den dieser anschliesst. Erzeuger
@@ -4595,6 +5062,13 @@ impl Kette {
         //
         // Sie steht **vor** dem Anwenden, weil die Übergänge sie lesen.
         zustand.epoch = EpochId(epoch);
+        // ⚑ **Die Pods dieser Epoche für die Paarwahl** (Fund 746), einmal
+        //   je Epoche und vor den Transaktionen, die sie prüfen: Zahlungen
+        //   gelten nur für den kanonischen Pod einer Sitzung.
+        if !zustand.getrennt.paare.contains_key(&epoch) {
+            let paare = Self::paarglieder_der_laufenden_epoche(zustand);
+            myl_ledger::getrennt::paare_ablegen(zustand, epoch, paare);
+        }
         let netz = crate::netz::Netz::des_zustands(zustand).startwert_hash();
         // ⚑ **Träge, nicht immer.** Die meisten Blöcke tragen kein
         // Bündel, und die Ableitung mischt das ganze Register.
@@ -4606,7 +5080,7 @@ impl Kette {
         let mut bytes_im_block: u64 = 0;
         let gebuehren = crate::netz::Netz::des_zustands(zustand).gebuehren;
         // Nie unter dem Boden, auch nicht im ersten Block eines Zustands.
-        zustand.grundpreis_je_byte = zustand.grundpreis_je_byte.max(gebuehren.boden_je_byte);
+        zustand.grundpreis_milli = zustand.grundpreis_milli.max(gebuehren.boden_milli);
         // ⚑ **Alle Unterschriften des Blocks auf einmal** (2026-10-28): als
         //   Stapel, und nur wenn der nicht trägt, einzeln; das Ergebnis je
         //   Transaktion ist dasselbe wie mit `pruefe` (gemessen: rund 90 statt
@@ -4631,7 +5105,7 @@ impl Kette {
             //   höchstens `max_gebuehr`. Wer sie nicht decken kann oder
             //   weniger zugesagt hat, wartet, ohne seine Nummer zu verbrauchen.
             let bytes = geprueft.inhalt().gebuehreneinheiten();
-            let gebuehr = zustand.grundpreis_je_byte.saturating_mul(bytes);
+            let gebuehr = myl_consensus::block::gebuehr_fuer(zustand.grundpreis_milli, bytes);
             if gebuehr > geprueft.inhalt().max_gebuehr || zustand.account(&absender).balance < gebuehr {
                 continue;
             }
@@ -4785,8 +5259,8 @@ impl Kette {
                 Anweisung::KanalEroeffnen { eroeffnung } => {
                     let _ = myl_ledger::getrennt::kanal_eroeffnen(zustand, &absender, eroeffnung);
                 }
-                Anweisung::KanalAbrechnen { sitzung, epoche, index, glied } => {
-                    let _ = myl_ledger::getrennt::kanal_abrechnen(zustand, &absender, sitzung, *epoche, *index, glied);
+                Anweisung::KanalAbrechnen { sitzung, epoche, von, index, glied } => {
+                    let _ = myl_ledger::getrennt::kanal_abrechnen(zustand, &absender, sitzung, *epoche, *von, *index, glied);
                 }
                 Anweisung::KanalSchliessen { sitzung } => {
                     let _ = myl_ledger::getrennt::kanal_schliessen(zustand, &absender, sitzung);
@@ -4794,8 +5268,8 @@ impl Kette {
                 Anweisung::KanalAufloesen { sitzung } => {
                     let _ = myl_ledger::getrennt::kanal_aufloesen(zustand, sitzung);
                 }
-                Anweisung::FreigabeBelegen { freigabe, index, glied } => {
-                    let _ = myl_ledger::getrennt::freigabe_belegen(zustand, &absender, freigabe, *index, glied);
+                Anweisung::FreigabeBelegen { freigabe, von, index, glied } => {
+                    let _ = myl_ledger::getrennt::freigabe_belegen(zustand, &absender, freigabe, *von, *index, glied);
                 }
                 Anweisung::EinsatzKuendigen { betrag } => {
                     let _ = einsatz_kuendigen(zustand, &absender, *betrag);
@@ -5042,6 +5516,9 @@ impl Kette {
                 Anweisung::SitzungAusgeben { vorhaben, vollmacht } => {
                     let _ = sitzung_ausgeben(zustand, &absender, vorhaben, vollmacht.as_ref());
                 }
+                Anweisung::SitzungAusgebenFuer { vorhaben, vollmacht, epoche, pod, sitzung } => {
+                    let _ = myl_ledger::getrennt::tuer_ausgeben(zustand, &absender, vorhaben, vollmacht.as_ref(), *epoche, pod, *sitzung);
+                }
                 // ⚑ **Der Weg zum kalten Konto** (Fund 167). Bis zum
                 // 2026-09-03 gab es ihn nicht: Die Berechtigungsregel
                 // stand seit dem 2026-09-01 fertig im Ledger, und kein
@@ -5062,7 +5539,9 @@ impl Kette {
                 }
             }
         }
-        zustand.grundpreis_je_byte = naechster_grundpreis(zustand.grundpreis_je_byte, bytes_im_block, gebuehren.boden_je_byte);
+        let bruch = grundpreis_bruch(slot_ms);
+        zustand.grundpreis_ueberschuss = naechster_ueberschuss(zustand.grundpreis_ueberschuss, bytes_im_block, bruch);
+        zustand.grundpreis_milli = grundpreis_aus(zustand.grundpreis_ueberschuss, bruch, gebuehren.boden_milli);
         // ⚑ **Leere Konten fallen weg** (Skalierung, 2026-10-29), nur unter
         //   den in diesem Block geänderten; bei Erzeuger und Folger gleich.
         zustand.leere_konten_entfernen();
@@ -5237,6 +5716,9 @@ impl Kette {
 
     fn zertifikat_merken(&mut self, block: &Block) {
         if let Some(z) = &block.header.pruefpunkt {
+            for m in &z.unterzeichner {
+                self.stimme_vermerken(m, z.hoehe);
+            }
             self.zertifikate.push_back(z.clone());
             // ⚑ Einer mehr als die leichten Abzuege: Der Anker des aeltesten
             //   ist das Zertifikat danach.
@@ -5587,7 +6069,7 @@ impl Kette {
                     let (art, gegen, betrag) = match &tx.anweisung {
                         Anweisung::Burn { betrag } => ("burn", None, *betrag),
                         Anweisung::Ueberweisung { nach, betrag } => ("ueberweisung", Some(*nach), *betrag),
-                        Anweisung::SitzungEroeffnen { .. } | Anweisung::SitzungWiderrufen { .. } | Anweisung::SitzungAusgeben { .. } => ("sitzung", None, 0),
+                        Anweisung::SitzungEroeffnen { .. } | Anweisung::SitzungWiderrufen { .. } | Anweisung::SitzungAusgeben { .. } | Anweisung::SitzungAusgebenFuer { .. } => ("sitzung", None, 0),
                         _ => ("anderes", None, 0),
                     };
                     let eingehend = !ausgehend && gegen == Some(*adresse);
@@ -5707,9 +6189,23 @@ impl Kette {
         let mut neulinge = 0usize;
         // ⚑ Höchstens das Doppelte des Ziels in Gebühreneinheiten (2026-10-28).
         let mut einheiten = 0u64;
-        for w in self.mempool.alle_nehmen() {
+        // ⛔️ **Nur, was jetzt ausführbar ist** (Durchsicht vom 2026-12-07,
+        //   Lauf `lang-s4d`): je Absender lückenlos ab der Nummer seines
+        //   Kontos; eine Nummer hinter einer Lücke wartet.
+        //   📌 Gewählt wurde nach Eingang, und was beim Anwenden scheiterte,
+        //   ging wieder nach vorn. Füllten Transaktionen mit einer Lücke in
+        //   der Nummer (nach Gabeln, oder absichtlich) das Budget, blieben
+        //   die Blöcke leer: 140 s lang bei 1000 bis 1900 Wartenden, und eine
+        //   Kanaleröffnung kam in drei Versuchen nicht in die Kette.
+        let mut erwartet: std::collections::HashMap<Address, u64> = std::collections::HashMap::new();
+        for w in nach_nummer_ordnen(self.mempool.alle_nehmen()) {
             let n = w.bytes;
             if n > BLOCK_TXS_HOECHSTENS_BYTES {
+                continue;
+            }
+            let naechste = *erwartet.entry(w.absender).or_insert_with(|| self.nonce_boden(&w.absender));
+            if w.tx.nonce != naechste {
+                spaeter.push(w);
                 continue;
             }
             // ⚑ Die Einheiten der Transaktion selbst (2026-12-04): seit ML-DSA
@@ -5724,6 +6220,7 @@ impl Kette {
                 bytes += n;
                 einheiten += e;
                 neulinge += usize::from(neuling);
+                erwartet.insert(w.absender, naechste.saturating_add(1));
                 wartend.push(w);
             } else {
                 spaeter.push(w);
@@ -5764,6 +6261,7 @@ impl Kette {
             &mut ausgaben,
             &|t: &Transaktion| unterschriften.kennt(&t.kennung()),
             kapazitaet,
+            self.slot_ms,
         );
         self.zustand.letzter_slot = slot;
         let zeuge = self.zustand.zeuge_nehmen().ok().and_then(|z| borsh::to_vec(&z).ok());
@@ -5780,14 +6278,17 @@ impl Kette {
         //   scheiterte dort und war verloren: Der Absender zählte weiter und
         //   hing für immer an der Lücke. Jetzt wartet sie, bis n da ist.
         let mut im_block = Vec::new();
+        let mut gescheitert = Vec::new();
         for (w, ok) in wartend.into_iter().zip(verbraucht) {
             if ok {
                 im_block.push(w.tx);
             } else {
-                self.mempool.hinein(w);
+                gescheitert.push(w);
             }
         }
-        for w in spaeter {
+        // Was scheiterte, wartet hinten: Es kann gelten, sobald sich der
+        // Zustand ändert, aber es versperrt nicht mehr den Anfang.
+        for w in spaeter.into_iter().chain(gescheitert) {
             self.mempool.hinein(w);
         }
         self.mempool_bereinigen(hoehe);
@@ -6106,14 +6607,74 @@ impl Kette {
         self.speicher.as_mut()?.block_bei(hoehe).ok().flatten().map(|b| b.hash())
     }
 
-    /// Der höchste Prüfpunkt, für den ein Block über `gabel` auf dem
-    /// eigenen Zweig ein Zertifikat trägt; null, wenn keiner.
+    /// ⚑ **Der eigene Wegweiser für die Zweigsuche** (2026-12-07): die
+    /// eigenen Hashes an den Höhen von
+    /// [`crate::nachschub::wegweiser_hoehen`], von der Spitze bis zum Boden
+    /// der Zweigwahl. Was nicht mehr greifbar ist, fehlt.
+    pub fn wegweiser(&mut self) -> Vec<(u64, Hash)> {
+        crate::nachschub::wegweiser_hoehen(self.hoehe, self.zweig_boden())
+            .into_iter()
+            .filter_map(|h| self.eigener_hash(h).map(|x| (h, x)))
+            .collect()
+    }
+
+    /// ⚑ **Die Antwort auf einen fremden Wegweiser**: die höchste genannte
+    /// Höhe, deren Hash auch auf dieser Kette liegt; `None`, wenn keine.
+    /// Angesehen werden höchstens
+    /// [`crate::nachschub::WEGWEISER_HOECHSTENS`] Einträge, in fallender
+    /// Höhe, gleich wie die Gegenstelle sie ordnet.
+    ///
+    /// ⛔️ **Nur aus dem Speicher** (Durchsicht vom 2026-12-07): die Spitze,
+    /// die Rückwege und das Fenster, nie die Kettendatei. 📌 Die erste Fassung
+    /// nahm [`Self::eigener_hash`], und der liest unter dem Fenster einen
+    /// ganzen Block von der Platte (bis 2 MiB). Ein Wegweiser von wenigen
+    /// hundert Byte mit tiefen Einträgen hätte so je Anfrage Megabyte gelesen.
+    /// Liegt kein gemeinsamer Block im Speicher, antwortet der Knoten mit
+    /// `Nichts`, und der Suchende holt wie früher Blöcke ab `ab`.
+    pub fn gemeinsam_bis(&self, hashes: &[(u64, Hash)]) -> Option<u64> {
+        let mut eintraege: Vec<(u64, Hash)> = hashes.iter().take(crate::nachschub::WEGWEISER_HOECHSTENS).copied().collect();
+        eintraege.sort_by_key(|e| std::cmp::Reverse(e.0));
+        eintraege.into_iter().find(|(h, x)| *h <= self.hoehe && self.hash_im_speicher(*h) == Some(*x)).map(|(h, _)| h)
+    }
+
+    /// Der eigene Hash an `hoehe`, wenn er ohne die Kettendatei greifbar ist.
+    fn hash_im_speicher(&self, hoehe: u64) -> Option<Hash> {
+        if hoehe == self.hoehe {
+            return Some(self.letzter_hash);
+        }
+        if hoehe > self.hoehe {
+            return None;
+        }
+        self.rueckwege.iter().find(|r| r.hoehe == hoehe + 1).map(|r| r.davor).or_else(|| self.hash_an(hoehe))
+    }
+
+    /// Der höchste Prüfpunkt **über** `gabel`, für den ein Block über
+    /// `gabel` auf dem eigenen Zweig ein Zertifikat trägt; null, wenn keiner.
     ///
     /// Liegt der eigene gerechtfertigte selbst über `gabel`, steht sein
     /// Zertifikat auf dem eigenen Zweig, auch wenn die Rückwege nicht so
     /// tief reichen (7.7a).
+    ///
+    /// ⛔️ **Nur ein Ziel über der Gabel zählt** (Podlauf `lang-s4g`,
+    /// 2026-12-07). Ein Prüfpunkt an oder unter der Gabel ist ein Vorfahr
+    /// beider Zweige und spricht für keinen (Gasper: die Wahl beginnt beim
+    /// gerechtfertigten Prüfpunkt und wählt unter seinen Nachfahren). 📌 Hier
+    /// zählte das Zertifikat, sobald ein Block über der Gabel es trug: Sieben
+    /// Knoten trugen das von 20 850, die Gabel lag bei 20 859, die übrigen
+    /// acht hatten es nie zusammenbekommen. Die sieben hielten ihren kürzeren
+    /// Zweig für besser gerechtfertigt und blieben bei jeder Suche; die acht
+    /// rechtfertigten später allein. Das Netz blieb gespalten, 5 800 Blöcke
+    /// auseinander.
     fn gerechtfertigt_ueber(&self, gabel: u64) -> u64 {
-        let rueckwege = self.rueckwege.iter().filter(|r| r.hoehe > gabel).filter_map(|r| r.block.header.pruefpunkt.as_ref()).map(|z| z.hoehe).max().unwrap_or(0);
+        let rueckwege = self
+            .rueckwege
+            .iter()
+            .filter(|r| r.hoehe > gabel)
+            .filter_map(|r| r.block.header.pruefpunkt.as_ref())
+            .map(|z| z.hoehe)
+            .filter(|h| *h > gabel)
+            .max()
+            .unwrap_or(0);
         let gerechtfertigt = self.zustand.pruefpunkt_gerechtfertigt.0;
         if gerechtfertigt > gabel {
             rueckwege.max(gerechtfertigt)
@@ -6168,7 +6729,9 @@ impl Kette {
         }
         let spitze = bloecke[bloecke.len() - 1].header.height;
         if gabel < self.hoehe {
-            let fremd = bloecke.iter().filter_map(|b| b.header.pruefpunkt.as_ref()).map(|z| z.hoehe).max().unwrap_or(0);
+            // Wie beim eigenen Zweig nur Ziele ueber der Gabel
+            // ([`Self::gerechtfertigt_ueber`]).
+            let fremd = bloecke.iter().filter_map(|b| b.header.pruefpunkt.as_ref()).map(|z| z.hoehe).filter(|h| *h > gabel).max().unwrap_or(0);
             if (fremd, spitze) <= (self.gerechtfertigt_ueber(gabel), self.hoehe) {
                 return Ok(Zweigwahl::Geblieben);
             }
@@ -6187,7 +6750,10 @@ impl Kette {
                 }
             }
         }
-        let vorher = (self.zustand.pruefpunkt_gerechtfertigt.0, self.hoehe);
+        // ⛔️ Wie oben nur ein gerechtfertigtes Ziel ueber der Gabel (Podlauf
+        //   `lang-s4g`): Eines darunter steht auf beiden Zweigen.
+        let ueber = |j: u64| if j > gabel { j } else { 0 };
+        let vorher = (ueber(self.zustand.pruefpunkt_gerechtfertigt.0), self.hoehe);
         let eigene: Vec<Block> = if tief {
             let hoehe = self.hoehe;
             self.eigene_bloecke(gabel + 1, hoehe).ok_or(Zweigfehler::ZuTief(self.rueckweg_boden()))?
@@ -6202,8 +6768,15 @@ impl Kette {
                 break;
             }
         }
-        let nachher = (self.zustand.pruefpunkt_gerechtfertigt.0, self.hoehe);
+        let nachher = (ueber(self.zustand.pruefpunkt_gerechtfertigt.0), self.hoehe);
         if traegt_nicht.is_none() && nachher > vorher {
+            // ⚑ Ein Zertifikat, dessen Ziel an oder unter der Gabel liegt,
+            //   gilt auf dem neuen Zweig weiter; trug es nur der alte, bietet
+            //   der Knoten es fuer seinen naechsten Block wieder an. In den
+            //   Zustand kommt es so nur ueber einen Block, fuer alle gleich.
+            if let Some(z) = eigene.iter().filter_map(|b| b.header.pruefpunkt.as_ref()).filter(|z| z.hoehe <= gabel).max_by_key(|z| z.hoehe) {
+                self.pruefpunkt_anbieten(z.clone());
+            }
             return Ok(Zweigwahl::Gewechselt { gabel, zurueck, neu: bloecke.len() });
         }
         // Zurück auf den eigenen Zweig; seine Blöcke trugen schon einmal.
@@ -6349,6 +6922,7 @@ impl Kette {
             //   und die Hashkette bindet sie.
             &|t: &Transaktion| unterschriften.kennt(&t.kennung()) || (zeugenlos_bis && t.zeuge.ist_gekuerzt()),
             kapazitaet,
+            self.slot_ms,
         );
         self.zustand.letzter_slot = block.header.slot;
         let eigener_zeuge = if bereithalten { self.zustand.zeuge_nehmen().ok().and_then(|z| borsh::to_vec(&z).ok()) } else { None };
@@ -6494,7 +7068,7 @@ mod mempool_tests {
         let mut tx = Transaktion::signiere(&Kette::startwert(), &sk, nonce, Anweisung::Burn { betrag: 1 }).expect("signieren");
         tx.max_gebuehr = max_gebuehr;
         let bytes = borsh::to_vec(&tx).map_or(usize::MAX, |b| b.len());
-        Wartend { seit, absender: tx.absender_adresse(), tx, bytes, neuling: false }
+        Wartend { seit, absender: tx.absender_adresse(), kennung: tx.kennung(), tx, bytes, neuling: false, kosten: 0 }
     }
 
     /// ⚑ **Verdrängt werden die billigsten Enden** (Skalierung, 2026-10-29):

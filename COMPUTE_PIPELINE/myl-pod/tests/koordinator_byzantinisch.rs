@@ -473,25 +473,37 @@ fn ein_mitglied_unterschreibt_keinen_falschen_anspruch() {
         return;
     }
     let model = Arc::new(integer_llm_runtime::loader::load_model(&dir).expect("Modell"));
-    let shard = myl_pod::shard::ShardNode::new(
-        0,
-        0,
-        6,
-        true,
-        false,
-        model,
-        sk(1),
-        8,
-    );
+    // ⚑ Seit Stufe 4 (2026-12-07) unterschreibt ein Shard je Epoche und Pod
+    //   nur ein Bündel, und die erste Position nur das aus ihrem Buch. Diese
+    //   Probe gilt dem Anspruch: ein Shard hinter der ersten Position, je
+    //   Versuch ein frischer, und eine Sitzung, die er nicht kennt (der
+    //   Fall des Vertreters).
+    let neu = || myl_pod::shard::ShardNode::new(1, 0, 6, false, false, Arc::clone(&model), sk(1), 8);
+    let shard = neu();
     let zuschnitte = vec![shard.zuschnitt()];
-    let botschaft = b"egal, es kommt gar nicht so weit".to_vec();
+    let buendel = |vtfe: u64, segmente: u32| myl_types::PoIBundle {
+        epoch: myl_types::ids::EpochId(3),
+        pod: myl_types::ids::PodId::new([7; 32]),
+        segments_root: myl_types::ids::MerkleRoot::new([9; 32]),
+        vtfe_claimed: vtfe,
+        aggregate_sig: myl_types::bls::BlsSignature([0; 96]),
+        segmente,
+        ausgabenwurzel: myl_types::ids::MerkleRoot::new([0; 32]),
+        vertreter: Vec::new(),
+        sitzungen: vec![myl_types::Sitzungszeugnis { sitzung: 1, segmente, wurzel: myl_types::ids::MerkleRoot::new([5; 32]) }],
+    };
 
     // Der richtige Anspruch für 10 Segmente.
     let profil = shard.modell_profil();
     let richtig = myl_tokenomics::vtfe_gutschrift(&profil, &shard.zuschnitt(), 10).unwrap();
-    assert!(shard
-        .signiere_buendel(&botschaft, richtig, 10, &zuschnitte)
-        .is_ok());
+    let sig = shard.signiere_buendel(&buendel(richtig, 10), &zuschnitte).expect("richtig");
+    // ⛔️ Fund 744: unterschrieben ist genau die Botschaft des Bündels, das
+    //   geprüft wurde, und keine andere.
+    let pk = shard.public_key();
+    assert!(pk.verify(&myl_types::poi_botschaft::bundle_message(&buendel(richtig, 10)), &sig));
+    let mut anders = buendel(richtig, 10);
+    anders.segments_root = myl_types::ids::MerkleRoot::new([8; 32]);
+    assert!(!pk.verify(&myl_types::poi_botschaft::bundle_message(&anders), &sig));
 
     // Jeder andere Anspruch wird verweigert, nach oben wie nach unten.
     for falsch in [richtig + 1, richtig.saturating_sub(1), richtig * 2, 0] {
@@ -499,10 +511,19 @@ fn ein_mitglied_unterschreibt_keinen_falschen_anspruch() {
             continue;
         }
         assert!(
-            shard
-                .signiere_buendel(&botschaft, falsch, 10, &zuschnitte)
-                .is_err(),
+            neu().signiere_buendel(&buendel(falsch, 10), &zuschnitte).is_err(),
             "Anspruch {falsch} statt {richtig} muss verweigert werden"
         );
     }
+    // Über dem Deckel der Kette wird nicht unterschrieben, auch mit
+    // passendem Anspruch.
+    let n = myl_types::MAX_SEGMENTE_JE_BUENDEL + 1;
+    let gross = myl_tokenomics::vtfe_gutschrift(&profil, &shard.zuschnitt(), u64::from(n)).unwrap();
+    assert!(neu().signiere_buendel(&buendel(gross, n), &zuschnitte).is_err());
+    // ⛔️ Stufe 4: ein zweites, anderes Bündel derselben Epoche nicht.
+    assert!(shard.signiere_buendel(&anders, &zuschnitte).is_err(), "zwei Bündel einer Epoche unterschrieben");
+    // Ohne Sitzungsliste nicht (sie ist, was gegen das Buch geprüft wird).
+    let mut ohne = buendel(richtig, 10);
+    ohne.sitzungen.clear();
+    assert!(neu().signiere_buendel(&ohne, &zuschnitte).is_err(), "ein Bündel ohne Sitzungsliste unterschrieben");
 }

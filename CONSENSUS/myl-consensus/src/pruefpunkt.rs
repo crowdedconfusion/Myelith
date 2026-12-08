@@ -60,13 +60,13 @@ use myl_types::ids::MinerId;
 use crate::round_change::RoundError;
 use crate::validator::VotingSet;
 
-/// Alle wie viele Blöcke ein Prüfpunkt liegt: 150, also fünf Minuten bei
-/// 2 s Blockzeit, zwölf je Epoche.
+/// Alle wie viele Blöcke ein Prüfpunkt liegt: 50, also fünf Minuten bei
+/// 6 s Blockzeit, zwölf je Epoche (bis zum 2026-12-07 150 bei 2 s).
 ///
 /// ⚑ **Ein Konsenswert wie die Epochenlänge**: Wer ihn ändert, ändert den
 /// Vertrag. Er teilt die Epoche, damit jede Epochengrenze ein Prüfpunkt ist;
 /// an ihr wechselt der Stimmsatz, und aus ihrem Zertifikat kommt die Saat.
-pub const BLOECKE_JE_PRUEFPUNKT: u64 = 150;
+pub const BLOECKE_JE_PRUEFPUNKT: u64 = 50;
 
 const _: () = assert!(crate::block::BLOECKE_JE_EPOCHE.is_multiple_of(BLOECKE_JE_PRUEFPUNKT));
 
@@ -422,23 +422,24 @@ mod tests {
     /// Pruefpunkt traegt nicht.
     #[test]
     fn die_quelle_ist_unterschrieben() {
-        let h = Hash::sha256(b"Block an 300");
-        let drei: Vec<_> = (1..=3).map(|b| stimme_mit(b, 300, h, quelle(150))).collect();
+        const P: u64 = BLOECKE_JE_PRUEFPUNKT;
+        let h = Hash::sha256(b"Block an 100");
+        let drei: Vec<_> = (1..=3).map(|b| stimme_mit(b, 2 * P, h, quelle(P))).collect();
         let z = Pruefpunktzertifikat::aus_stimmen(&drei).expect("Zertifikat");
         assert_eq!(z.verify(&satz()), Ok(()));
-        assert!(z.schliesst_ab(), "300 nennt 150: 150 ist endgueltig");
+        assert!(z.schliesst_ab(), "100 nennt 50: 50 ist endgueltig");
         let mut umgeschrieben = z.clone();
         umgeschrieben.quelle = Quelle::GENESIS;
         assert_eq!(umgeschrieben.verify(&satz()), Err(RoundError::InvalidSignature));
-        assert!(!umgeschrieben.schliesst_ab(), "von Genesis nach 300 ist kein direkter Nachfolger");
-        let andere = stimme_mit(4, 300, h, Quelle::GENESIS);
+        assert!(!umgeschrieben.schliesst_ab(), "von Genesis nach 100 ist kein direkter Nachfolger");
+        let andere = stimme_mit(4, 2 * P, h, Quelle::GENESIS);
         assert_eq!(Pruefpunktzertifikat::aus_stimmen(&[drei[0].clone(), andere]), Err(RoundError::InconsistentCertificate));
         // ⛔️ Gegenproben zur Form der Quelle.
-        assert!(!stimme_mit(1, 300, h, quelle(300)).traegt(&satz()), "Quelle am Ziel");
-        assert!(!stimme_mit(1, 300, h, quelle(450)).traegt(&satz()), "Quelle nach dem Ziel");
-        assert!(!stimme_mit(1, 300, h, quelle(151)).traegt(&satz()), "kein Pruefpunkt");
-        assert!(!stimme_mit(1, 300, h, Quelle { hoehe: 0, block_hash: h }).traegt(&satz()), "Genesis mit fremdem Hash");
-        let unpassend: Vec<_> = (1..=3).map(|b| stimme_mit(b, 300, h, quelle(300))).collect();
+        assert!(!stimme_mit(1, 2 * P, h, quelle(2 * P)).traegt(&satz()), "Quelle am Ziel");
+        assert!(!stimme_mit(1, 2 * P, h, quelle(3 * P)).traegt(&satz()), "Quelle nach dem Ziel");
+        assert!(!stimme_mit(1, 2 * P, h, quelle(P + 1)).traegt(&satz()), "kein Pruefpunkt");
+        assert!(!stimme_mit(1, 2 * P, h, Quelle { hoehe: 0, block_hash: h }).traegt(&satz()), "Genesis mit fremdem Hash");
+        let unpassend: Vec<_> = (1..=3).map(|b| stimme_mit(b, 2 * P, h, quelle(2 * P))).collect();
         let unpassend = Pruefpunktzertifikat::aus_stimmen(&unpassend).expect("Form");
         assert_eq!(unpassend.verify(&satz()), Err(RoundError::InconsistentCertificate));
     }

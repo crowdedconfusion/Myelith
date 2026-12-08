@@ -124,7 +124,7 @@ pub fn gebuehr(stand: &Kontostand, anweisung: &Anweisung) -> u64 {
             signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("feste Laenge"),
         },
     };
-    stand.grundpreis_je_byte.saturating_mul(muster.gebuehreneinheiten())
+    myl_consensus::block::gebuehr_fuer(stand.grundpreis_milli, muster.gebuehreneinheiten())
 }
 
 /// Wie [`senden`], mit einem schon gelesenen Stand: unterschrieben wird
@@ -707,18 +707,18 @@ mod nachkauf_proben {
     }
 
     /// Bis zum Verfall: der Rest dieser Epoche und die ganze nächste, in
-    /// Runden der längsten Dauer. Bei 2 s je Slot sind 1 800 Blöcke eine
-    /// Stunde.
+    /// Runden der längsten Dauer. Die Probe nimmt 2 s je Slot und die 600
+    /// Blöcke je Epoche des Protokolls (seit CONSENSUS 0.102.0).
     #[test]
     fn die_runden_bis_zum_verfall_zaehlen_die_naechste_epoche_mit() {
         let s = stand(900);
-        // 2 700 Blöcke zu 2 s sind 5 400 s.
-        assert_eq!(runden_bis_verfall(&s, Duration::from_secs(600)), 9);
-        assert_eq!(runden_bis_verfall(&s, Duration::from_secs(5_401)), 1, "mindestens eine");
-        assert_eq!(runden_bis_verfall(&s, Duration::ZERO), 5_400_000, "eine ungemessene Runde teilt nicht durch null");
-        // Ein Block vor dem Wechsel: 1 801 Blöcke, 3 602 s.
-        assert_eq!(runden_bis_verfall(&stand(1), Duration::from_secs(1_801)), 2);
-        assert_eq!(runden_bis_verfall(&stand(1), Duration::from_secs(1_802)), 1);
+        // 1 500 Blöcke zu 2 s sind 3 000 s.
+        assert_eq!(runden_bis_verfall(&s, Duration::from_secs(600)), 5);
+        assert_eq!(runden_bis_verfall(&s, Duration::from_secs(3_001)), 1, "mindestens eine");
+        assert_eq!(runden_bis_verfall(&s, Duration::ZERO), 3_000_000, "eine ungemessene Runde teilt nicht durch null");
+        // Ein Block vor dem Wechsel: 601 Blöcke, 1 202 s.
+        assert_eq!(runden_bis_verfall(&stand(1), Duration::from_secs(601)), 2);
+        assert_eq!(runden_bis_verfall(&stand(1), Duration::from_secs(602)), 1);
     }
 
     /// ⚑ Reicht das Geld nicht für den Vorrat, aber für die Runde, wird
@@ -752,6 +752,7 @@ mod nachkauf_proben {
             hoechste_abrechnung: 0,
             gueltig_bis: 9,
             widerrufen: false,
+            kanal_gateway: None,
         }
     }
 

@@ -82,7 +82,7 @@ BAU = WURZEL / "SYSTEM" / "full-build" / "release"
 ARTEFAKT = WURZEL / "INTEGER_LLM" / "artifacts" / "raven-35b-a3b-int4"
 
 # `myl_consensus::block::BLOECKE_JE_EPOCHE`.
-EPOCHE = 1800
+EPOCHE = 600
 # Die Ports: je Knoten zwei (Netz, Beobachtung), dazu Tuer, Ortsleitung und
 # Relaisleitung des Torknotens; alle auf der Rueckschleife.
 BASIS = 47100
@@ -852,7 +852,7 @@ def main() -> int:
     p.add_argument("--gpu-ab", type=int, help="MYL_GPU_AB fuer alle Shards: ab so vielen Eingaben rechnet die Karte")
     p.add_argument("--ohne-einmessung", action="store_true",
                    help="die Shards messen sich nicht ein (MYL_EINMESSUNG=aus), sie rechnen ab MYL_GPU_AB")
-    p.add_argument("--slot", type=int, default=600, help="Laenge eines Slots in ms (Epoche = 1800 Slots)")
+    p.add_argument("--slot", type=int, default=600, help="Laenge eines Slots in ms (Epoche = 600 Slots)")
     p.add_argument("--kurz", action="store_true", help="ein kurzer Auftrag, ein Wechsel danach")
     p.add_argument("--auftraege", help="nur diese Auftraege der Mappe, mit Komma")
     p.add_argument("--bis", help="keinen Auftrag mehr nach dieser Uhrzeit beginnen (HH:MM)")

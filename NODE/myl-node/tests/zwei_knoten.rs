@@ -50,6 +50,7 @@ fn konfig(verzeichnis: &std::path::Path, name: &str, bootstrap: Vec<String>) -> 
         kette_mb: 2048,
         archiv_ausfuhr: None,
         vollarchiv: false,
+        gossip_warteschlange: None,
         // Ephemere Ports: Ein Test darf nicht daran scheitern, dass
         // gerade jemand anders auf 4150 horcht.
         horchadressen: vec![
@@ -200,12 +201,15 @@ async fn zwei_knoten_finden_einander_und_protokollieren_es() {
 /// **Ein echter Block läuft von Alpha zu Beta, Unsinn nicht.**
 ///
 /// Das ist der Test, der den Knoten von einem Gossip-Weiterleiter
-/// unterscheidet: Auf dem Blocks-Topic urteilt **seine eigene**
+/// unterscheidet: Auf dem Topic der Bloecke urteilt **seine eigene**
 /// Nutzlastprüfung ([`myl_node::ProtokollValidator`]), und die gab es
 /// bis Fund 55 nicht, weil `run_node` keinen Parameter dafür hatte.
 ///
 /// Geprüft wird beides, denn eine Prüfung, die alles durchlässt, und
 /// eine, die alles verwirft, sehen von einer Seite gleich aus.
+///
+/// ⚑ Seit NETWORKING 4.1 empfangen volle Knoten Bloecke kompakt; die Probe
+/// schickt deshalb einen Kompaktblock.
 #[tokio::test]
 async fn ein_echter_block_kommt_an_unsinn_nicht() {
     use myl_consensus::block::{Block, BlockHeader};
@@ -232,12 +236,12 @@ async fn ein_echter_block_kommt_an_unsinn_nicht() {
         pruefpunkt: None,
         slot: 0,
     });
-    let gueltig = borsh::to_vec(&block).expect("Serialisierung");
+    let gueltig = myl_node::kompakt::Kompaktblock::aus_block(&block).als_bytes().expect("Serialisierung");
 
     // Das Mesh braucht einen Moment; wiederholen, bis Gossipsub annimmt.
     let mut gesendet = false;
     for _ in 0..25 {
-        if alpha.veroeffentliche(GossipTopic::Blocks, gueltig.clone()).await {
+        if alpha.veroeffentliche(GossipTopic::Kompaktbloecke, gueltig.clone()).await {
             gesendet = true;
             break;
         }
@@ -248,12 +252,12 @@ async fn ein_echter_block_kommt_an_unsinn_nicht() {
     // Und Unsinn hinterher, auf demselben Topic.
     let unsinn = vec![0xABu8; 64];
     assert!(
-        !ProtokollValidator::default().validate(GossipTopic::Blocks, &unsinn),
+        !ProtokollValidator::default().validate(GossipTopic::Kompaktbloecke, &unsinn),
         "die Nutzlastprüfung hält diesen Unsinn für einen Block, \
          damit prüft dieser Test nichts"
     );
     for _ in 0..5 {
-        alpha.veroeffentliche(GossipTopic::Blocks, unsinn.clone()).await;
+        alpha.veroeffentliche(GossipTopic::Kompaktbloecke, unsinn.clone()).await;
         alpha.laufe_fuer(Duration::from_millis(200)).await;
     }
 
@@ -834,5 +838,65 @@ async fn ein_zweiter_block_derselben_hoehe_wird_als_doppelbeleg_erkannt() {
     let erkannt: Vec<_> = lies_protokoll(beta.protokollpfad()).into_iter().filter(|z| z.art == "doppelbeleg_erkannt").collect();
     assert_eq!(erkannt.len(), 1, "genau ein Widerspruch, nicht der des Fremden");
     assert!(erkannt[0].roh.contains("\"belegart\":0"), "{}", erkannt[0].roh);
+    std::fs::remove_dir_all(&verz).ok();
+}
+
+/// ⚑ **Ein Kompaktblock mit einer unbekannten Transaktion** (NETWORKING 4.1):
+/// Alpha hat eine Transaktion, die Beta nie sah, und baut sie in einen
+/// Block. Beta bekommt den Block kompakt, vermisst die Stelle, fragt Alpha
+/// danach, setzt den Block zusammen und uebernimmt ihn, mit derselben
+/// Wurzel. Ohne die Nachforderung hinge Beta, bis das gewoehnliche Nachholen
+/// den ganzen Block holt; deshalb muss der Eintrag `kompakt_nachgeliefert`
+/// vollstaendig dastehen.
+#[tokio::test]
+async fn ein_kompaktblock_holt_die_fehlende_transaktion_nach() {
+    use myl_consensus::block::{Anweisung, Transaktion};
+    let verz = arbeitsverzeichnis("kompakt");
+    let mut k = konfig(&verz, "alpha", vec![]);
+    k.erzeugt_bloecke = true;
+    let mut alpha = Knoten::starten(k, false).await.expect("Alpha startet");
+    let adresse = alpha.warte_auf_adresse(Duration::from_secs(10)).await.expect("Adresse");
+    let mut beta = Knoten::starten(konfig(&verz, "beta", vec![adresse.to_string()]), false).await.expect("Beta startet");
+    assert_eq!(beta.warte_auf_peers(1, Duration::from_secs(20)).await, 1, "Beta hat Alpha nicht erreicht");
+    alpha.laufe_fuer(Duration::from_millis(200)).await;
+
+    let tx = Transaktion::signiere(&myl_node::kette::Kette::startwert(), &myl_node::kette::probeschluessel(3), 0, Anweisung::Burn { betrag: 1 })
+        .expect("signieren");
+    assert!(alpha.kette_mut().aufnehmen(tx), "Alpha nimmt die Transaktion nicht");
+
+    // Das Mesh braucht einen Moment; bauen, sobald jemand zuhoert.
+    let mut gebaut = false;
+    for _ in 0..25 {
+        if alpha.kette().hoehe() == 0 {
+            gebaut = alpha.erzeuge_block().await;
+        }
+        if gebaut {
+            break;
+        }
+        let _ = tokio::join!(alpha.laufe_fuer(Duration::from_millis(300)), beta.laufe_fuer(Duration::from_millis(300)));
+    }
+    assert!(gebaut, "Alpha hat den Block nie verbreitet");
+    assert_eq!(alpha.kette().hoehe(), 1);
+
+    let bis = tokio::time::Instant::now() + Duration::from_secs(20);
+    while beta.kette().hoehe() < 1 {
+        assert!(tokio::time::Instant::now() < bis, "Beta uebernahm den Block nicht");
+        let _ = tokio::join!(alpha.laufe_fuer(Duration::from_millis(100)), beta.laufe_fuer(Duration::from_millis(100)));
+    }
+    assert_eq!(beta.kette().zustandswurzel(), alpha.kette().zustandswurzel(), "die Ketten laufen auseinander");
+
+    let b = lies_protokoll(beta.protokollpfad());
+    assert!(
+        b.iter().any(|z| z.art == "kompakt_fehlt" && z.roh.contains("\"fehlend\":1")),
+        "Beta vermisste keine Stelle: der Test prueft so die Nachforderung nicht"
+    );
+    assert!(
+        b.iter().any(|z| z.art == "kompakt_nachgeliefert" && z.roh.contains("\"vollstaendig\":true")),
+        "Alpha lieferte die fehlende Transaktion nicht nach"
+    );
+    assert!(
+        b.iter().any(|z| z.art == "block_uebernommen" && z.roh.contains("\"txs\":1")),
+        "Beta uebernahm den Block mit der Transaktion nicht"
+    );
     std::fs::remove_dir_all(&verz).ok();
 }

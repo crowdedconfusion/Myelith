@@ -152,8 +152,9 @@ pub const POD_LEISTUNG_VORGABE: u64 = myl_tokenomics::VTFE_UNITS_PER_TFE;
 /// MYL-Kleinstbeträgen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gebuehren {
-    /// Der Grundpreis je Byte fällt nie darunter.
-    pub boden_je_byte: u64,
+    /// Der Grundpreis fällt nie darunter, in Tausendsteln eines
+    /// Kleinstbetrags je Gebühreneinheit (`myl_consensus::block::PREIS_TEILE`).
+    pub boden_milli: u64,
     /// Wer an ein neues Konto überweist, zahlt das einmal dazu (an die
     /// Treasury): Ein Konto wird nie gelöscht (die Nonce schützt vor
     /// Wiederholung), also ist es dauerhafter Zustand.
@@ -174,7 +175,7 @@ pub struct Gebuehren {
 /// 0,0003 MYL), Konto 0,01 MYL, Anmeldung 1 MYL, Sitzung und Manifest je
 /// 0,1 MYL.
 pub const GEBUEHREN_VORLAEUFIG: Gebuehren = Gebuehren {
-    boden_je_byte: 1,
+    boden_milli: myl_consensus::block::PREIS_TEILE,
     aufschlag_konto: myl_tokenomics::UNITS_PER_MYL / 100,
     hinterlegung_anmeldung: myl_tokenomics::UNITS_PER_MYL,
     hinterlegung_sitzung: myl_tokenomics::UNITS_PER_MYL / 10,
@@ -346,13 +347,13 @@ pub const TESTNETZ_INT4: Netz = Netz {
     probehahn: true,
     stimmsatz_mindesteinsatz: None,
     stimmsatz_inaktiv_epochen: None,
-    // ⚑ Zwei Sekunden, die Blockzeit der Governance-Vorgabe (`Blockzeit`,
-    //   Whitepaper 3.5.2: 1 bis 2 s). 1 800 Bloecke sind damit die Stunde, auf
+    // ⚑ Sechs Sekunden, die Blockzeit der Governance-Vorgabe (`Blockzeit`,
+    //   seit dem 2026-12-07, vorher 2 s). 600 Bloecke sind damit die Stunde, auf
     //   der Sperrfrist, Streitfrist und Vertrauensfrist stehen; die Probe
     //   `die_blockzeit_des_testnetzes_folgt_der_governance` haelt das fest.
     //   📌 Hier stand bis 0.117.0 eine Sekunde: Sieben Tage Sperrfrist waren
     //   dann 3,5 Tage und die Vertrauensfrist 2,3 Tage.
-    slot_ms: 2_000,
+    slot_ms: 6_000,
     // ⚑ Gemessen im Auftragslauf vom 2026-11-25 auf einem Apple M5 Pro
     //   (Docker, vier Shards je Pod): 108 044 Pässe in 9 065 s über zwei
     //   Aufträge, also 11,9 je Sekunde. ⚠️ Eine Untergrenze: ein Klient,

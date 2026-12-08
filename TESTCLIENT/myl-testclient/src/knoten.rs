@@ -266,6 +266,7 @@ pub fn anlaufstelle() -> bool {
         kette_mb: 2048,
         archiv_ausfuhr: None,
         vollarchiv: false,
+        gossip_warteschlange: None,
         horchadressen: myl_node::konfig::standard_horchadressen(port),
         bootstrap: Vec::new(),
         rolle: Rolle::Relais,
@@ -363,6 +364,7 @@ pub fn teilnehmer(name_vorgabe: &str) -> bool {
         kette_mb: 2048,
         archiv_ausfuhr: None,
         vollarchiv: false,
+        gossip_warteschlange: None,
         // Port 0: Das Betriebssystem sucht einen freien. Ein Teilnehmer
         // nimmt keine Verbindungen von außen an, er braucht keinen
         // bestimmten Port, und ein belegter würde ihn nur aufhalten.

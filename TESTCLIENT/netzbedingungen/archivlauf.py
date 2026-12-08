@@ -54,7 +54,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import netzlauf_prozesse as nl  # noqa: E402
 from netzlauf_prozesse import Befund, Knoten, Stoerer, melde, warte  # noqa: E402
 
-EPOCHE = 1800
+EPOCHE = 600  # `myl_consensus::block::BLOECKE_JE_EPOCHE`
 PERIODE = EPOCHE * 64
 ZONEN = ["Europe", "Asia", "NorthAmerica", "SouthAmerica", "Africa", "Oceania", "MiddleEast"]
 

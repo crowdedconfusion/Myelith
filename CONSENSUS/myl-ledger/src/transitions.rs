@@ -1841,11 +1841,29 @@ pub fn sitzung_aufraeumen_hoechstens(state: &mut LedgerState, hoechstens: usize)
     let jetzt = state.epoch.0;
     let mut weg = Vec::new();
     let mut uebrig = Vec::new();
+    let mut arbeit = 0usize;
     for fach in state.sitzungsablauf_bis.saturating_add(1)..=jetzt {
         for id in state.sitzungsablauf.remove(&fach).unwrap_or_default() {
-            if weg.len() >= hoechstens {
+            if arbeit >= hoechstens {
                 uebrig.push(id);
-            } else if let Some(s) = state.sitzungen.remove(&id) {
+                continue;
+            }
+            // ⚑ **Ein Fach nennt auch Kanäle, die auflösbar werden**
+            //   (Entscheidung vom 2026-12-07, Podlauf `lang-s4g`): Steht die
+            //   Sitzung noch, löst die Kette nur den Kanal auf. 📌 Vorher
+            //   blieb ein abgelaufener Kanal bis zum Wegfall der Sitzung,
+            //   [`SITZUNG_NACHFRIST`] Epochen, und sein Rest band die
+            //   Deckung des Gateways; neue Kanäle wurden abgewiesen
+            //   (`GatewayUngedeckt`).
+            let faellig = state.sitzungen.get(&id).map(|s| s.kontrakt.gueltig_bis.0.saturating_add(SITZUNG_NACHFRIST) < jetzt);
+            if faellig == Some(false) {
+                if crate::getrennt::kanal_abwickeln(state, &id).is_some() {
+                    arbeit += 1;
+                }
+                continue;
+            }
+            if let Some(s) = state.sitzungen.remove(&id) {
+                arbeit += 1;
                 // ⚑ Getrennte Kenntnis (2026-12-05): Ein Kanal geht nicht
                 //   mit seinen gesperrten Credits unter; der Rest geht an
                 //   den Inhaber zurück.

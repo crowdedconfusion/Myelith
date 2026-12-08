@@ -1,7 +1,7 @@
 # VERIFICATION: wer falsch rechnet, fällt auf (`myl-verifier`)
 
-> **Version:** 0.30.2
-> **Datum:** 2026-12-04
+> **Version:** 0.30.3
+> **Datum:** 2026-12-08
 > **Status:** In Gebrauch: Redundanzvergleich (Stufe 1), Bisektionsspiel
 > (Stufe 2) mit Prüfmodul, Schiedsrunde in der Kette und Bestrafung;
 > Nachrechnen als Prefill, Prüfung der Tokenwahl; Sicherheitssimulationen
@@ -129,6 +129,10 @@ gegen zwei eingebaute Fehler geeicht worden (Grenzverschiebung um eins,
 umgedrehter Vergleich); beide fliegen auf.
 
 ## Changelog
+
+### v0.30.3 (2026-12-08): `serde_json` 1.0.157 (`myl-verifier` 0.30.3)
+
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei, dazu die Fassung.
 
 ### v0.30.2 (2026-12-04): Belege mit dem Kennschlüssel (`myl-verifier` 0.30.2)
 

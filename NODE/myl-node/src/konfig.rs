@@ -109,6 +109,10 @@ pub struct KnotenKonfig {
     /// ⚑ **Vollarchiv** (2026-12-04, H7): nie kürzen; die ML-DSA-Teile jedes
     /// Blocks bleiben, auch nach der Sperrfrist.
     pub vollarchiv: bool,
+    /// Wie viele Nachrichten Gossipsub je Verbindung zum Senden bereithält
+    /// (`--gossip-warteschlange`). Für den Vergleich im Podlauf
+    /// (2026-12-08); `None` ist die Vorgabe der Netzschicht.
+    pub gossip_warteschlange: Option<usize>,
     /// Stimmsatzdatei mit dem Validator-Satz.
     ///
     /// Ohne sie stimmt der Knoten nicht mit: Er nimmt am Netz teil,
@@ -479,6 +483,7 @@ impl Default for KnotenKonfig {
             kette_mb: 2048,
             archiv_ausfuhr: None,
             vollarchiv: false,
+            gossip_warteschlange: None,
             stimmsatzdatei_pfad: None,
             konsensschluesseldatei: None,
             nat: NatKonfig::default(),
@@ -529,6 +534,27 @@ impl Default for KnotenKonfig {
 }
 
 impl KnotenKonfig {
+    /// ⚑ **Der Konsensschlüssel nach Vorgabe**: Wer einen Stimmsatz liest und
+    /// keinen Schlüssel nennt, bekommt `<name>.konsens.key`, damit er sich
+    /// verhält wie mit einem Satz von der Kommandozeile.
+    ///
+    /// 📌 **Fund 740 (2026-12-06): nie für ein Gateway.** Ein Gateway liest den
+    /// Stimmsatz wie jeder Knoten (ohne ihn ist ab Block 3 kein Erzeuger
+    /// belegt), stimmt aber nie ab und darf deshalb keinen Konsensschlüssel
+    /// haben ([`Self::pruefe`]). Bis hierher gab die Vorgabe ihm einen, und
+    /// ein Gateway mit `--stimmsatz` startete nicht; ohne `--stimmsatz` blieb
+    /// es im Podlauf auf Höhe 2 stehen, und keine getrennte Frage begann.
+    pub fn konsensschluessel_vorgeben(&mut self, probeschluessel: bool) {
+        if self.rolle == Rolle::Gateway
+            || probeschluessel
+            || self.konsensschluesseldatei.is_some()
+            || self.stimmsatzdatei_pfad.is_none()
+        {
+            return;
+        }
+        self.konsensschluesseldatei = Some(PathBuf::from(format!("{}.konsens.key", self.name)));
+    }
+
     /// Prüft die Konfiguration auf Widersprüche.
     ///
     /// Wird beim Start aufgerufen. Ein Knoten, der mit widersprüchlicher
@@ -629,6 +655,7 @@ impl KnotenKonfig {
             bootstrap_peers: self.einstiegsliste(),
             nat: self.nat_mit_rolle(),
             lokale_suche: self.netz.lokale_suche,
+            gossip_warteschlange: self.gossip_warteschlange.unwrap_or(myl_net::config::GOSSIP_WARTESCHLANGE),
             ..NetConfig::default()
         }
     }
@@ -727,6 +754,33 @@ mod tests {
         let k = KnotenKonfig { nat: NatKonfig::default(), ..gut };
         assert!(matches!(k.pruefe(), Err(KonfigFehler::GatewayOhneAdresse)));
         assert_eq!(Rolle::aus_text("gateway"), Some(Rolle::Gateway));
+    }
+
+    /// 📌 Fund 740: Mit einem Stimmsatz bekommt ein Miner den Konsensschlüssel
+    /// nach Vorgabe, ein Gateway nicht, und es bleibt gültig.
+    #[test]
+    fn ein_gateway_liest_den_stimmsatz_ohne_konsensschluessel() {
+        let mut gw = KnotenKonfig {
+            name: "gw".to_string(),
+            rolle: Rolle::Gateway,
+            kontoschluesseldatei: Some(PathBuf::from("konto.key")),
+            stimmsatzdatei_pfad: Some(PathBuf::from("satz.txt")),
+            nat: NatKonfig { oeffentliche_adressen: vec!["/ip4/203.0.113.5/tcp/4150".to_string()], ..Default::default() },
+            ..Default::default()
+        };
+        gw.konsensschluessel_vorgeben(false);
+        assert_eq!(gw.konsensschluesseldatei, None);
+        gw.pruefe().expect("ein Gateway mit Stimmsatz ist gültig");
+
+        let mut m = KnotenKonfig { name: "m".to_string(), stimmsatzdatei_pfad: Some(PathBuf::from("satz.txt")), ..Default::default() };
+        m.konsensschluessel_vorgeben(false);
+        assert_eq!(m.konsensschluesseldatei, Some(PathBuf::from("m.konsens.key")));
+        let mut p = KnotenKonfig { name: "p".to_string(), stimmsatzdatei_pfad: Some(PathBuf::from("satz.txt")), ..Default::default() };
+        p.konsensschluessel_vorgeben(true);
+        assert_eq!(p.konsensschluesseldatei, None, "mit dem Probeschluessel keine Datei");
+        let mut ohne = KnotenKonfig { name: "o".to_string(), ..Default::default() };
+        ohne.konsensschluessel_vorgeben(false);
+        assert_eq!(ohne.konsensschluesseldatei, None, "ohne Stimmsatz keine Vorgabe");
     }
 
     #[test]

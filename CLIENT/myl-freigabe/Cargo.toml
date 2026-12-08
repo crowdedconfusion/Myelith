@@ -1,6 +1,6 @@
 [package]
 name = "myl-freigabe"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.99"
 description = "Die quantensichere Haelfte der Freigabe eines Stands: ML-DSA-87 und SLH-DSA-SHAKE-256s ueber Commit und Baumsumme, beide Pflicht, neben der Ed25519-Signatur des Commits"

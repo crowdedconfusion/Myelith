@@ -149,9 +149,16 @@ pub enum Ortsfrage {
     /// Stück, sobald es da ist. `prompt_token` ist die offene Angabe des
     /// Nutzers, nach der das Gateway die Anzahlung bemass; der Shard prüft
     /// sie gegen die versiegelte und gegen die eigene Zählung. Angehängt.
+    ///
+    /// ⚑ **Mit Pod und Epoche der Zusage** (Entscheidung vom 2026-12-07,
+    /// D5): Der Shard rechnet nur, wenn sein Podbild in dieser Epoche steht
+    /// und der kanonische Pod der Sitzung dieser ist, und nie im Pod einer
+    /// späteren Epoche weiter. Bezahlt hat das Gateway genau diesen.
     AnonymStarten {
         auftrag: Inferenzauftrag,
         prompt_token: u64,
+        pod: crate::ids::PodId,
+        epoche: u64,
     },
     /// Stück `nummer` des anonymen Auftrags `sitzung`; alle davor sind
     /// bezahlt, also darf der Shard eines weiter vorausrechnen. Angehängt.
@@ -159,13 +166,23 @@ pub enum Ortsfrage {
         sitzung: u64,
         nummer: u32,
     },
+    /// ⚑ **Der Nutzer bricht ab, und was gerechnet ist, wird bezahlt**
+    /// (2026-12-06). Der Ortsdienst hält die Sitzung an; die Leitung, auf
+    /// der sie gefragt wurde, bleibt offen und bekommt das Ergebnis bis
+    /// hierher, auch wenn es nur ein Teil des Prompts ist. Eine Leitung, die
+    /// einfach zufällt, bricht dagegen ohne Bezahler ab: Dann wird nichts
+    /// beansprucht. Antwort: [`Ortsantwort::Angenommen`]. Angehängt.
+    Abbrechen {
+        sitzung: u64,
+    },
 }
 
 /// Der grösste erlaubte Umfang einer Ankündigung.
 ///
-/// Eine `Epochenankuendigung` ist 8 972 Bytes (Verfahren, Epoche,
-/// X25519-Punkt, ML-KEM-1024-Kapselpunkt, BLS-Schlüssel und -Signatur,
-/// ML-DSA-87-Schlüssel und -Signatur). ⚑ **Seit 2026-12-04 12 KiB statt
+/// Eine `Epochenankuendigung` ist rund 11 600 Bytes (Verfahren, Epoche,
+/// X25519-Punkt, ML-KEM-1024-Kapselpunkt, ML-DSA-87-Prüfschlüssel der
+/// Epoche seit 2026-12-07, BLS-Schlüssel und -Signatur, ML-DSA-87-Schlüssel
+/// und -Signatur). ⚑ **Seit 2026-12-04 12 KiB statt
 /// 2 048 Byte**: Die Ankündigung trägt zusätzlich die ML-DSA-87-Unterschrift
 /// samt Schlüssel (2 592 und 4 627 Byte), sonst wäre nach einem Bruch von
 /// BLS ein Mittelsmann möglich. ⚑ **Der Deckel steht trotzdem hier und
@@ -205,6 +222,10 @@ pub enum Ortsantwort {
         punkt: [u8; 32],
         /// Der ML-KEM-Kapselpunkt.
         kapselpunkt: Vec<u8>,
+        /// ⚑ Der ML-DSA-87-Prüfschlüssel der Epoche (2026-12-07): Mit ihm
+        /// unterschreibt der Shard seine Kapseln; der Knoten verbürgt ihn in
+        /// der Ankündigung.
+        pruefschluessel: Vec<u8>,
     },
     /// Die Ankündigung wurde geprüft und gilt.
     ///

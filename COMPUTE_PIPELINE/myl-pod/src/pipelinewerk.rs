@@ -255,12 +255,17 @@ impl Klartextwerk for Pipelinewerk {
         koordinator.sitzung_abschliessen(sitzung);
 
         let ausgabe: Vec<usize> = token.iter().map(|t| *t as usize).collect();
+        let token_zahl = token.len() as u64;
         Inferenzantwort::Ergebnis {
             sitzung,
             token,
             segment,
             prompt_token: eingabe.len() as u64,
             text: self.wortschatz.decode(&ausgabe),
+            // Ohne Pod keine Epoche eines Koordinators; die Tür bucht dann
+            // auf die Epoche, in der die Anfrage begann.
+            epoche: 0,
+            durchlaeufe: myl_types::inferenzauftrag::preis(eingabe.len() as u64, token_zahl),
         }
     }
 

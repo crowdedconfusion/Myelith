@@ -129,7 +129,11 @@ pub enum Shardanfrage {
     Zuschnitt,
     /// Wie lautet dein öffentlicher Schlüssel?
     Schluessel,
-    /// Unterschreibe dieses Bündel, wenn du es nachrechnen kannst.
+    /// ⛔️ **Abgeschafft (Fund 744, 2026-12-06):** Eine fertige Botschaft als
+    /// Bytes zu unterschreiben machte den Shard zu einem Orakel für den
+    /// Konsensschlüssel des Miners. Ein Shard lehnt diese Anfrage immer ab;
+    /// die Variante bleibt nur, weil die Marken Protokollvertrag sind.
+    /// Unterschrieben wird über [`Shardanfrage::UnterschreibeBuendel`].
     Unterschreibe {
         /// Die Botschaft des Bündels.
         botschaft: Vec<u8>,
@@ -194,6 +198,46 @@ pub enum Shardanfrage {
     /// eigenes Segment, mit eigener Spur und Unterschrift; gebündelt wird nur
     /// der Weg. Höchstens [`MAX_STAPEL`] Nachrichten. Angehängt.
     RechneStapel(Vec<PodMessage>),
+    /// ⚑ **Unterschreibe dieses Bündel** (Fund 744, 2026-12-06): das Bündel
+    /// als Struktur (ohne Aggregat); der Shard baut die Botschaft selbst
+    /// ([`crate::shard::ShardNode::signiere_buendel`]) und unterschreibt nur
+    /// über die Felder, die er geprüft hat. Angehängt.
+    UnterschreibeBuendel {
+        /// Das Bündel; `aggregate_sig` wird nicht gelesen.
+        buendel: Box<myl_types::PoIBundle>,
+        /// Der Zuschnitt aller Pod-Mitglieder.
+        zuschnitte: Vec<myl_tokenomics::ShardZuschnitt>,
+    },
+    /// ⚑ **Diese Sitzung ist geliefert** (Stufe 4, 2026-12-07): ihre ersten
+    /// `durchlaeufe` Pässe gehören ins Bündel von Epoche und Pod; die erste
+    /// Position bekommt die Segmente dazu
+    /// ([`crate::shard::ShardNode::abschliessen`]). Angehängt.
+    Abschliessen {
+        /// Die Epoche des Koordinators.
+        epoche: u64,
+        /// Der Pod.
+        pod: myl_types::ids::PodId,
+        /// Die Sitzung.
+        sitzung: u64,
+        /// Wie viele Pässe ab Position 0.
+        durchlaeufe: u64,
+        /// Ab welcher Position die Segmente dieses Teils stehen: Die erste
+        /// Position bekommt eine lange Sitzung in Teilen
+        /// ([`crate::coordinator::ABSCHLUSS_TEIL_BYTES`]).
+        ab: u64,
+        /// Ihre Segmente ab `ab`, nur an die erste Position, sonst leer.
+        segmente: Vec<crate::coordinator::CompletedSegment>,
+    },
+    /// ⚑ **Das Buch der ersten Position** ab `ab` (Stufe 4); schliesst es.
+    /// Angehängt.
+    Buch {
+        /// Die Epoche.
+        epoche: u64,
+        /// Der Pod.
+        pod: myl_types::ids::PodId,
+        /// Ab diesem Segment.
+        ab: u64,
+    },
 }
 
 impl Shardanfrage {
@@ -266,6 +310,13 @@ pub enum Shardantwort {
     Fehler(String),
     /// Die Ergebnisse eines Stapels, in seiner Reihenfolge. Angehängt.
     StapelGerechnet(Vec<ShardOut>),
+    /// Eine Seite des Buchs (Stufe 4). Angehängt.
+    Buch {
+        /// Wie viele Segmente das Buch hat.
+        gesamt: u64,
+        /// Die Segmente dieser Seite.
+        segmente: Vec<crate::coordinator::CompletedSegment>,
+    },
 }
 
 /// Wie der Koordinator einen Shard erreicht.
@@ -470,19 +521,24 @@ pub fn bedienen(shard: &ShardNode, anfrage: &Shardanfrage) -> Shardantwort {
             }
             // Fund 723: dieselbe Anfrage noch einmal heißt dieselbe Antwort.
             match shard.einmal_rechnen(std::slice::from_ref(m), || shard.process(m).map(|a| vec![a])) {
-                Ok(mut a) if a.len() == 1 => Shardantwort::Gerechnet(Box::new(a.remove(0))),
+                Ok(mut a) if a.len() == 1 => {
+                    shard.paesse_buchen(std::slice::from_ref(m));
+                    Shardantwort::Gerechnet(Box::new(a.remove(0)))
+                }
                 Ok(_) => Shardantwort::Fehler("eine Nachricht, aber nicht eine Antwort".to_string()),
                 Err(e) => Shardantwort::Fehler(e),
             }
         }
         Shardanfrage::Zuschnitt => Shardantwort::Zuschnitt(shard.zuschnitt()),
         Shardanfrage::Schluessel => Shardantwort::Schluessel(shard.public_key()),
-        Shardanfrage::Unterschreibe { botschaft, vtfe, segmente, zuschnitte } => {
-            match shard.signiere_buendel(botschaft, *vtfe, *segmente, zuschnitte) {
-                Ok(s) => Shardantwort::Unterschrift(s),
-                Err(e) => Shardantwort::Fehler(e),
-            }
+        // ⛔️ Fund 744: keine fremde Botschaft, nie.
+        Shardanfrage::Unterschreibe { .. } => {
+            Shardantwort::Fehler("abgeschafft: ein Shard unterschreibt keine fertige Botschaft (Fund 744)".to_string())
         }
+        Shardanfrage::UnterschreibeBuendel { buendel, zuschnitte } => match shard.signiere_buendel(buendel, zuschnitte) {
+            Ok(s) => Shardantwort::Unterschrift(s),
+            Err(e) => Shardantwort::Fehler(e),
+        },
         Shardanfrage::SitzungVergessen(id) => {
             shard.sitzung_vergessen(*id);
             Shardantwort::Erledigt
@@ -508,10 +564,23 @@ pub fn bedienen(shard: &ShardNode, anfrage: &Shardanfrage) -> Shardantwort {
                 return Shardantwort::Fehler(format!("ein Stapel von {} Nachrichten, höchstens {MAX_STAPEL}", ms.len()));
             }
             match shard.einmal_rechnen(ms, || shard.process_stapel(ms)) {
-                Ok(aus) => Shardantwort::StapelGerechnet(aus),
+                Ok(aus) => {
+                    shard.paesse_buchen(ms);
+                    Shardantwort::StapelGerechnet(aus)
+                }
                 Err(e) => Shardantwort::Fehler(e),
             }
         }
+        Shardanfrage::Abschliessen { epoche, pod, sitzung, durchlaeufe, ab, segmente } => {
+            match shard.abschliessen_teil((*epoche, *pod), *sitzung, *durchlaeufe, *ab, segmente.clone()) {
+                Ok(()) => Shardantwort::Erledigt,
+                Err(e) => Shardantwort::Fehler(e),
+            }
+        }
+        Shardanfrage::Buch { epoche, pod, ab } => match shard.buch_lesen((*epoche, *pod), *ab) {
+            Ok((gesamt, segmente)) => Shardantwort::Buch { gesamt, segmente },
+            Err(e) => Shardantwort::Fehler(e),
+        },
         Shardanfrage::TrainVorwaerts { .. }
         | Shardanfrage::TrainRueckwaerts { .. }
         | Shardanfrage::TrainAnwenden { .. } => Shardantwort::Fehler(

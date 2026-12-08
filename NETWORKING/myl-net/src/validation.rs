@@ -188,7 +188,7 @@ pub fn topic_from_hash(hash: &TopicHash) -> Option<GossipTopic> {
 /// und jeder Knoten des Netzes zahlte dafür: eine Flut mit Verstärkung, und
 /// eine Gegenstelle, die sie schickte, blieb unbewertet.
 pub fn urteil_folgt_spaeter(hash: &TopicHash) -> bool {
-    matches!(topic_from_hash(hash), Some(GossipTopic::Blocks | GossipTopic::Transactions))
+    matches!(topic_from_hash(hash), Some(GossipTopic::Blocks | GossipTopic::Kompaktbloecke | GossipTopic::Transactions))
 }
 
 /// Größenlimit des Topics (Bytes).
@@ -202,6 +202,8 @@ pub fn max_payload_bytes(topic: GossipTopic) -> usize {
         GossipTopic::Consensus => MAX_CONSENSUS_BYTES,
         GossipTopic::PodFailures => MAX_POD_FAILURES_BYTES,
         GossipTopic::Zeugen => MAX_ZEUGEN_BYTES,
+        // Ein Kompaktblock ist nie groesser als sein Block.
+        GossipTopic::Kompaktbloecke => MAX_BLOCKS_BYTES,
     }
 }
 
@@ -263,7 +265,8 @@ pub fn validate_payload(topic: GossipTopic, data: &[u8]) -> Result<(), Validatio
         | GossipTopic::Transactions
         | GossipTopic::Consensus
         | GossipTopic::PodFailures
-        | GossipTopic::Zeugen => {}
+        | GossipTopic::Zeugen
+        | GossipTopic::Kompaktbloecke => {}
     }
     Ok(())
 }
@@ -420,10 +423,14 @@ pub fn report_with(
     validator: &dyn PayloadValidator,
 ) -> MessageAcceptance {
     let wirkung = annahme(&beurteile(topic_hash, data, validator));
-    swarm
-        .behaviour_mut()
-        .gossipsub
-        .report_message_validation_result(message_id, source, wirkung);
+    // ⚑ An die Instanz, die das Topic fuehrt (NETWORKING 4.1); ein fremdes
+    //   Topic kam ueber den gewoehnlichen Weg.
+    let behaviour = swarm.behaviour_mut();
+    let gossip = match topic_from_hash(topic_hash) {
+        Some(t) => behaviour.gossip_fuer(t),
+        None => &mut behaviour.gossipsub,
+    };
+    gossip.report_message_validation_result(message_id, source, wirkung);
     wirkung
 }
 
@@ -436,7 +443,7 @@ mod tests {
     #[test]
     fn nur_bloecke_und_transaktionen_warten_auf_ein_urteil() {
         for t in GossipTopic::all() {
-            let erwartet = matches!(t, GossipTopic::Blocks | GossipTopic::Transactions);
+            let erwartet = matches!(t, GossipTopic::Blocks | GossipTopic::Kompaktbloecke | GossipTopic::Transactions);
             assert_eq!(urteil_folgt_spaeter(&t.topic().hash()), erwartet, "{t:?}");
         }
     }

@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.93.0"
+version = "0.93.1"
 dependencies = [
  "itertools",
  "objc2",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "myl-local-agent"
-version = "0.58.1"
+version = "0.58.2"
 dependencies = [
  "libc",
  "myl-agent",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "myl-senses"
-version = "0.47.0"
+version = "0.47.1"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -494,11 +494,12 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.81.0"
+version = "0.88.0"
 dependencies = [
  "blst",
  "borsh",
  "curve25519-dalek",
+ "getrandom 0.2.17",
  "hex",
  "ml-dsa",
  "sha2",
@@ -681,9 +682,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

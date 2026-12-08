@@ -291,7 +291,9 @@ pub fn dekodieren(bytes: &[u8]) -> Option<Vec<Block>> {
     let mut vorher = Hash::from_bytes(l.bytes32()?);
     let adressen = Verzeichnis::lesen(&mut l)?;
     let kennungen = Verzeichnis::lesen(&mut l)?;
-    let mut aus = Vec::with_capacity(anzahl as usize);
+    // Jeder Block braucht mindestens ein Byte; mehr Platz vorab gibt es
+    // nicht (sonst reservierten wenige Bytes Platz fuer 65 536 Bloecke).
+    let mut aus = Vec::with_capacity(anzahl.min(l.rest.len() as u64) as usize);
     let (mut slot, mut zeit) = (0u64, 0u64);
     for i in 0..anzahl {
         let m = l.byte()?;

@@ -53,7 +53,7 @@ fn der_wiederanlauf_setzt_beim_juengsten_abzug_an() {
     let o = ordner("an");
     let pfad = o.join("kette.dat");
     let vorher = gefuellt(&pfad, 3700, 0);
-    assert_eq!(Ablage::neben(&pfad, Kette::startwert()).hoehen(), vec![1800, 3600]);
+    assert_eq!(Ablage::neben(&pfad, Kette::startwert()).hoehen(), vec![3600 - myl_consensus::block::BLOECKE_JE_EPOCHE, 3600], "die jüngsten zwei Grenzen");
     let (k, n) = neu_geladen(&pfad, Some(3600), &pfad);
     assert_eq!(n.verworfen, None);
     assert_eq!((n.abzug, n.vorgespult, n.uebernommen, n.abgelehnt), (Some(3600), 3600, 100, 0));

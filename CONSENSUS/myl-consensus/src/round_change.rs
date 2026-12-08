@@ -96,23 +96,23 @@ use std::collections::BTreeMap;
 
 /// Standard-Timeout für die Propose-Phase in Millisekunden.
 ///
-/// Abgeleitet aus dem Blockzeit-Zielwert von 2 s (Design-Entscheidung 2
-/// des CONSENSUS): die Propose-Phase bekommt die Hälfte, Vote
+/// Abgeleitet aus dem Blockzeit-Zielwert von 6 s (seit dem 2026-12-07,
+/// vorher 2 s): die Propose-Phase bekommt die Hälfte, Vote
 /// und Commit je ein Viertel. Governance-Parameter.
-pub const DEFAULT_TIMEOUT_PROPOSE_MS: u64 = 1_000;
+pub const DEFAULT_TIMEOUT_PROPOSE_MS: u64 = 3_000;
 
 /// Standard-Timeout für die Vote-Phase in Millisekunden.
-pub const DEFAULT_TIMEOUT_VOTE_MS: u64 = 500;
+pub const DEFAULT_TIMEOUT_VOTE_MS: u64 = 1_500;
 
 /// Standard-Timeout für die Commit-Phase in Millisekunden.
-pub const DEFAULT_TIMEOUT_COMMIT_MS: u64 = 500;
+pub const DEFAULT_TIMEOUT_COMMIT_MS: u64 = 1_500;
 
 /// Standard-Zuwachs je Runde in Millisekunden.
 ///
 /// Der Zuwachs ist der Grund, warum das Verfahren nach GST terminiert
 /// (siehe Modul-Dokumentation). Er darf nicht 0 sein; [`TimeoutConfig`]
 /// erzwingt das nicht, aber [`TimeoutConfig::is_live`] weist darauf hin.
-pub const DEFAULT_TIMEOUT_DELTA_MS: u64 = 500;
+pub const DEFAULT_TIMEOUT_DELTA_MS: u64 = 1_500;
 
 /// Timeout-Konfiguration einer BFT-Instanz.
 ///

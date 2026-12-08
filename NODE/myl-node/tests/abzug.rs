@@ -35,6 +35,7 @@ fn konfig(o: &Path, name: &str, bootstrap: Vec<String>, abzug: Option<Anker>) ->
         kette_mb: 2048,
         archiv_ausfuhr: None,
         vollarchiv: false,
+        gossip_warteschlange: None,
         horchadressen: vec!["/ip4/127.0.0.1/tcp/0".to_string()],
         bootstrap,
         rolle: Rolle::Teilnehmer,

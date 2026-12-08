@@ -319,6 +319,10 @@ pub mod kontext {
     pub const FREIGABE: &[u8] = b"myelith-freigabe";
     /// Eröffnung eines Kanals zu einem Gateway (getrennte Kenntnis, G4).
     pub const KANAL: &[u8] = b"myelith-kanal";
+    /// ⚑ Die Kapsel eines Sitzungskanals samt Abschrift (2026-12-07, S1):
+    /// unterschrieben mit dem Prüfschlüssel der Epoche, den die Ankündigung
+    /// verbürgt.
+    pub const KAPSEL: &[u8] = b"myelith-kapsel";
 }
 
 /// Laenge eines oeffentlichen ML-DSA-87-Schluessels (FIPS 204).
@@ -339,6 +343,102 @@ fn rohe_bytes_lesen<R: borsh::io::Read, const N: usize>(r: &mut R) -> borsh::io:
     let mut b = Box::new([0u8; N]);
     r.read_exact(&mut b[..])?;
     Ok(b)
+}
+
+/// ⚑ **So viele dekodierte Schluessel von Transaktionen haelt der Prozess**
+/// (2026-12-08). Ein dekodierter Schluessel haelt die Matrix `A_hat` (8 mal
+/// 7 Polynome) und die NTT von `2^d * t1`, rund 66 KB; 512 sind rund 34 MB.
+///
+/// 📌 Gemessen (`examples/mldsa_dekodiert.rs`, ML-DSA-87, ruhende
+/// Maschine): je Pruefung 145 817 ns mit Dekodieren, 72 676 ns mit
+/// gehaltenem Schluessel. Das Dekodieren (SHAKE128 fuer `A_hat`, NTT,
+/// SHAKE256 fuer `tr`) ist die Haelfte jeder Pruefung.
+///
+/// ⛔️ **Gedeckelt, nicht am Schluessel.** Ein dekodierter Schluessel im
+/// `Arc` von [`MlDsaSchluessel`] hielte jede gepruefte Transaktion im Mempool
+/// 66 KB lang fest, bei 16 384 Plaetzen bis zu 1 GB. Der Zwischenspeicher
+/// hier verdraengt den aeltesten Eintrag; haeufige Absender treffen ihn,
+/// einmalige fallen wieder heraus.
+pub const DEKODIERTE_SCHLUESSEL_HOECHSTENS: usize = 512;
+
+/// ⚑ **Und so viele aller anderen Unterschriften** (Erzeuger, Stimmen,
+/// Pruefpunkte, Ankuendigungen): Schluessel, die bleiben. 1 024 sind rund
+/// 67 MB und decken einen Stimmsatz von 1 000 Mitgliedern.
+///
+/// ⛔️ **Ein eigener Teil, nach dem Kontext getrennt.** In einem gemeinsamen
+/// Speicher verdraengten unter Last viele verschiedene Absender genau die
+/// Schluessel des Stimmsatzes, die bei jedem Block gebraucht werden; die
+/// Ersparnis fiele dort weg, wo sie zaehlt. Transaktionen
+/// ([`kontext::TRANSAKTION`]) verdraengen hier nichts.
+pub const BLEIBENDE_SCHLUESSEL_HOECHSTENS: usize = 1_024;
+
+type RohSchluessel = std::sync::Arc<[u8; ML_DSA_87_PK_LEN]>;
+
+/// Ein Teil des Zwischenspeichers, nach den vollen Bytes (verglichen wird
+/// der ganze Schluessel, nie ein Abdruck: Eine Kollision waere eine Pruefung
+/// mit dem falschen Schluessel). Der aelteste Eintrag faellt zuerst.
+#[derive(Default)]
+struct Teil {
+    karte: std::collections::HashMap<RohSchluessel, std::sync::Arc<MlVk>>,
+    folge: std::collections::VecDeque<RohSchluessel>,
+}
+
+impl Teil {
+    fn hinein(&mut self, roh: &RohSchluessel, vk: &std::sync::Arc<MlVk>, deckel: usize) {
+        if self.karte.contains_key(roh) {
+            return;
+        }
+        while self.folge.len() >= deckel {
+            match self.folge.pop_front() {
+                Some(alt) => {
+                    self.karte.remove(&alt);
+                }
+                None => break,
+            }
+        }
+        self.karte.insert(roh.clone(), vk.clone());
+        self.folge.push_back(roh.clone());
+    }
+}
+
+/// Der Zwischenspeicher: Transaktionen und alles andere getrennt.
+#[derive(Default)]
+struct Dekodiert {
+    transaktionen: Teil,
+    bleibend: Teil,
+}
+
+fn dekodiert_speicher() -> &'static std::sync::Mutex<Dekodiert> {
+    static SPEICHER: std::sync::OnceLock<std::sync::Mutex<Dekodiert>> = std::sync::OnceLock::new();
+    SPEICHER.get_or_init(Default::default)
+}
+
+/// Der dekodierte Schluessel zu `roh`, aus dem Zwischenspeicher oder neu,
+/// abgelegt in dem Teil, den `kontext` waehlt. Dekodiert wird ausserhalb
+/// der Sperre; zwei Faeden, die denselben neuen Schluessel zugleich
+/// brauchen, dekodieren ihn beide, und einer gewinnt.
+fn dekodiert(roh: &RohSchluessel, kontext: &[u8]) -> Option<std::sync::Arc<MlVk>> {
+    if let Ok(s) = dekodiert_speicher().lock() {
+        if let Some(vk) = s.bleibend.karte.get(roh).or_else(|| s.transaktionen.karte.get(roh)) {
+            return Some(vk.clone());
+        }
+    }
+    let enc = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa87>::try_from(&roh[..]).ok()?;
+    let vk = std::sync::Arc::new(MlVk::decode(&enc));
+    if let Ok(mut s) = dekodiert_speicher().lock() {
+        if kontext == kontext::TRANSAKTION {
+            s.transaktionen.hinein(roh, &vk, DEKODIERTE_SCHLUESSEL_HOECHSTENS);
+        } else {
+            s.bleibend.hinein(roh, &vk, BLEIBENDE_SCHLUESSEL_HOECHSTENS);
+        }
+    }
+    Some(vk)
+}
+
+/// Wie viele dekodierte Schluessel gerade gehalten werden, Transaktionen und
+/// bleibende (fuer Proben).
+pub fn dekodierte_schluessel() -> (usize, usize) {
+    dekodiert_speicher().lock().map_or((0, 0), |s| (s.transaktionen.karte.len(), s.bleibend.karte.len()))
 }
 
 /// ⚑ **Ein oeffentlicher ML-DSA-87-Schluessel, feste Laenge.** Kodiert ohne
@@ -420,8 +520,7 @@ impl MlDsaSchluessel {
         if kontext.is_empty() || kontext.len() > 255 {
             return false;
         }
-        let Ok(enc) = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa87>::try_from(&self.0[..]) else { return false };
-        let vk = MlVk::decode(&enc);
+        let Some(vk) = dekodiert(&self.0, kontext) else { return false };
         let Ok(enc) = ml_dsa::EncodedSignature::<ml_dsa::MlDsa87>::try_from(&signatur.0[..]) else { return false };
         let Some(sig) = MlSig::decode(&enc) else { return false };
         vk.verify_with_context(botschaft, kontext, &sig)
@@ -459,9 +558,19 @@ impl MlDsaSignatur {
 ///
 /// Die Saat ist das ganze Geheimnis (FIPS 204, `ML-DSA.KeyGen_internal(xi)`);
 /// der erweiterte Schluessel wird einmal berechnet und gehalten (rund
-/// 0,1 ms), nicht je Signatur. Signiert wird **deterministisch**: Es braucht
-/// keinen Zufall, und FIPS 204 laesst es ausdruecklich zu. Bei der
-/// Freigabe eines Stands (`myl-freigabe`) gilt dasselbe.
+/// 0,1 ms), nicht je Signatur.
+///
+/// ⚑ **Signiert wird abgesichert** (FIPS 204, Vorgabe; seit dem
+/// 2026-12-07, vorher deterministisch): 32 Bytes Zufall des Betriebssystems
+/// gehen als `rnd` in jede Unterschrift. 📌 Gegen deterministische
+/// Gitterunterschriften gibt es Angriffe mit eingebrachten Fehlern, die aus
+/// einer fehlerhaften und einer richtigen Unterschrift derselben Botschaft
+/// den Schluessel gewinnen (Bruinderink und Pessl, TCHES 2018; Poddebniak
+/// u. a., EuroS&P 2018); ein Knoten unterschreibt dauernd und ist Rowhammer
+/// und Fehlinjektion ausgesetzt. Mit frischem `rnd` gibt es kein solches
+/// Paar. Doppelbelege vergleichen den unterschriebenen Inhalt, nicht die
+/// Unterschrift; eine neue Unterschrift derselben Botschaft ist kein
+/// Widerspruch.
 pub struct MlDsaGeheimnis {
     saat: zeroize::Zeroizing<[u8; ML_DSA_SAAT_LEN]>,
     sk: ml_dsa::SigningKey<ml_dsa::MlDsa87>,
@@ -503,17 +612,36 @@ impl MlDsaGeheimnis {
         &self.oeffentlich
     }
 
-    /// Signiert `botschaft` im `kontext`, deterministisch.
+    /// Signiert `botschaft` im `kontext`, abgesichert mit frischem Zufall.
     ///
     /// Scheitern kann es nach FIPS 204 nur an einem Kontext ueber 255 Byte;
     /// die Kontexte sind die Konstanten aus [`kontext`], also nie. Darum
-    /// ohne `Result`, und ein zu langer Kontext ist ein Programmierfehler.
+    /// ohne `Result`. ⚠️ Liefert das Betriebssystem keinen Zufall, wird
+    /// deterministisch signiert (`rnd` null, ebenfalls FIPS 204): eine
+    /// gueltige Unterschrift ohne den Schutz gegen Fehlerangriffe, statt
+    /// eines Knotens, der nicht mehr unterschreibt.
     pub fn signiere(&self, kontext: &'static [u8], botschaft: &[u8]) -> MlDsaSignatur {
-        let sig = self
-            .sk
-            .expanded_key()
-            .sign_deterministic(botschaft, kontext)
-            .expect("Kontext hat hoechstens 255 Byte");
+        let mut rnd = ml_dsa::B32::default();
+        if getrandom::getrandom(&mut rnd).is_err() {
+            rnd = ml_dsa::B32::default();
+        }
+        let s = self.signiere_mit(kontext, botschaft, &rnd);
+        zeroize::Zeroize::zeroize(&mut rnd);
+        s
+    }
+
+    /// Signiert mit `rnd` null, also deterministisch: zweimal dieselbe
+    /// Unterschrift. Nur fuer Proben, die Unterschriften vergleichen; ein
+    /// Knoten signiert mit [`Self::signiere`].
+    pub fn signiere_deterministisch(&self, kontext: &'static [u8], botschaft: &[u8]) -> MlDsaSignatur {
+        self.signiere_mit(kontext, botschaft, &ml_dsa::B32::default())
+    }
+
+    /// `ML-DSA.Sign` nach FIPS 204, Algorithmus 2: `M' = 0 ‖ |ctx| ‖ ctx ‖ M`,
+    /// dann `ML-DSA.Sign_internal` mit `rnd`.
+    fn signiere_mit(&self, kontext: &'static [u8], botschaft: &[u8], rnd: &ml_dsa::B32) -> MlDsaSignatur {
+        let laenge = [u8::try_from(kontext.len()).expect("Kontext hat hoechstens 255 Byte")];
+        let sig = self.sk.expanded_key().sign_internal(&[&[0u8], &laenge, kontext, botschaft], rnd);
         let enc = sig.encode();
         let mut b = Box::new([0u8; ML_DSA_87_SIG_LEN]);
         b.copy_from_slice(&enc);
@@ -748,6 +876,41 @@ impl Doppelschluessel {
 mod tests {
     use super::*;
 
+    /// ⚑ **Der Zwischenspeicher der dekodierten Schluessel aendert kein
+    /// Urteil** (2026-12-08): dieselbe Unterschrift gilt mit kaltem und mit
+    /// warmem Speicher, die eines anderen Schluessels gilt nie, auch wenn
+    /// dessen Eintrag schon liegt; und der Speicher bleibt unter seinem
+    /// Deckel, wenn mehr Schluessel kommen, als er haelt.
+    #[test]
+    fn dekodierte_schluessel_aendern_kein_urteil_und_bleiben_gedeckelt() {
+        let a = MlDsaGeheimnis::aus_saat(&[201; 32]);
+        let b = MlDsaGeheimnis::aus_saat(&[202; 32]);
+        let sig = a.signiere(b"myelith-probe", b"botschaft");
+        assert!(a.oeffentlich().gilt(b"myelith-probe", b"botschaft", &sig), "kalt");
+        assert!(a.oeffentlich().gilt(b"myelith-probe", b"botschaft", &sig), "warm");
+        assert!(!b.oeffentlich().gilt(b"myelith-probe", b"botschaft", &sig), "fremder Schluessel");
+        assert!(!b.oeffentlich().gilt(b"myelith-probe", b"botschaft", &sig), "fremder Schluessel, warm");
+        assert!(!a.oeffentlich().gilt(b"myelith-probe", b"andere", &sig), "andere Botschaft");
+        let tx_sig = a.signiere(kontext::TRANSAKTION, b"botschaft");
+        assert!(a.oeffentlich().gilt(kontext::TRANSAKTION, b"botschaft", &tx_sig), "derselbe Schluessel, anderer Kontext");
+        assert!(!a.oeffentlich().gilt(kontext::TRANSAKTION, b"botschaft", &sig), "eine Unterschrift gilt nur in ihrem Kontext");
+        // Mehr Transaktionsschluessel, als der Teil haelt: Er bleibt unter
+        // seinem Deckel, und der bleibende Schluessel `a` faellt nicht.
+        for i in 0..(DEKODIERTE_SCHLUESSEL_HOECHSTENS + 8) {
+            let mut saat = [0u8; 32];
+            saat[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            saat[31] = 7;
+            let g = MlDsaGeheimnis::aus_saat(&saat);
+            let _ = g.oeffentlich().gilt(kontext::TRANSAKTION, b"x", &tx_sig);
+        }
+        let (tx, bleibend) = dekodierte_schluessel();
+        assert!(tx <= DEKODIERTE_SCHLUESSEL_HOECHSTENS, "{tx}");
+        assert!(bleibend <= BLEIBENDE_SCHLUESSEL_HOECHSTENS, "{bleibend}");
+        let roh = a.oeffentlich().0.clone();
+        assert!(dekodiert_speicher().lock().map(|s| s.bleibend.karte.contains_key(&roh)).unwrap_or(false), "a bleibt");
+        assert!(a.oeffentlich().gilt(b"myelith-probe", b"botschaft", &sig), "nach dem Verdraengen");
+    }
+
     /// ⚑ **Die Kernregel des Schalters, über alle neun Paare.**
     ///
     /// Nicht drei Beispiele, sondern die volle Tabelle: Genau zwei
@@ -882,8 +1045,17 @@ mod tests {
         assert!(!g.oeffentlich().gilt(kontext::PRUEFPUNKT, b"botschafT", &s), "andere Botschaft");
         assert!(!fremd.oeffentlich().gilt(kontext::PRUEFPUNKT, b"botschaft", &s), "fremder Schluessel");
         assert!(!g.oeffentlich().gilt(b"", b"botschaft", &s), "leerer Kontext gilt nie");
-        // Deterministisch: zweimal dieselbe Signatur.
-        assert_eq!(s, g.signiere(kontext::PRUEFPUNKT, b"botschaft"));
+        // ⚑ Abgesichert (2026-12-07): zweimal eine andere Signatur, beide
+        //   gueltig. Deterministisch zweimal dieselbe, und genau die, die
+        //   `sign_deterministic` der Kiste liefert (die Form von `M'` stimmt).
+        let t = g.signiere(kontext::PRUEFPUNKT, b"botschaft");
+        assert_ne!(s, t, "frischer Zufall je Unterschrift");
+        assert!(g.oeffentlich().gilt(kontext::PRUEFPUNKT, b"botschaft", &t));
+        let d = g.signiere_deterministisch(kontext::PRUEFPUNKT, b"botschaft");
+        assert_eq!(d, g.signiere_deterministisch(kontext::PRUEFPUNKT, b"botschaft"));
+        let kiste = g.sk.expanded_key().sign_deterministic(b"botschaft", kontext::PRUEFPUNKT).expect("signieren").encode();
+        assert_eq!(&d.bytes()[..], &kiste[..], "dieselbe Form wie FIPS 204, Algorithmus 2");
+        assert!(g.oeffentlich().gilt(kontext::PRUEFPUNKT, b"botschaft", &d));
     }
 
     /// Jedes gekippte Byte der Signatur oder des Schluessels macht sie

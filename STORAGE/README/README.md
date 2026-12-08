@@ -1,7 +1,7 @@
 # STORAGE: was das Netz hält und wer dafür bezahlt wird (`myl-store`)
 
-> **Version:** 0.7.2
-> **Datum:** 2026-11-18
+> **Version:** 0.7.3
+> **Datum:** 2026-12-08
 > **Status:** Gegenstandsformat, Verfügbarkeitsnachweis, Speicherentgelt,
 > Speicherorte mit Kapazitätszusage und die Teilablage eines Artefakts
 > stehen; Speicherorte und Zusage nutzt `myl mining`. **Offen:** ob ein
@@ -111,6 +111,10 @@ Verfügbarkeitsnachweis samt Quittung und das Speicherentgelt.
 Mindestreplikation, die Bewertung einer Quittung und der Abruf.
 
 ## Changelog
+
+### v0.7.3 (2026-12-08): `serde_json` 1.0.157 (`myl-store` 0.7.3)
+
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei, dazu die Fassung.
 
 ### v0.7.2 (2026-11-18): Der Kopf für Nutzer, Betreiber und Entwicklung (`myl-store` 0.7.2)
 

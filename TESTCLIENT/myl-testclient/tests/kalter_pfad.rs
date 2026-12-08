@@ -55,6 +55,8 @@ impl Rechenwerk for Zeugenwerk {
             segment: SegmentId::new([8; 32]),
             prompt_token: 5,
             text: "Paris".to_string(),
+            epoche: 0,
+            durchlaeufe: 0,
         }
     }
     fn pipeline(&self) -> Hash {
@@ -96,6 +98,7 @@ fn konfig(
         kette_mb: 2048,
         archiv_ausfuhr: None,
         vollarchiv: false,
+        gossip_warteschlange: None,
         horchadressen: vec!["/ip4/127.0.0.1/tcp/0".to_string()],
         bootstrap,
         rolle: Rolle::Teilnehmer,
@@ -223,6 +226,8 @@ async fn ein_auftrag_geht_durch_den_knoten_zum_shard_und_zurueck() {
             segment: SegmentId::new([8; 32]),
             prompt_token: 5,
             text: "Paris".to_string(),
+            epoche: 0,
+            durchlaeufe: 0,
         }),
         "der Auftrag kam nicht durch den ganzen Weg zurueck"
     );

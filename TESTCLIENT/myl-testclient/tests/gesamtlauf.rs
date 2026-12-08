@@ -298,7 +298,7 @@ async fn alle_kompartimente_verzahnt() {
     )
     .expect("signieren");
     // Die Gebühr kommt dazu, beim Grundpreis am Boden der Probekette.
-    let gebuehr = myl_node::netz::PROBEKETTE.gebuehren.boden_je_byte * burn.gebuehreneinheiten();
+    let gebuehr = myl_consensus::block::gebuehr_fuer(myl_node::netz::PROBEKETTE.gebuehren.boden_milli, burn.gebuehreneinheiten());
     kette.aufnehmen(burn);
     nonce[0] += 1;
     kette.baue_block();
@@ -407,10 +407,7 @@ async fn alle_kompartimente_verzahnt() {
     // ---- 6. COMPUTE_PIPELINE: die lokale Tür des Shard-Prozesses -----
     let shard_schluessel = Epochenschluessel::probe(EpochId(0), [2u8; 32]);
     let knoten_schluessel = Epochenschluessel::probe(EpochId(0), [1u8; 32]);
-    let knoten_punkte = Gegenpunkte {
-        punkt: knoten_schluessel.punkt(),
-        kapselpunkt: knoten_schluessel.kapselpunkt(),
-    };
+    let knoten_punkte = knoten_schluessel.gegenpunkte();
     let (dienst, befund) = Ortsdienst::oeffnen(
         "127.0.0.1:0".parse().expect("Adresse"),
         &verz,

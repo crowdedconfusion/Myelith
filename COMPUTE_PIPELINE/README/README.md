@@ -1,7 +1,7 @@
 # COMPUTE_PIPELINE: das Rechnen im Netz (`myl-pod`, `myl-dispatcher`)
 
-> **Version:** 0.80.0 (`myl-pod` 0.71.0, `myl-dispatcher` 0.11.2)
-> **Datum:** 2026-12-05
+> **Version:** 0.86.1 (`myl-pod` 0.77.1, `myl-dispatcher` 0.11.3)
+> **Datum:** 2026-12-07
 > **Status:** In Gebrauch: der Shard (`myl-shard`) rechnet seinen
 > Ebenenbereich, ein Koordinator schickt mehrere Sitzungen zugleich durch
 > die Pipeline, der KV-Cache bleibt bei seiner Sitzung, Ausfälle werden aus
@@ -104,6 +104,105 @@ COMPUTE_PIPELINE/
 ```
 
 ## Changelog
+
+### v0.86.1 (2026-12-07): Ein Stapel ohne Ergebnis je Nachricht gilt als gescheitert (`myl-pod` 0.77.1)
+
+- `pump_stapel` prüft, dass je Nachricht genau ein Ergebnis zurückkommt, bevor es beide Reihen paart; sonst gilt der Durchlauf als gescheitert wie bei einer Ablehnung. `zip` hörte an der kürzeren Seite auf, und eine Nachricht ohne Ergebnis wäre still aus der Spur gefallen. Durch die Sammelstelle kommt heute je Nachricht genau eines; die Prüfung hält das fest.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert haben sich nur die Sperrdateien von `myl-pod` und `myl-dispatcher` (0.11.3).
+
+### v0.86.0 (2026-12-07): Ein Pod rechnet nur in der Epoche seiner Zusage, Übergabe mit Präfix (`myl-pod` 0.77.0)
+
+- ⛔️ **Entscheidung 5, Teil 1:** Ein anonymer Auftrag rechnet nur im Pod und in der Epoche seiner Zusage (`Klartextwerk::rechne_gebunden`, `Ortsfrage::AnonymStarten` mit `pod` und `epoche`). Steht das Podbild in einer anderen Epoche oder ist der kanonische Pod der Sitzung ein anderer, wird nicht gerechnet. 📌 Bis dahin rechnete der Pod der neuen Epoche einen Auftrag, dessen Epoche im Lauf endete, ganz neu (Fund 649), ohne dass ihn jemand bezahlt hatte, und buchte ihn in sein Buch; die Bindung kürzte dort jede Gutschrift der Gruppe. Der Neubeginn gilt nur noch für ungebundene Läufe.
+- ⚑ **Am Epochenende** hält der Koordinator wie bisher an (Fund 726), gibt jetzt aber wie bei einem Abbruch das bis dahin Gerechnete zurück, noch nicht angehängt. Ein gebundener Lauf beansprucht es an der kürzeren Seite der Zwillinge und endet mit `Gebunden::Epochenende(token)`; ein ungebundener schneidet bei null, und der Pod der neuen Epoche rechnet wie bisher.
+- ⚑ Der Shard gibt den Rest bis zum Epochenende als Stück hinaus, **nicht als letztes**, und lehnt das nächste ab. Der Klient übergibt dann mit Präfix (CLIENT 0.257.0).
+- ⚑ **Teil 2, Präfix:** `Anfrageinhalt::praefix` kommt hinter den Prompt; das Präfix zählt zu den Prompt-Token, und jedes seiner Token muss im Wortschatz liegen (`Klartextwerk::token_gelten`), sonst liefe das Embedding aus seinem Bereich. Abgelehnt wird vor dem Rechnen.
+- Proben: `am_epochenende_geht_der_rest_hinaus_und_dann_nichts`, `das_praefix_zaehlt_mit_und_liegt_im_wortschatz` (Shard) und mit echtem Modell `gebunden_endet_der_lauf_mit_der_epoche_und_das_praefix_rechnet_bitgleich_weiter`: Der gebundene Lauf endet am Rand mit einem Anfang der Antwort, eine Zusage der vergangenen Epoche rechnet nichts, und mit Präfix kommt zusammen **genau die Antwort ohne Wechsel** (40 Token).
+
+### v0.85.1 (2026-12-07): Proben mit dem Lebenszeichen im Podbild (`myl-pod` 0.76.1)
+
+- `podwerk_epochenwechsel` baut `Podmitglied` mit `stimme: 0` (SHARED_TYPES 0.86.0); der Pod liest das Feld nicht.
+
+### v0.85.0 (2026-12-07): Der Shard nennt seinen Prüfschlüssel (`myl-pod` 0.76.0)
+
+- ⚑ Die Auskunft `Ortsfrage::Gegenstelle` trägt den ML-DSA-87-Prüfschlüssel der Epoche mit (`Punktauskunft`: Endpunkt, Punkt, Kapselpunkt, Prüfschlüssel). Der Shard unterschreibt seine Kapseln damit, der Knoten verbürgt ihn in der Ankündigung (NETWORKING 0.34.0, Durchsicht der Sicherheit S1). Ohne ihn liesse sich keine Antwort des Shards mehr öffnen, denn jede Kapsel wird jetzt geprüft.
+- Proben nehmen den Punktsatz aus `Epochenschluessel::gegenpunkte`.
+
+### v0.84.1 (2026-12-07): Das Buch des Shards hält nur die letzten Epochen, der Koordinator liest es begrenzt (`myl-pod` 0.75.1)
+
+- ⛔️ **Durchsicht der Sicherheit:** Das Buch der Stufe 4 (`paesse`, `abgeschlossen`, `segmente`, `geschlossen`, `unterschrieben`, `in_teilen`) wurde nie gekürzt.
+  - Es wuchs mit jeder Sitzung und jeder Epoche, auch im ehrlichen Betrieb; an der ersten Position mit rund 1,5 KiB je Segment.
+  - Ein Koordinator konnte `in_teilen` mit angefangenen Sitzungen füllen, ohne Grenze.
+- Jetzt hält der Shard `BUCH_EPOCHEN_BEHALTEN` (3) Epochen hinter der jüngsten, die ein Buchschlüssel nannte, und weist eine ältere ab.
+  - Das ist sicher, weil die Kette ein Bündel nur in seiner eigenen Epoche und je Epoche und Pod einmal annimmt.
+  - Pässe einer abgeschlossenen Sitzung fallen mit dem Buch ihrer Epoche, die einer nie abgeschlossenen der Reihe nach, höchstens `PAESSE_SITZUNGEN_HOECHSTENS` (65 536) Sitzungen. Eine Nachricht des Pods trägt keine Epoche.
+  - 📌 Die erste Fassung band die Pässe an die jüngste bis dahin gesehene Epoche. Ein frischer Shard (null) oder einer, der Epochen nicht auf Position stand, verlor beim ersten Abschluss die Pässe genau der Sitzung, die er abschliessen sollte. Gefangen von `tests/buch_im_shard.rs` (`zwei_ortsdienste_ein_buendel_aus_dem_buch`), bevor es einen Lauf erreichte.
+  - Höchstens `IN_TEILEN_HOECHSTENS` (1024) Sitzungen zugleich in Teilen.
+- Probe: `das_buch_vergisst_vergangene_epochen`.
+- **Koordinator, `buch_holen`:** blätterte, solange die erste Position Seiten lieferte. Eine erste Position, die eine riesige Gesamtzahl nennt, hielt die Schleife fest und füllte den Speicher. Jetzt höchstens `MAX_SEGMENTE_JE_BUENDEL`, und nie mehr Segmente als die genannte Gesamtzahl.
+
+### v0.84.0 (2026-12-07): Das Buch im Shard, ein Bündel je Pod und Epoche (`myl-pod` 0.75.0)
+
+- ⛔️ **Fund 743, geschlossen (Stufe 4):** Zwei Ortsdienste über demselben Pod (Tür und Einstieg) bauten zwei Bündel. Die Shards unterschrieben beide, eines gewann, und die Arbeit des anderen kam in keines. Ein Shard prüfte nur, ob der Anspruch zur Segmentzahl passt, und die nannte der Koordinator.
+- **Jeder Shard führt ein Buch** (`shard::Buch`):
+  - Er bucht jeden Pass, den er selbst gerechnet hat.
+  - Eine Sitzung kommt erst ins Buch, wenn ein Koordinator sie geliefert hat (`Shardanfrage::Abschliessen`, Marke 13), mit der Zahl ihrer Pässe. Die Pässe `0..n` muss der Shard alle gerechnet haben.
+  - Eine angehaltene Sitzung (Fund 726) wird nie abgeschlossen und kommt in kein Bündel.
+  - Der Schnitt eines Zwillings ersetzt den Abschluss. Eine Sitzung gehört nie zu zwei Büchern.
+- **Die erste Position hält die Segmente jeder abgeschlossenen Sitzung.**
+  - Aus ihrem Buch baut jeder Ortsdienst dasselbe Bündel (`Shardanfrage::Buch`, Marke 14, in Seiten zu 512; `Coordinator::buendel_aus_dem_buch`).
+  - Die erste Abfrage schliesst das Buch. Was danach geliefert wird, kommt in kein Bündel dieser Epoche, und das Bündel bleibt dasselbe.
+  - Ablage der Spuren und Blätter für Differenzbeweise kommen aus derselben Folge.
+- **Unterschrieben wird je Epoche und Pod höchstens ein Bündel.**
+  - Dasselbe noch einmal ergibt dieselbe Unterschrift. Ein anderes wird abgelehnt.
+  - Jede Sitzung des Bündels muss mit genau ihrer Segmentzahl im Buch stehen.
+  - Die erste Position baut das Bündel aus ihrem Buch nach (`coordinator::buendel_passt_zu`).
+  - Ohne Sitzungsliste wird nicht unterschrieben.
+  - ⚠️ Ein Shard hinter der ersten Position, der eine Sitzung gar nicht kennt, lässt sie gelten. So ist der Vertreter gestellt, der später dazukam. Gegen eine erfundene Sitzung stehen dann die erste Position, die Zwillinge und die Bezahlung der Kette.
+- Der Koordinator meldet jede gelieferte Sitzung allen Shards zugleich: nach einem ganzen Lauf, nach dem Anhängen eines bezahlten Teils, nach dem Kürzen auf die Seite des Zwillings und nach dem Erben.
+- 📌 **In Teilen an die erste Position** (`coordinator::abschluss_teile`, höchstens `ABSCHLUSS_TEIL_BYTES` = 2 MiB je Teil, Feld `ab`). Bei der Prüfung vor dem Netzlauf gefunden: Eine Sitzung mit 6 000 Pässen beim 35B trägt über 10 MB Segmente, mehr als eine Anfrage über das Netz (4 MiB). In einem Stück wäre sie nie abgeschlossen worden. Die erste Position sammelt lückenlos ab 0 und schliesst ab, sobald alle Pässe da sind (`ShardNode::abschliessen_teil`); ein Teil mit Lücke verwirft das Gesammelte.
+- `CompletedSegment` ist Borsh, PartialEq und Eq. `blaetter_aus` ist öffentlich.
+- Die Zeile des Ortsdienstes nennt Segmente und Sitzungen aus dem Buch und die eigenen.
+- **Probe** `tests/buch_im_shard.rs`, mit dem echten Modell über vier Shards:
+  - Zwei Ortsdienste bauen dasselbe Bündel mit den Sitzungen beider. Die Unterschrift gilt gegen die Mitglieder.
+  - Eine nie gelieferte Sitzung kommt nicht hinein, und eine nach dem Schliessen gelieferte ändert nichts.
+  - Eine erfundene Sitzung, eine aufgeblasene Segmentzahl und ein zweites Bündel derselben Epoche unterschreibt kein Mitglied.
+  - Abschliessen geht nur für Gerechnetes und nicht in zwei Büchern.
+  - Eine Sitzung kommt in Teilen an, ein Segment je Teil; eine Lücke wird abgelehnt.
+- `koordinator_byzantinisch::ein_mitglied_unterschreibt_keinen_falschen_anspruch` prüft den Anspruch an einem Shard hinter der ersten Position, je Versuch an einem frischen. Dazu: kein zweites Bündel, keines ohne Sitzungsliste.
+- Belegt: `cargo test` rc=0 (alle 28 Ziele), Clippy rc=0.
+
+### v0.83.0 (2026-12-06): Ein abgebrochener Lauf wird bezahlt und an der kürzeren Seite geschnitten (`myl-pod` 0.74.0)
+
+- ⚑ **Regel des Projektinhabers (2026-12-06):** Ein Lauf, den der Nutzer anfing und vorzeitig beendete, wird vergütet. Nur wenn der Pod die Rechnung nicht abschliessen kann, zahlt der Nutzer nichts.
+- **Abbruch mit Bezahler:**
+  - Der Ortsdienst nimmt `Ortsfrage::Abbrechen` an und ruft `Rechenwerk::abbrechen_bezahlt`.
+  - Der Koordinator behält den abgebrochenen Teil, statt ihn zu verwerfen. `Lauf::teil` trägt die Segmente ab Position 0, noch nicht angehängt, und `token` die Token bis dahin.
+  - Das Podwerk wartet dann auf beide Zwillinge und schneidet an der kürzeren Seite (`Podwerk::schneiden`). Beide beanspruchen genau diese Pässe (`Coordinator::teil_anhaengen`). Ein Zwilling, der schon zu Ende rechnete, wird darauf gekürzt (`Coordinator::sitzung_kuerzen`).
+  - Die Antwort hat die Token bis zum Schnitt. Ihre Sitzungen gleichen sich im Bündel, und kein Zwilling gerät in einen Vorbehalt.
+  - Kein Neubeginn im Pod der nächsten Epoche.
+- **Abbruch ohne Bezahler:** Fällt die Leitung einfach zu (Fund 730), wird weiter nichts beansprucht.
+- **Pod scheitert:** Er liefert kein Token, wie bisher. Kein Teil wird beansprucht, und die Tür bucht nichts ab.
+- ⚑ **Fund 747, Pod-Seite:** Die Antwort nennt die Epoche des Koordinators, der geliefert hat. Rechnet nach einem Wechsel der Pod der neuen Epoche (Fund 649), ist es dessen Epoche; bisher wurde sie verworfen.
+- Die Antwort nennt ihre Pässe (`durchlaeufe`). Bei einer fertigen Antwort ist das der Preis aus Prompt und Token.
+- Hilfen: `coordinator::token_zu_paessen`, `sitzung_und_position`, `segment_kennung`, `Podwerk::segmente_der_sitzung`.
+- Proben:
+  - `podwerk_epochenwechsel::ein_bezahlt_abgebrochener_lauf_wird_an_der_kuerzeren_seite_geschnitten` (zwei Zwillinge, einer dreimal so langsam);
+  - Gegenprobe `ein_abbruch_ohne_bezahler_beansprucht_nichts`;
+  - `coordinator::tests::paesse_token_und_kennung`.
+
+### v0.82.1 (2026-12-06): Die Paarwahl aus `myl-types` (`myl-pod` 0.73.1)
+
+- `podwerk::paar_waehlen` ruft `myl_types::relais::paar_zulosen` (Fund 746): Gateway, Kette und Mitglieder losen dasselbe Paar wie der Ortsdienst. Verhalten unverändert; die Proben in `podwerk` gelten weiter.
+
+### v0.82.0 (2026-12-06): Ein Shard unterschreibt nur, was er selbst gebaut hat (`myl-pod` 0.73.0)
+
+- ⛔️ **Fund 744, schwerwiegend:** `ShardNode::signiere_buendel` nahm eine fertige Botschaft als Bytes und prüfte nur zwei Zahlen, die daneben mitkamen (`vtfe` gegen `segmente`). Der Schlüssel des Shards ist der Konsensschlüssel des Miners, und die Anfrage erreichte ihn über jeden Knoten aus dem Netz: Wer fragte, bekam jede Botschaft unterschrieben, die nur BLS verlangt. Stimmen, Prüfpunkte und Doppelbelege verlangen zusätzlich ML-DSA-87 und waren nicht betroffen; ein Bündel schon. Ein Fremder konnte für einen Pod ein vollständig unterschriebenes Bündel mit erfundener Arbeit bauen, und dessen Stichprobe traf die ehrlichen Mitglieder. Jetzt kommt das Bündel als Struktur (`Shardanfrage::UnterschreibeBuendel`, Marke 12, angehängt); der Shard prüft Deckel, Liste der Sitzungen und Anspruch und unterschreibt `poi_botschaft::bundle_message` über genau diese Felder. `Shardanfrage::Unterschreibe` (Marke 3) lehnt jeder Shard ab; die Variante bleibt, weil die Marken Protokollvertrag sind. Eine Methode, die fremde Bytes unterschreibt, gibt es nicht mehr.
+- ⛔️ **Fund 743 (Teil):** Der Ortsdienst legt seine Spuren nicht mehr ab, wenn die Kette sein Bündel ausdrücklich abweist (etwa „für diesen Pod liegt schon ein Bündel vor“). Im Podlauf vom 2026-12-06 tat das ein zweiter Ortsdienst, und Mitglieder lieferten danach aus seiner Ablage. Ohne Antwort (Netz, Frist) wird weiter abgelegt.
+- Proben: `ein_mitglied_unterschreibt_keinen_falschen_anspruch` prüft jetzt auch, dass die Unterschrift genau für das geprüfte Bündel gilt und für eines mit anderer Wurzel nicht, und dass über dem Deckel der Kette nicht unterschrieben wird.
+
+### v0.81.0 (2026-12-06): Die Stückfrist aus den gemeinsamen Typen (`myl-pod` 0.72.0)
+
+- `anonym::STUECK_FRIST` ist jetzt eine Wiederausfuhr von `myl_types::freigabe::STUECK_FRIST` (Fund 736): Der Knoten des Pods wartet seitdem so lange auf ein Stück wie der Shard selbst. Wert und Verhalten des Shards unverändert.
 
 ### v0.80.0 (2026-12-05): Anonyme Aufträge in Stücken (`myl-pod` 0.71.0)
 

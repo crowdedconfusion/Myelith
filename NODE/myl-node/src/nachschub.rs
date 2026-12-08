@@ -381,6 +381,64 @@ pub enum Nachforderung {
     /// Ein Nutzer an ein Gateway: die Ankündigung dieses Einstiegs, durch
     /// das Gateway geholt (der Nutzer spricht nie mit dem Pod). Angehängt.
     GetrenntAnkuendigung { einstieg: myl_types::ids::MinerId },
+    /// ⚑ **Ein Nutzer holt nach** (Fund 734, 735): nach
+    /// [`Nachlieferung::Laeuft`] oder einer verlorenen Antwort; das Gateway
+    /// gibt das liegende Stück oder fragt den Pod mit [`Self::AnonymAbholen`].
+    /// Nur vom Knoten, der die Anfrage begann. Angehängt.
+    GetrenntAbholen { anfrage: u64 },
+    /// ⚑ **Ein Gateway holt beim Pod nach**: das fertige Stück, sonst nach
+    /// höchstens [`myl_types::freigabe::HALTEN_HOECHSTENS`] `Laeuft`. Nur
+    /// von der Gegenstelle, die den Auftrag gab. Angehängt.
+    AnonymAbholen { anfrage: u64 },
+    /// ⚑ **Ein Wegweiser der Zweigsuche** (Podlauf `lang-s4c`, 2026-12-07):
+    /// eigene Blockhashes je Höhe, von der Spitze abwärts, zuerst dicht,
+    /// dann mit doppelter Schrittweite ([`wegweiser_hoehen`]); so reichen
+    /// wenige Einträge über eine lange Kette. Die Gegenstelle antwortet
+    /// mit [`Nachlieferung::Bloecke`] ab dem Block über dem höchsten
+    /// Eintrag, der auch auf ihrer Kette liegt, sonst mit `Nichts`.
+    /// Höchstens [`WEGWEISER_HOECHSTENS`] Einträge werden angesehen.
+    ///
+    /// 📌 Vorher holte die Suche ab 16 Höhen unter der eigenen Spitze
+    /// **ganze Blöcke**, die der Knoten schon hatte. Unter der Flut der
+    /// Schiedsrunde füllte ein Block allein eine Lieferung; die Suche
+    /// brauchte rund 17 Runden zu 5 bis 8 s, eine zu lange warf alles weg,
+    /// und das Gateway blieb über 3000 Blöcke auf einem eigenen Zweig.
+    /// Angehängt.
+    Wegweiser { hashes: Vec<(u64, myl_types::Hash)> },
+    /// ⚑ **Fehlende Transaktionen eines Kompaktblocks** (NETWORKING 4.1,
+    /// [`crate::kompakt`]): der Hash des Blocks und die Stellen, die dem
+    /// Fragenden fehlen. Gefragt wird, wer den Kompaktblock weiterreichte;
+    /// er hat ihn zusammengesetzt und haelt ihn. Angehaengt.
+    KompaktTeile { block: myl_types::Hash, stellen: Vec<u32> },
+}
+
+/// So viele Einträge eines [`Nachforderung::Wegweiser`] sieht eine
+/// Gegenstelle höchstens an: Jeder kann einen Lesezugriff auf die
+/// Kettendatei kosten. Dicht 16, danach doppelte Schritte, reicht über
+/// 2^40 Blöcke.
+pub const WEGWEISER_HOECHSTENS: usize = 64;
+
+/// So viele Höhen unter der Spitze nennt ein Wegweiser einzeln.
+pub const WEGWEISER_DICHT: u64 = 16;
+
+/// ⚑ **Die Höhen eines Wegweisers**: `spitze` und die [`WEGWEISER_DICHT`] darunter einzeln, danach mit
+/// doppelter Schrittweite, zuletzt `boden`; streng fallend, nie unter
+/// `boden`, höchstens [`WEGWEISER_HOECHSTENS`].
+pub fn wegweiser_hoehen(spitze: u64, boden: u64) -> Vec<u64> {
+    let mut hoehen = Vec::new();
+    if spitze < boden {
+        return hoehen;
+    }
+    let (mut h, mut schritt) = (spitze, 1u64);
+    while h > boden && hoehen.len() + 1 < WEGWEISER_HOECHSTENS {
+        hoehen.push(h);
+        if hoehen.len() as u64 > WEGWEISER_DICHT {
+            schritt = schritt.saturating_mul(2);
+        }
+        h = h.saturating_sub(schritt).max(boden);
+    }
+    hoehen.push(boden);
+    hoehen
 }
 
 /// So gross ist ein Stück des Schiedsbelegs höchstens, unter der Grenze einer
@@ -471,7 +529,80 @@ pub const ZEUGENSTUECKE_JE_ANFRAGE: usize = 128;
 /// Seit dem 2026-10-27 auch Marke 11, `RechneStapel`: der Prefill eines
 /// Prompts in einer Runde je Shard (Fund 650). 8 bis 10 (Training) bleiben
 /// gesperrt.
-pub const SHARDANFRAGEN_ERLAUBT: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7, 11];
+///
+/// ⛔️ **Fund 744 (2026-12-06): Marke 3 nicht mehr, dafür 12.** `Unterschreibe`
+/// trug eine fertige Botschaft als Bytes, und der Shard unterschrieb sie mit
+/// dem Konsensschlüssel dieses Miners, für jeden, der fragte. Marke 12
+/// (`UnterschreibeBuendel`) trägt das Bündel als Struktur; der Shard baut
+/// die Botschaft selbst.
+///
+/// ⚑ **Seit dem 2026-12-07 auch 13 und 14** (Stufe 4): `Abschliessen` (eine
+/// gelieferte Sitzung ins Buch des Shards) und `Buch` (die erste Position
+/// liefert ihr Buch, daraus baut jeder Ortsdienst dasselbe Bündel).
+pub const SHARDANFRAGEN_ERLAUBT: &[u8] = &[0, 1, 2, 4, 5, 6, 7, 11, 12, 13, 14];
+
+/// ⚑ **Lost die Kette jede dieser Sitzungen einem meiner Paare zu?**
+/// (Fund 746) `epochen`: je Epoche ihre Paarglieder und meine Pods darin.
+/// Eine Sitzung gilt, wenn das gezogene Paar einer Epoche einen meiner Pods
+/// enthält, als ersten Pod oder als Zwilling.
+pub fn sitzungen_meiner_paare(epochen: &[(&Vec<myl_types::relais::Paarglied>, &Vec<u32>)], sitzungen: &[u64]) -> bool {
+    sitzungen.iter().all(|&s| {
+        epochen.iter().any(|(paare, meine)| {
+            myl_types::relais::paar_zulosen(paare, s)
+                .is_some_and(|(p, zw)| meine.contains(&p.pod_index) || zw.is_some_and(|zw| meine.contains(&zw.pod_index)))
+        })
+    })
+}
+
+/// Höchstens so viele Nachrichten liest [`sitzungen_der_rechenfrage`] aus
+/// einem Stapel; der Shard nimmt nicht mehr an.
+pub const STAPEL_HOECHSTENS: usize = 64;
+
+/// ⚑ **Die Sitzungen einer Rechenfrage** (Fund 746), aus den Bytes gelesen,
+/// ohne `myl-pod` zu kennen: Marke 0 (`Rechne`, eine Nachricht) und Marke 11
+/// (`RechneStapel`, eine Folge). Für jede andere Marke eine leere Liste.
+/// `None`, wenn die Bytes nicht die Form haben: Was sich nicht lesen lässt,
+/// wird nicht weitergereicht.
+///
+/// Eine Nachricht in Borsh: Magie (8), Segment (32), **Sitzung (8)**,
+/// sendender Shard, Position und Merkmale (je 8), Spur (Länge u32, je 32),
+/// Unterschrift (96), Nutzlast (Länge u32, je 2). Die Form ist Vertrag in
+/// `myl-pod`; eine Probe im TESTCLIENT hält beide zusammen.
+pub fn sitzungen_der_rechenfrage(anfrage: &[u8]) -> Option<Vec<u64>> {
+    fn u32_bei(b: &[u8], i: usize) -> Option<usize> {
+        Some(u32::from_le_bytes(b.get(i..i.checked_add(4)?)?.try_into().ok()?) as usize)
+    }
+    // Liest eine Nachricht ab `i`; gibt ihre Sitzung und das Ende.
+    fn nachricht(b: &[u8], i: usize) -> Option<(u64, usize)> {
+        let sitzung = u64::from_le_bytes(b.get(i + 40..i + 48)?.try_into().ok()?);
+        let mut j = i.checked_add(72)?;
+        j = j.checked_add(4)?.checked_add(u32_bei(b, j)?.checked_mul(32)?)?;
+        j = j.checked_add(96)?;
+        j = j.checked_add(4)?.checked_add(u32_bei(b, j)?.checked_mul(2)?)?;
+        (j <= b.len()).then_some((sitzung, j))
+    }
+    match anfrage.first()? {
+        0 => {
+            let (s, ende) = nachricht(anfrage, 1)?;
+            (ende == anfrage.len()).then(|| vec![s])
+        }
+        11 => {
+            let n = u32_bei(anfrage, 1)?;
+            if n > STAPEL_HOECHSTENS {
+                return None;
+            }
+            let mut i = 5;
+            let mut aus = Vec::with_capacity(n);
+            for _ in 0..n {
+                let (s, ende) = nachricht(anfrage, i)?;
+                aus.push(s);
+                i = ende;
+            }
+            (i == anfrage.len()).then_some(aus)
+        }
+        _ => Some(Vec::new()),
+    }
+}
 
 /// Was auf eine Nachforderung zurückkommt.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -633,6 +764,14 @@ pub enum Nachlieferung {
     /// [`Nachforderung::GetrenntAnkuendigung`]: eine `Epochenankuendigung`
     /// (Borsh); geprüft wird beim Nutzer. Angehängt.
     PodAnkuendigung { ankuendigung: Vec<u8>, pipeline: myl_types::Hash, pod: myl_types::ids::PodId },
+    /// ⚑ **Noch kein Stück** (Fund 734, 735): Die Anfrage lebt, der Fragende
+    /// holt mit [`Nachforderung::GetrenntAbholen`] oder
+    /// [`Nachforderung::AnonymAbholen`] nach. Angehängt.
+    Laeuft { anfrage: u64 },
+    /// Die Antwort auf [`Nachforderung::KompaktTeile`]: die Transaktionen
+    /// an den erbetenen Stellen, soweit bekannt und soweit sie in eine
+    /// Antwort passen; leer, wenn der Block nicht bekannt ist. Angehaengt.
+    KompaktTeile { block: myl_types::Hash, txs: Vec<(u32, myl_consensus::block::Transaktion)> },
 }
 
 /// ⚑ **Der nächste Bereich beim Nachholen von mehreren Quellen** (2026-10-22).
@@ -730,6 +869,26 @@ impl Nachlieferung {
 
 #[cfg(test)]
 mod arten_tests {
+    /// ⚑ **Nur Sitzungen meiner Paare** (Fund 746): zwei Paare, ich bin im
+    /// ersten (als Zwilling); Sitzungen des anderen Paars gelten nur über
+    /// die vorige Epoche, in der ich dort stand. Ohne eigenen Pod nichts.
+    #[test]
+    fn nur_sitzungen_meiner_paare() {
+        use myl_types::relais::Paarglied;
+        let g = |i: u32, zw: u32| Paarglied { pod_index: i, kennung: myl_types::pod_kennung(5, i), zwilling: Some(zw) };
+        let paare = vec![g(0, 1), g(1, 0), g(2, 3), g(3, 2)];
+        let (ich, vorher, keiner) = (vec![1u32], vec![3u32], Vec::<u32>::new());
+        let erstes = |s: &u64| myl_types::relais::paar_zulosen(&paare, *s).is_some_and(|(p, _)| p.pod_index == 0);
+        let mein: Vec<u64> = (0..100).filter(erstes).take(3).collect();
+        let fremd: Vec<u64> = (0..100).filter(|s| !erstes(s)).take(3).collect();
+        assert!(super::sitzungen_meiner_paare(&[(&paare, &ich)], &mein));
+        assert!(!super::sitzungen_meiner_paare(&[(&paare, &ich)], &fremd), "das andere Paar");
+        assert!(!super::sitzungen_meiner_paare(&[(&paare, &ich)], &[mein[0], fremd[0]]), "ein Stapel mit einer fremden Sitzung");
+        assert!(super::sitzungen_meiner_paare(&[(&paare, &ich), (&paare, &vorher)], &[mein[0], fremd[0]]), "über die vorige Epoche");
+        assert!(!super::sitzungen_meiner_paare(&[(&paare, &keiner)], &mein), "ohne eigenen Pod");
+        assert!(super::sitzungen_meiner_paare(&[], &[]), "keine Sitzung, nichts zu prüfen");
+    }
+
     use super::*;
 
     /// Stichproben über die ganze Liste: Stimmt das erste Byte mit dem Namen,
@@ -752,6 +911,25 @@ mod arten_tests {
             assert_eq!(art_der_anfrage(b[0]), name);
         }
         assert_eq!(art_der_anfrage(200), "andere");
+    }
+
+    /// Der Wegweiser: dicht an der Spitze, dann doppelte Schritte, streng
+    /// fallend, mit dem Boden zuletzt und nie mehr als erlaubt.
+    #[test]
+    fn der_wegweiser_ist_dicht_an_der_spitze_und_endet_am_boden() {
+        let h = wegweiser_hoehen(20_000, 19_000);
+        assert_eq!(&h[..17], &(19_984..=20_000).rev().collect::<Vec<_>>()[..], "die Spitze und 16 darunter einzeln");
+        assert_eq!(h[17], 19_982, "danach der doppelte Schritt");
+        assert_eq!(*h.last().unwrap(), 19_000, "zuletzt der Boden");
+        assert!(h.windows(2).all(|w| w[0] > w[1]), "streng fallend");
+        assert!(h.len() <= WEGWEISER_HOECHSTENS);
+        let weit = wegweiser_hoehen(u64::MAX / 2, 0);
+        assert!(weit.len() <= WEGWEISER_HOECHSTENS && *weit.last().unwrap() == 0, "auch über eine sehr lange Kette");
+        assert_eq!(wegweiser_hoehen(7, 7), vec![7], "Spitze am Boden");
+        assert_eq!(wegweiser_hoehen(3, 0), vec![3, 2, 1, 0]);
+        assert!(wegweiser_hoehen(3, 5).is_empty());
+        let w = Nachforderung::Wegweiser { hashes: vec![(5, myl_types::Hash::sha256(b"x"))] };
+        assert_eq!(Nachforderung::aus_bytes(&w.als_bytes().unwrap()), Some(w), "über den Draht und zurück");
     }
 }
 

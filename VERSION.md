@@ -1,4 +1,4 @@
-0.15.0
+0.16.0
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,80 +12,44 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.15.0 (2026-12-05)
+## 0.16.0 (2026-12-08)
 
-- **Updates nur mit drei Signaturen.** Ein neuer Stand wird nur noch
-  eingespielt, wenn er neben der bisherigen Signatur (Ed25519) zwei
-  quantensichere trägt, ML-DSA-87 und SLH-DSA, über den Stand und eine
-  Summe über jede seiner Dateien. Alle drei sind Pflicht. Anlass ist die
-  Warnung von NSA, CISA und ONCD vom 2. Dezember 2026 vor Entdeckungen gegen
-  heute eingesetzte Verschlüsselung. Dieses Update selbst wird noch wie
-  bisher geprüft; ab dem nächsten gilt die neue Regel.
-- **Signierte Module quantensicher.** Module tragen jetzt ML-DSA-87 und
-  SLH-DSA statt Ed25519. Ein Modul mit der alten Signatur startet nicht
-  mehr, bis es neu signiert ist; die Konsole sagt es beim Namen.
-- **Sitzungen mit ML-KEM-1024.** Der verschlüsselte Kanal zwischen Knoten
-  nutzt die höchste Stufe von ML-KEM.
-- **Konsens quantensicher.** Stimmen über die Endgültigkeit, jeder Block,
-  jede Transaktion und die Ankündigungen der verschlüsselten Sitzungen
-  tragen zwei Signaturen, BLS und ML-DSA-87, beide Pflicht. Wer das eine
-  Verfahren bricht, fälscht damit nichts.
-- **Neue Adressen.** Eine Adresse folgt jetzt aus beiden Schlüsseln. Alle
-  Adressen ändern sich, das Probenetz beginnt neu. Schlüsseldateien der
-  Knoten gelten weiter; ein verschlüsseltes Wallet von vor diesem Update
-  wird aus seinen Wörtern neu angelegt.
-- **Zufall der Epoche aus zwei Quellen.** Die Saat mischt die
-  Schwellensignatur mit Werten, die die Validatoren vorher festlegen und
-  dann aufdecken; wer festlegt und schweigt, ruht.
-- **Berichtigung unter Windows:** Ließ sich das Prüfprogramm für die
-  quantensicheren Signaturen nicht starten, galt ein Update trotzdem als
-  geprüft. Jetzt wird es dann abgelehnt.
-- **Aufholen über schwache Leitungen:** Ein Knoten, der zurückliegt, holt
-  in kleinen Stücken über mehrere Gegenstellen zugleich nach; die größeren
-  Blöcke mit den neuen Signaturen kommen so auch über verlustreiche
-  Leitungen an. Liegt ein Knoten auf einem kürzeren Zweig, holt er den
-  längeren jetzt ganz, statt nach dem ersten Stück aufzugeben. Ein Knoten,
-  der aus einem Abzug startet, fragt über eine langsame Leitung keine
-  Stücke mehr doppelt an und ist rund ein Drittel schneller an der Spitze.
-- **Weniger Speicher.** Ein leerer Block wiegt 4,9 statt 7,5 KB: Die
-  Unterschrift des Erzeugers trägt den ML-DSA-Schlüssel nicht mehr mit.
-  Nach sieben Tagen kürzt ein Knoten Schlüssel und Unterschriften alter
-  Blöcke auf ihren Hash; Blockhash, Zustand und die Zertifikate der
-  Langzeitgrenzen bleiben. Wer alles behalten will, startet den Knoten mit
-  `--vollarchiv`.
-- **Die Geschichte bleibt, verteilt und klein.** Das Archiv der Kette liegt
-  in einer dichten Form (ein leerer Block 36 Byte, eine Überweisung 90 Byte)
-  und in Teilen über alle Miner verteilt, so viele, wie mitmachen, bis 252
-  je Abschnitt; ein Viertel genügt, um alles wiederherzustellen. Fehlt ein
-  Halter, rückt ein anderer nach. Mit mehr Teilnehmern bleibt mehr
-  Geschichte erhalten.
-- **Die Geschichte kommt auch ohne Vollknoten zurück.** Hat kein
-  erreichbarer Knoten mehr die alten Blöcke, setzt ein Knoten sie aus den
-  Teilen der Miner wieder zusammen, jedes Teil einzeln geprüft; ebenso holt
-  ein nachrückender Miner sein Teil.
-- **Alte Blöcke noch kleiner auf der Platte.** Was nach sieben Tagen gekürzt
-  ist, liegt in der Archivform: ein leerer Block rund 36 statt 122 Byte. Die
-  Kettendatei hat damit ein neues Format; ältere Fassungen des Programms
-  lesen sie nicht.
-- **Die Wurzel des Archivs bestimmt eine breite Mehrheit.** Gegen welche
-  Wurzel die Teile belegt werden, legen jetzt mehr als zwei Drittel aller
-  Archiv-Miner fest, nicht mehr fünf von sieben. Alle Knoten eines Netzes
-  brauchen dafür diese Fassung.
-- **Auch die Antwort ist quantensicher verschlüsselt.** Der Prompt reiste
-  schon mit ML-KEM-1024 versiegelt, die Antwort des Modells nur durch die
-  Verbindung geschützt, die je nach Weg klassisch verhandelt. Jetzt geht
-  auch die Antwort versiegelt zurück, und nur wer gefragt hat, öffnet sie.
-- **Archivbudget in der Governance.** Wie viel Platz das Archiv je Miner
-  belegen darf (20 GiB), steht jetzt als Parameter zur Abstimmung.
-- **Getrennte Kenntnis (Grundlage, noch ohne Befehl).** Ein neuer Weg für
-  Anfragen: Das Gateway kennt den Nutzer, sieht aber nur Geheimtext; der Pod
-  rechnet den Inhalt, kennt aber den Absender nicht. Bezahlt wird nach
-  Lieferung, Stück für Stück zu 16 Token, aus einem Kanal unter dem
-  Session-Kontrakt. Ein Gateway haftet mit seinem Einsatz, wenn es mehr
-  bestätigt, als bezahlt wurde. Ein Knoten wird mit `--rolle gateway` zum
-  Gateway, und dann nur das: Er erzeugt keine Blöcke, stimmt nicht ab und
-  rechnet nicht. Der Befehl für Nutzer folgt.
-- **Gateways bekommen 2 % der Prägung**, nach der Streitfrist und nach
-  bestätigtem Verbrauch; die Shard-Miner 76 statt 78 %. Der Anteil steht als
-  Parameter zur Abstimmung. Die Höchstgrenze der Trainingsabgabe sinkt damit
-  auf 17,44 %.
+- **Blockzeit 6 s.** Das Netz baut alle 6 s einen Block statt alle 2 s;
+  eine Epoche bleibt eine Stunde, ein Prüfpunkt fünf Minuten. Ein voller
+  Block erreicht so alle Knoten, bevor der nächste kommt, und Gabeln vor der
+  Endgültigkeit werden selten. Alle Knoten eines Netzes brauchen dafür diese
+  Fassung.
+- **Blöcke vor Transaktionen.** Blöcke und die Stimmen über die
+  Endgültigkeit gehen über eine eigene Leitung zwischen den Knoten und
+  warten nicht mehr hinter Transaktionen. Volle Knoten bekommen einen Block
+  kompakt, nur mit den Kennungen seiner Transaktionen, und setzen ihn aus
+  dem eigenen Mempool zusammen; was fehlt, holen sie beim Nachbarn. Ein
+  Block braucht so einen Bruchteil der Leitung. In vier Proben mit 40
+  Transaktionen je Sekunde waren alle Knoten nach der Last in 1 bis 79 s
+  wieder einig; vorher lief dort eine Gabel über 120 Blöcke, und das
+  Einigen dauerte fast acht Minuten. Knoten ab dieser Fassung und ältere
+  hören einander nicht.
+- **Gebühren folgen der Auslastung.** Sind Blöcke voller als das Ziel,
+  steigt der Grundpreis langsam, sonst sinkt er bis zum Boden; gerechnet in
+  Tausendsteln, damit auch kleine Schritte zählen.
+- **Der Mempool nimmt nur, was bezahlbar ist,** und sagt beim Abweisen,
+  warum (Nummer verbraucht, Guthaben reicht nicht, Platz voll). Bleibt eine
+  eigene Transaktion hängen, sendet der Knoten sie selbst erneut.
+- **Bezahlt wird, was gerechnet ist.** Ein Pod bekommt seine Gutschrift
+  erst, wenn die Zahlung dafür in der Kette steht, und nur der Pod, der in
+  seiner Epoche wirklich gerechnet hat. Bricht ein Nutzer eine Antwort ab,
+  zahlt er, was bis dahin gerechnet war; scheitert der Pod, zahlt er nichts.
+- **Getrennte Kenntnis für lange Antworten.** `myl getrennt` holt lange
+  Antworten Stück für Stück und zahlt je Stück. Endet die Epoche mitten in
+  der Antwort, rechnet der Pod der neuen Epoche mit dem bisherigen Text
+  weiter. Den Einstieg wählt der Klient nur unter Minern, die gerade
+  abgestimmt haben, und ein Gateway kann diese Wahl nicht mehr lenken.
+  Kanäle, die ablaufen, löst die Kette selbst auf, und auch lange Strecken
+  einer Hashkette werden in Stufen abgerechnet.
+- **Durchsicht der Sicherheit.** Jede Kapsel der verschlüsselten Sitzungen
+  trägt eine ML-DSA-87-Unterschrift, und die Schlüssel hängen an beiden
+  Seiten des Austauschs. ML-DSA unterschreibt mit frischem Zufall. Ein Shard
+  unterschreibt nur, was er selbst gebaut hat, und sein Knoten verbürgt
+  seinen Prüfschlüssel. Dazu kleinere Härtungen im Knoten.
+- **Schneller prüfen.** Ein Knoten hält öffentliche ML-DSA-Schlüssel fertig
+  gelesen vor; jede Prüfung kostet etwa die Hälfte.

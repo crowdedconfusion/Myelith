@@ -16,7 +16,7 @@ use integer_llm_runtime::loader::load_model;
 use integer_llm_runtime::model::IntegerModel;
 use integer_llm_runtime::tokenizer::Tokenizer;
 use myl_pod::coordinator::Coordinator;
-use myl_pod::entsiegelung::Klartextwerk;
+use myl_pod::entsiegelung::{Gebunden, Klartextwerk};
 use myl_pod::podwerk::Podwerk;
 use myl_pod::shard::ShardNode;
 use myl_pod::shardweg::{ImProzess, Shardanfrage, Shardweg};
@@ -93,6 +93,7 @@ impl Relais {
                             netzadresse: mitglied(e, i),
                             von: (self.schichten * i / 4) as u32,
                             bis: (self.schichten * (i + 1) / 4) as u32,
+                            stimme: 0,
                         })
                         .collect(),
                     zwilling: None,
@@ -329,6 +330,70 @@ fn beim_epochenwechsel_haelt_der_alte_lauf_an() {
     assert!(alt <= grenze, "der alte Lauf bekam nach dem Wechsel noch {alt} Fragen (höchstens {grenze})");
 }
 
+/// ⚑ **Am Epochenrand: gebunden anhalten, mit Präfix bitgleich weiter**
+/// (Entscheidung vom 2026-12-07, D5). Ein an seine Zusage gebundener Lauf
+/// rechnet nicht im Pod der neuen Epoche neu (📌 das tat er bis dahin,
+/// unbezahlt), sondern endet mit dem, was gerechnet ist. Der Pod der neuen
+/// Epoche bekommt Prompt und diese Token als Präfix und erzeugt den Rest:
+/// Zusammen ist es genau die Antwort ohne Wechsel. Gegenprobe: Eine Zusage
+/// der vergangenen Epoche rechnet nichts.
+#[test]
+fn gebunden_endet_der_lauf_mit_der_epoche_und_das_praefix_rechnet_bitgleich_weiter() {
+    let dir = artefakte();
+    if !myl_pod::artefakte::vorhanden(&dir) {
+        return;
+    }
+    let model = Arc::new(load_model(&dir).expect("Modell"));
+    let tok = Tokenizer::from_file(dir.join("tokenizer.json").to_str().expect("Pfad")).expect("Wortschatz");
+    let zaehlen = "Eins, zwei, drei, vier, fünf, sechs, sieben, acht, neun, zehn, elf, zwölf,";
+    let ids: Vec<u32> = tok.encode(zaehlen).iter().map(|t| *t as u32).collect();
+    let soll = Coordinator::new(PodId::new([1; 32]), EpochId(ERSTE), shards_mit(&model, 0, 64)).run_prompt(11, &ids, 40);
+    assert_eq!(soll.len(), 40, "der Zählprompt endet vor 40 Token; die Probe prüfte zu wenig");
+
+    let ordner = std::env::temp_dir().join(format!("myl-podwerk-gebunden-{}", std::process::id()));
+    std::fs::create_dir_all(&ordner).expect("Ordner");
+    let ausweis = [7u8; 32];
+    let datei = ordner.join("relais.ausweis");
+    std::fs::write(&datei, format!("{}\n", "07".repeat(32))).expect("Ausweis");
+    let relais = Arc::new(Relais {
+        epoche: AtomicU64::new(ERSTE),
+        runden: AtomicUsize::new(0),
+        // Rund zehn Token in der ersten Epoche (vier Shards je Token).
+        wechsel_nach: 40,
+        anlauf: AtomicUsize::new(0),
+        pods: vec![ImProzess::neu(shards_mit(&model, 0, 64)), ImProzess::neu(shards_mit(&model, 1, 64))],
+        schichten: model.num_layers,
+        alt_weiter: Some(std::time::Duration::from_millis(300)),
+        alt_danach: AtomicUsize::new(0),
+        pause: None,
+    });
+    let wo = relais_starten(Arc::clone(&relais), ausweis);
+    let werk = Podwerk::neu(&dir, wo, datei, Hash::sha256(b"probe"), 64).expect("Podwerk");
+    let fluss = || -> Arc<myl_pod::coordinator::Fluss<'static>> { Arc::new(|_: &[u32]| true) };
+    let zusage = |e: u64| (myl_types::miner::pod_kennung(e, 0), e);
+
+    let erst = werk.rechne_gebunden(&auftrag_mit(11, 40, zaehlen), zaehlen.as_bytes(), &[], fluss(), zusage(ERSTE));
+    assert!(relais.epoche.load(Ordering::SeqCst) > ERSTE, "der Wechsel kam nicht; der Test prüft nichts");
+    let Gebunden::Epochenende(vorher) = erst else {
+        panic!("gebunden über die Grenze gerechnet: {erst:?}");
+    };
+    assert!(!vorher.is_empty() && vorher.len() < soll.len(), "{} Token vor dem Rand; der Test prüft nichts", vorher.len());
+    assert_eq!(vorher[..], soll[..vorher.len()], "vor dem Rand eine andere Folge");
+
+    // Gegenprobe: Die Zusage der vergangenen Epoche rechnet nichts.
+    let alt = werk.rechne_gebunden(&auftrag_mit(13, 8, zaehlen), zaehlen.as_bytes(), &[], fluss(), zusage(ERSTE));
+    assert!(matches!(alt, Gebunden::Fertig(Inferenzantwort::Abgelehnt { .. })), "mit alter Zusage gerechnet: {alt:?}");
+
+    let rest = (soll.len() - vorher.len()) as u32;
+    let dann = werk.rechne_gebunden(&auftrag_mit(12, rest, zaehlen), zaehlen.as_bytes(), &vorher, fluss(), zusage(ERSTE + 1));
+    let _ = std::fs::remove_dir_all(&ordner);
+    let Gebunden::Fertig(Inferenzantwort::Ergebnis { token, .. }) = dann else {
+        panic!("mit Präfix keine Antwort: {dann:?}");
+    };
+    let ganz: Vec<u32> = vorher.iter().chain(token.iter()).copied().collect();
+    assert_eq!(ganz, soll, "mit Präfix kam eine andere Antwort als ohne Wechsel");
+}
+
 /// ⛔️ **Fund 730 (2026-11-25): Wartet niemand mehr, hält der Lauf an.** Im
 /// langen Auftragslauf rechnete eine aufgegebene Runde 27 Minuten weiter und
 /// wurde am Wechsel noch an den Pod der neuen Epoche gegeben. Hier braucht
@@ -380,4 +445,157 @@ fn eine_aufgegebene_anfrage_haelt_an() {
     let danach = relais.runden.load(Ordering::SeqCst) - beim_abbruch;
     assert!(danach <= 2, "nach dem Abbruch noch {danach} Fragen");
     assert!(dauer < std::time::Duration::from_secs(2), "erst {dauer:?} nach dem Abbruch");
+}
+
+/// Zwei Pods einer Epoche als Zwillinge (Stufe 1 je Sitzung): Pod 1 braucht
+/// je Rechenfrage länger als Pod 0, ein Abbruch trifft sie also an
+/// verschiedenen Stellen.
+struct Zwillingsrelais {
+    pods: [ImProzess; 2],
+    schichten: usize,
+    pause: [std::time::Duration; 2],
+    /// Rechenfragen an Pod 0.
+    runden: AtomicUsize,
+}
+
+fn zwillingsmitglied(pod: usize, i: usize) -> PeerIdBytes {
+    PeerIdBytes([0x80 + (pod as u8) * 16 + i as u8; 32])
+}
+
+impl Zwillingsrelais {
+    fn antworte(&self, frage: Relaisfrage) -> Relaisantwort {
+        match frage {
+            Relaisfrage::Podbild => Relaisantwort::Podbild(Podbild {
+                epoche: ERSTE,
+                hoehe: ERSTE * 1800 + 500,
+                bloecke_je_epoche: 1800,
+                pods: (0..2usize)
+                    .map(|p| Podeintrag {
+                        pod_index: p as u32,
+                        kennung: myl_types::miner::pod_kennung(ERSTE, p as u32),
+                        mitglieder: (0..4)
+                            .map(|i| Podmitglied {
+                                miner: MinerId::new([(p * 4 + i) as u8 + 1; 32]),
+                                netzadresse: zwillingsmitglied(p, i),
+                                von: (self.schichten * i / 4) as u32,
+                                bis: (self.schichten * (i + 1) / 4) as u32,
+                            stimme: 0,
+                            })
+                            .collect(),
+                        zwilling: Some(1 - p as u32),
+                        reserve: Vec::new(),
+                    })
+                    .collect(),
+            }),
+            Relaisfrage::Shard { an, anfrage } => {
+                let Some((p, i)) = (0..2).flat_map(|p| (0..4).map(move |i| (p, i))).find(|(p, i)| zwillingsmitglied(*p, *i) == an) else {
+                    return Relaisantwort::Fehler("kein Shard an diesem Knoten".into());
+                };
+                let Ok(anfrage) = borsh::from_slice::<Shardanfrage>(&anfrage) else {
+                    return Relaisantwort::Fehler("unlesbar".into());
+                };
+                if matches!(anfrage, Shardanfrage::Rechne(_) | Shardanfrage::RechneStapel(_)) {
+                    std::thread::sleep(self.pause[p]);
+                    if p == 0 && matches!(anfrage, Shardanfrage::Rechne(_)) {
+                        self.runden.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                match self.pods[p].frage(i, &anfrage) {
+                    Ok(a) => Relaisantwort::Shard(borsh::to_vec(&a).expect("Borsh")),
+                    Err(f) => Relaisantwort::Fehler(f),
+                }
+            }
+            _ => Relaisantwort::Fehler("nicht in diesem Test".into()),
+        }
+    }
+}
+
+fn zwillingsrelais_starten(relais: Arc<Zwillingsrelais>, ausweis: [u8; 32]) -> std::net::SocketAddr {
+    let lauscher = TcpListener::bind("127.0.0.1:0").expect("binden");
+    let wo = lauscher.local_addr().expect("Adresse");
+    std::thread::spawn(move || {
+        for strom in lauscher.incoming().flatten() {
+            let r = Arc::clone(&relais);
+            std::thread::spawn(move || {
+                let mut strom = strom;
+                let Ok(roh) = myl_types::zeitprobe::rahmen_empfangen_mit_ausweis(&mut strom, &ausweis, MAX_RELAIS_BYTES) else {
+                    return;
+                };
+                let Some(frage) = Relaisfrage::aus_bytes(&roh) else { return };
+                if let Some(b) = r.antworte(frage).als_bytes() {
+                    let _ = myl_types::zeitprobe::rahmen_senden(&mut strom, &b, MAX_RELAIS_BYTES);
+                }
+            });
+        }
+    });
+    wo
+}
+
+/// Bricht Sitzung 11 ab, sobald Pod 0 mitten im Dekodieren ist, und liefert
+/// Antwort und die beanspruchten Segmente beider Zwillinge.
+fn zwillinge_abbrechen(bezahlt: bool) -> Option<(Inferenzantwort, Vec<myl_types::ids::SegmentId>, Vec<myl_types::ids::SegmentId>)> {
+    let dir = artefakte();
+    if !myl_pod::artefakte::vorhanden(&dir) {
+        return None;
+    }
+    let model = Arc::new(load_model(&dir).expect("Modell"));
+    let zaehlen = "Eins, zwei, drei, vier, fünf, sechs, sieben, acht, neun, zehn, elf, zwölf,";
+    let ordner = std::env::temp_dir().join(format!("myl-podwerk-zwillinge-{}-{bezahlt}", std::process::id()));
+    std::fs::create_dir_all(&ordner).expect("Ordner");
+    let ausweis = [9u8; 32];
+    let datei = ordner.join("relais.ausweis");
+    std::fs::write(&datei, format!("{}\n", "09".repeat(32))).expect("Ausweis");
+    let relais = Arc::new(Zwillingsrelais {
+        pods: [ImProzess::neu(shards_mit(&model, 0, 64)), ImProzess::neu(shards_mit(&model, 1, 64))],
+        schichten: model.num_layers,
+        pause: [std::time::Duration::from_millis(30), std::time::Duration::from_millis(90)],
+        runden: AtomicUsize::new(0),
+    });
+    let wo = zwillingsrelais_starten(Arc::clone(&relais), ausweis);
+    let werk = Podwerk::neu(&dir, wo, datei, Hash::sha256(b"probe"), 64).expect("Podwerk");
+    let antwort = std::thread::scope(|f| {
+        let lauf = f.spawn(|| werk.rechne(&auftrag_mit(11, 40, zaehlen), zaehlen.as_bytes()));
+        let warten = std::time::Instant::now();
+        while relais.runden.load(Ordering::SeqCst) < 24 && warten.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if bezahlt {
+            werk.abbrechen_bezahlt(11);
+        } else {
+            werk.abbrechen(11);
+        }
+        lauf.join().expect("Lauf")
+    });
+    let _ = std::fs::remove_dir_all(&ordner);
+    Some((antwort, werk.segmente_der_sitzung(0, 11), werk.segmente_der_sitzung(1, 11)))
+}
+
+/// ⚑ **Ein Lauf, den der Nutzer abbricht, wird bezahlt, und beide
+/// Zwillinge beanspruchen dasselbe** (2026-12-06). Pod 1 rechnet dreimal so
+/// langsam wie Pod 0; der Abbruch trifft sie an verschiedenen Stellen.
+/// Verlangt: eine Antwort mit den Token bis zum Schnitt, ihre Pässe nach
+/// dem Preis aus Prompt und Token, die Epoche des Koordinators, und in
+/// beiden Koordinatoren genau diese Segmente, dieselben Kennungen in
+/// derselben Folge. So gleichen sich ihre Sitzungen im Bündel, und keiner
+/// gerät in einen Vorbehalt.
+#[test]
+fn ein_bezahlt_abgebrochener_lauf_wird_an_der_kuerzeren_seite_geschnitten() {
+    let Some((antwort, a, b)) = zwillinge_abbrechen(true) else { return };
+    let Inferenzantwort::Ergebnis { token, prompt_token, epoche, durchlaeufe, .. } = antwort else {
+        panic!("keine Antwort mit dem Teil: {antwort:?}");
+    };
+    assert!(!token.is_empty() && token.len() < 40, "abgebrochen wurde mitten im Dekodieren: {} Token", token.len());
+    assert_eq!(durchlaeufe, myl_types::inferenzauftrag::preis(prompt_token, token.len() as u64));
+    assert_eq!(epoche, ERSTE);
+    assert_eq!(a.len() as u64, durchlaeufe, "Pod 0 beansprucht mehr oder weniger als bezahlt");
+    assert_eq!(a, b, "die Zwillinge beanspruchen Verschiedenes");
+}
+
+/// ⛔️ **Gegenprobe:** Fällt die Leitung ohne Bezahler (Fund 730), wird
+/// nichts beansprucht und nichts geantwortet.
+#[test]
+fn ein_abbruch_ohne_bezahler_beansprucht_nichts() {
+    let Some((antwort, a, b)) = zwillinge_abbrechen(false) else { return };
+    assert!(matches!(antwort, Inferenzantwort::Abgelehnt { sitzung: 11 }), "{antwort:?}");
+    assert!(a.is_empty() && b.is_empty(), "beansprucht ohne Bezahler: {} und {}", a.len(), b.len());
 }

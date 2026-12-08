@@ -184,23 +184,48 @@ impl Spurlager {
         }
     }
 
-    /// **Sucht in den Ablagen**, die neueste zuerst, nur unter der Wurzel
-    /// `wurzel`, wenn sie bekannt ist. Gelesen wird eine Datei erst, wenn
-    /// sie gebraucht wird; die zwei zuletzt gelesenen hält der Speicher.
+    /// **Sucht in den Ablagen zu `(epoche, pod)`**, die neueste zuerst, nur
+    /// unter der Wurzel `wurzel`, wenn sie bekannt ist. Gelesen wird eine
+    /// Datei erst, wenn sie gebraucht wird; die zwei zuletzt gelesenen hält
+    /// der Speicher.
+    ///
+    /// ⛔️ **Ohne bekannte Wurzel nur, wenn es genau eine gibt** (Fund 743,
+    /// 2026-12-06). Bis dahin nahm die Suche ohne Wurzel die neueste Ablage
+    /// irgendeines Pods. Im Podlauf `kurz-g4` lagen zu einem Pod zwei: die
+    /// des Bündels in der Kette (19 Segmente) und die eines zweiten
+    /// Koordinators, dessen Bündel die Kette abgewiesen hatte (195). Ein
+    /// Mitglied, dem die Wurzel aus der Kette noch fehlte, lieferte aus der
+    /// falschen, und 22 von 192 Lieferungen trugen nicht. Liegen zu
+    /// `(epoche, pod)` mehrere Wurzeln, ist ohne die Kette nicht zu sagen,
+    /// welche gilt: Dann gibt es nichts, und der Fragende hört „habe ich
+    /// nicht" statt einer Spur, die nicht trägt.
     ///
     /// Das Lesen geschieht im Takt des Knotens. Gemessen (2026-11-23,
     /// Freigabebau, M5 Pro): eine Ablage am Deckel (100 000 Segmente,
     /// 138 MB) in 34 ms, danach aus dem Speicher; nötig nur nach einem
     /// Neustart oder wenn mehr als [`IM_SPEICHER`] gefragt werden, denn eine
     /// eben abgelegte liegt schon im Speicher.
-    pub fn finden<T>(&mut self, wurzel: Option<MerkleRoot>, mut f: impl FnMut(&myl_types::Spurablage) -> Option<T>) -> Option<T> {
-        let kandidaten: Vec<PathBuf> = self
-            .index
-            .iter()
-            .rev()
-            .filter(|e| wurzel.is_none_or(|w| e.wurzel == w))
-            .map(|e| e.pfad.clone())
-            .collect();
+    pub fn finden<T>(
+        &mut self,
+        epoche: EpochId,
+        pod: &PodId,
+        wurzel: Option<MerkleRoot>,
+        mut f: impl FnMut(&myl_types::Spurablage) -> Option<T>,
+    ) -> Option<T> {
+        let zum_pod: Vec<&Eintrag> = self.index.iter().filter(|e| e.epoche == epoche.0 && e.pod == *pod).collect();
+        let gilt = match wurzel {
+            Some(w) => w,
+            None => {
+                let mut wurzeln: Vec<MerkleRoot> = zum_pod.iter().map(|e| e.wurzel).collect();
+                wurzeln.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+                wurzeln.dedup();
+                match wurzeln.as_slice() {
+                    [eine] => *eine,
+                    _ => return None,
+                }
+            }
+        };
+        let kandidaten: Vec<PathBuf> = zum_pod.iter().rev().filter(|e| e.wurzel == gilt).map(|e| e.pfad.clone()).collect();
         for pfad in kandidaten {
             let Some(ablage) = self.lesen(&pfad) else { continue };
             if let Some(t) = f(&ablage) {
@@ -368,15 +393,34 @@ mod tests {
         l.aufnehmen(None, ablage(5, 1, 7, 3), None, 5).expect("ablegen");
         l.aufnehmen(None, ablage(6, 1, 8, 4), None, 6).expect("ablegen");
         assert_eq!(l.anzahl(), 2);
-        assert_eq!(l.finden(Some(MerkleRoot::new([7; 32])), |a| Some(a.eintraege.len())), Some(3));
-        assert_eq!(l.finden(Some(MerkleRoot::new([9; 32])), |a| Some(a.eintraege.len())), None);
+        let p1 = PodId::new([1; 32]);
+        assert_eq!(l.finden(EpochId(5), &p1, Some(MerkleRoot::new([7; 32])), |a| Some(a.eintraege.len())), Some(3));
+        assert_eq!(l.finden(EpochId(5), &p1, Some(MerkleRoot::new([9; 32])), |a| Some(a.eintraege.len())), None);
+        assert_eq!(l.finden(EpochId(6), &p1, Some(MerkleRoot::new([7; 32])), |a| Some(a.eintraege.len())), None, "nur zur eigenen Epoche");
         drop(l);
         let mut l = Spurlager::oeffnen(&d).expect("wieder");
         assert_eq!(l.anzahl(), 2);
-        assert_eq!(l.finden(None, |a| Some(a.epoche.0)), Some(6), "die neueste zuerst");
+        assert_eq!(l.finden(EpochId(6), &p1, None, |a| Some(a.epoche.0)), Some(6), "ohne Wurzel die eine");
+        assert_eq!(l.finden(EpochId(7), &p1, None, |a| Some(a.epoche.0)), None, "zu einer Epoche ohne Ablage nichts");
         l.aufraeumen(5 + AUFHEBEN_EPOCHEN + 1);
         assert_eq!(l.anzahl(), 1, "Epoche 5 liegt mehr als drei hinter 9");
         assert_eq!(std::fs::read_dir(&d).expect("Ordner").count(), 1, "die Datei ist weg");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// ⛔️ **Fund 743: Zwei Ablagen zu einem Pod, und die Kette nennt keine
+    /// Wurzel.** Dann liefert das Lager nichts, statt die neueste zu nehmen;
+    /// mit der Wurzel aus der Kette genau die richtige, auch wenn die
+    /// falsche später kam.
+    #[test]
+    fn zwei_ablagen_zu_einem_pod_ohne_wurzel_ergeben_nichts() {
+        let d = ordner("zwei");
+        let mut l = Spurlager::oeffnen(&d).expect("Lager");
+        let p = PodId::new([3; 32]);
+        l.aufnehmen(None, ablage(2, 3, 19, 19), None, 2).expect("die der Kette");
+        l.aufnehmen(None, ablage(2, 3, 195, 195), None, 2).expect("die abgewiesene, später");
+        assert_eq!(l.finden(EpochId(2), &p, None, |a| Some(a.eintraege.len())), None);
+        assert_eq!(l.finden(EpochId(2), &p, Some(MerkleRoot::new([19; 32])), |a| Some(a.eintraege.len())), Some(19));
         let _ = std::fs::remove_dir_all(&d);
     }
 

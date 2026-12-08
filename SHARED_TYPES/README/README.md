@@ -1,7 +1,7 @@
 # SHARED_TYPES: die gemeinsamen Typen (`myl-types`)
 
-> **Version:** 0.81.0
-> **Datum:** 2026-12-05
+> **Version:** 0.88.0
+> **Datum:** 2026-12-08
 > **Status:** In Gebrauch bei jeder Kiste des Protokolls: Hash,
 > Merkle-Baum, VRF (bitgenau gegen die Vektoren aus RFC 9381), BLS12-381
 > mit Aggregation und Besitznachweis, Erasure-Codierung über GF(2⁸),
@@ -48,6 +48,60 @@ SHARED_TYPES/
 ```
 
 ## Changelog
+
+### v0.88.0 (2026-12-08): Dekodierte ML-DSA-Schlüssel im Zwischenspeicher, Grundpreis in Tausendsteln (`myl-types` 0.88.0)
+
+- ⚑ **`MlDsaSchluessel::gilt` dekodiert einen Schlüssel nur noch einmal** (Durchsicht der Sicherheit, P1, Stufen 1 und 2): Ein globaler Zwischenspeicher in zwei Teilen, nach dem Kontext der Unterschrift. Schlüssel von Transaktionen (`kontext::TRANSAKTION`): höchstens `DEKODIERTE_SCHLUESSEL_HOECHSTENS` (512, rund 34 MB). Alle anderen (Erzeuger, Stimmen, Prüfpunkte, Ankündigungen), die Schlüssel, die bleiben: höchstens `BLEIBENDE_SCHLUESSEL_HOECHSTENS` (1 024, rund 67 MB, ein Stimmsatz von 1 000). In jedem Teil fällt der älteste zuerst; Transaktionen verdrängen keinen bleibenden. Geschlüsselt über alle 2 592 Byte, also ändert sich kein Urteil. Dekodiert wird ausserhalb der Sperre.
+- 📌 Gemessen (`examples/mldsa_dekodiert`, ruhende Maschine): jedes Mal dekodiert 145 817 ns je Prüfung, mit gehaltenem Schlüssel 72 676 ns; nach der Änderung 73 838 ns über `gilt`. Das Dekodieren (Matrix `A` aus SHAKE128, NTT von `t1`, `tr`) war die Hälfte der Prüfung.
+- ⛔️ Bewusst nicht im Schlüssel selbst (`OnceLock` im `Arc`): Jede Transaktion im Mempool hielte dann ihre 66 KB, bei 16 384 wartenden rund 1 GB.
+- `Kontostand::grundpreis_je_byte` heisst `grundpreis_milli` und zählt Tausendstel eines Kleinstbetrags je Gebühreneinheit (mit CONSENSUS 0.104.0). Am Boden bleibt jede Gebühr dieselbe. ⛔️ API geändert, die Borsh-Form nicht.
+- Probe `dekodierte_schluessel_aendern_kein_urteil_und_bleiben_gedeckelt`.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei.
+
+### v0.87.0 (2026-12-07): Übergabe am Epochenrand (`myl-types` 0.87.0)
+
+- ⚑ **Entscheidung 5 (Teile 1 und 2):** `Anfrageinhalt::praefix` (angehängt): die Token, die der Pod der vorigen Epoche schon geliefert hat. Der Pod dieser Epoche rechnet Prompt und Präfix gestapelt vor und erzeugt bitgleich weiter; `prompt_token` zählt das Präfix mit. Höchstens `PRAEFIX_HOECHSTENS` (16 384) Token. ⛔️ Format geändert.
+- `Ortsfrage::AnonymStarten` trägt `pod` und `epoche` der Zusage: Der Shard rechnet nur für sie. ⛔️ Format geändert.
+
+### v0.86.0 (2026-12-07): Stufen einer Hashkette, Lebenszeichen im Podbild (`myl-types` 0.86.0)
+
+- ⚑ **`hashkette::stufen(von, (k, w_k), hoechstens)`** (Entscheidung 7): teilt die Strecke vom Gebuchten bis zum bekannten Glied in Stufen von höchstens `hoechstens` Schritten, je `(von_i, index_i, glied_i)`, lückenlos und aufsteigend. Kostet `k − von` Hashes. Probe `die_stufen_tragen_einzeln`.
+- ⚑ **`Podmitglied::stimme`** (Entscheidung 6, S5, angehängt): die Höhe der jüngsten geprüften Prüfpunktstimme des Miners laut antwortendem Knoten. Dazu `STIMME_FRISCH_BLOECKE` (150, drei Abstände der Prüfpunkte) und `Podmitglied::lebt`. Probe `ein_mitglied_lebt_mit_frischer_stimme`. ⛔️ Format des Podbilds geändert.
+
+### v0.85.0 (2026-12-07): Hedged ML-DSA, Prüfschlüssel der Gegenstelle (`myl-types` 0.85.0)
+
+- ⛔️ **Durchsicht der Sicherheit, S7:** `MlDsaGeheimnis::signiere` unterschreibt jetzt **hedged** nach FIPS 204 (32 Byte aus dem Betriebssystem als `rnd`), nicht mehr deterministisch. Deterministische Gitter-Unterschriften sind gegen Fehlerinjektion und Seitenkanäle anfälliger (FIPS 204, Abschnitt 3.4); die Norm empfiehlt die Variante mit Zufall. Fällt die Zufallsquelle aus, bleibt es bei `rnd` null, also der deterministischen Variante, statt ganz zu scheitern.
+  - Neue Abhängigkeit `getrandom` 0.2 (schon im Lager, über `rand_core`).
+  - `signiere_deterministisch` für Proben, die gleiche Bytes brauchen.
+  - Doppelt-Unterschreiben bleibt sauber erkennbar: Der Beweis vergleicht den Inhalt (Blockhash ohne Erzeugerunterschrift, Inhalt des Prüfpunkts), nicht die Unterschrift.
+- ⚑ **`Ortsantwort::Gegenstelle`** bekommt `pruefschluessel` (angehängt): Der Shard nennt den ML-DSA-87-Prüfschlüssel seiner Epoche, der Knoten verbürgt ihn in der Ankündigung (NETWORKING 0.34.0). ⛔️ Format geändert.
+- Neuer Kontext `kontext::KAPSEL` (`myelith-kapsel`).
+- Probe: Zwei hedged Unterschriften unterscheiden sich, beide gelten; die deterministische gleicht `sign_deterministic` der Kiste.
+
+### v0.84.1 (2026-12-07): Probewerte mit 600 Blöcken je Epoche (`myl-types` 0.84.1)
+
+- Die Probe `fragen_und_antworten_gehen_hin_und_zurueck` nimmt für Podbild und Sitzungsstand 600 Blöcke je Epoche und 6 000 ms je Slot, wie das Protokoll seit der Blockzeit von 6 s (CONSENSUS 0.102.0). Am Format ändert sich nichts.
+
+### v0.84.0 (2026-12-06): Die Antwort nennt Epoche und Pässe, und der Nutzer kann bezahlt abbrechen (`myl-types` 0.84.0)
+
+- ⚑ **`Inferenzantwort::Ergebnis`** bekommt zwei Felder, angehängt:
+  - `epoche`: die Epoche des Koordinators, der geliefert hat (Fund 747). Endet die Epoche im Auftrag, rechnet ihn der Pod der neuen, und bezahlt wird dieser.
+  - `durchlaeufe`: die Vorwärtspässe, die der Pod für diese Antwort beansprucht, ein Credit je Pass. Bei einem abgebrochenen Lauf ist das, was bis dahin gerechnet war, auch ein Teil des Prompts.
+- ⚑ **`Ortsfrage::Abbrechen { sitzung }`** (angehängt): Der Nutzer bricht ab, und was gerechnet ist, kommt auf der Leitung der Sitzung zurück und wird bezahlt. Eine Leitung, die einfach zufällt, bricht weiter ohne Bezahler ab.
+
+### v0.83.0 (2026-12-06): Die Paarwahl als gemeinsame Funktion (`myl-types` 0.83.0)
+
+- ⚑ **Fund 746:** `relais::paar_zulosen` und `relais::kanonischer_pod` über `relais::Paarglied` (Index, Kennung, Zwilling), dazu `Podbild::paarglieder`. Dieselbe Losung wie bisher im Ortsdienst, jetzt für Ortsdienst, Gateway, Kette und Mitglieder: Der erste Pod des gezogenen Paars ist der kanonische einer Sitzung, und nur für ihn nimmt die Kette eine Zahlung an.
+- Probe: `relais::tests::paar_zulosen_waehlt_nur_paare_und_ist_kanonisch` (nur Paare, deterministisch, beide Paare kommen dran, ohne Paar der erste Pod, ohne Pod nichts).
+
+### v0.82.0 (2026-12-06): Lange Stücke bei getrennter Kenntnis (`myl-types` 0.82.0)
+
+- ⚑ **Fund 734 bis 736** (Nachtlauf vom 2026-12-05/06: 0 von 140 getrennten Fragen beantwortet): Eine Anfrage im Netz endet nach 30 Sekunden, ein Stück braucht im Pod oft Minuten, und Pod wie Gateway antworteten erst mit dem fertigen Stück.
+- `freigabe::STUECK_FRIST` (600 s): wie lange Shard und Knoten des Pods auf ein Stück warten, jetzt an einer Stelle (bisher nur im Pod, der Knoten wartete 45 s).
+- `freigabe::HALTEN_HOECHSTENS` (10 s, ein Drittel der Netzfrist): so lange hält eine Stelle eine Frage nach einem Stück, bevor sie `Laeuft` antwortet.
+- 📌 **Fund 742:** `Sitzungsstand::kanal_gateway`, angehängt: das Gateway des Kanals der Sitzung, falls einer eröffnet ist; daran sieht der Klient, dass sein Kanal in der Kette steht.
+- `Gatewayfrage::Abholen { anfrage }` und `Gatewayantwort::Laeuft { anfrage }`, angehängt; `relais::GATEWAY_NICHT_ERREICHT`, der Anfang der Absage des Knotens, wenn das Gateway im Netz nicht antwortete.
+- 📌 **Nachtrag (Fund 739):** In 0.81.0 enthalten, dort aber nicht beschrieben: `Relaisfrage::Gateway { gateway, frage }` mit `Gatewayfrage` (`Ankuendigung`, `Beginnen`, `Zahlen`) und `Gatewayantwort` (`Ankuendigung` samt Pipeline und Pod, `Stueck`, `Bezahlt`, `Abgelehnt`, `Nichts`), `Relaisantwort::Gateway`; ein Klient fragt ein Gateway über seinen eigenen Knoten.
 
 ### v0.81.0 (2026-12-05): Hashketten, Freigabe und Kanal für die getrennte Kenntnis (`myl-types` 0.81.0)
 

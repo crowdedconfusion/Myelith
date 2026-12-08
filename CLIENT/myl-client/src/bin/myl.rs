@@ -460,7 +460,7 @@ fn mining(args: &[String]) -> i32 {
 }
 
 /// ⚑ **`myl getrennt <wallet> --gateway <adresse> --artefakt <ordner>
-/// [--max-token N] [--credits N] [--epochen N] "<prompt>"`** (getrennte
+/// [--max-token N] [--credits N] [--epochen N] [--einstieg <miner>] "<prompt>"`** (getrennte
 /// Kenntnis, 2026-12-05): Das Gateway kennt dich, sieht aber nur
 /// Geheimtext; der Pod rechnet, kennt dich aber nicht. Beim ersten Mal wird
 /// ein Kanal zu dem Gateway eröffnet (`--credits`, Vorgabe 4 096), danach
@@ -479,14 +479,25 @@ fn getrennt(args: &[String]) -> i32 {
         let max_token: u32 = wert("--max-token").map(|t| t.parse()).transpose().map_err(|_| "--max-token: Zahl")?.unwrap_or(64);
         let credits: u64 = wert("--credits").map(|t| t.parse()).transpose().map_err(|_| "--credits: Zahl")?.unwrap_or(4_096);
         let epochen: u64 = wert("--epochen").map(|t| t.parse()).transpose().map_err(|_| "--epochen: Zahl")?.unwrap_or(40);
+        // ⚑ Den Einstieg selbst wählen (Entscheidung vom 2026-12-07): Den
+        //   kann das Gateway nicht lenken, er braucht keine frische Stimme.
+        let gewaehlt = match wert("--einstieg") {
+            Some(h) => {
+                let roh: Vec<u8> = (0..h.len() / 2).filter_map(|i| u8::from_str_radix(h.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+                Some(myl_types::ids::MinerId::new(<[u8; 32]>::try_from(roh.as_slice()).map_err(|_| "--einstieg: 64 Hexzeichen")?))
+            }
+            None => None,
+        };
         let l = leitung(args)?;
         let prompt_token = myl_client::getrennt::prompt_token_zaehlen(&artefakt, prompt)?;
         let w = myl_client::wallet::laden(name)?;
         let epoche_jetzt = l.kontostand(&w.adresse)?.epoche;
         let mut kanal = match myl_client::getrennt::Kanalablage::laden(&w.adresse, &gateway) {
+            // Ein abgelegter Kanal gilt nur, wenn er in der Kette steht (Fund 742).
             Some(k)
                 if k.verfall > epoche_jetzt
-                    && k.laenge.saturating_sub(k.offen) >= myl_types::inferenzauftrag::preis(prompt_token, u64::from(max_token)) =>
+                    && k.laenge.saturating_sub(k.offen) >= myl_types::inferenzauftrag::preis(prompt_token, u64::from(max_token))
+                    && myl_client::getrennt::kanal_steht(&l, k.sitzung, gateway) =>
             {
                 k
             }
@@ -496,13 +507,14 @@ fn getrennt(args: &[String]) -> i32 {
                 myl_client::getrennt::kanal_eroeffnen(&l, &w, gateway, credits, epochen)?
             }
         };
-        let e = myl_client::getrennt::frage_stellen(&l, &mut kanal, prompt, prompt_token, max_token)?;
+        let e = myl_client::getrennt::frage_stellen(&l, &mut kanal, prompt, prompt_token, max_token, gewaehlt)?;
         eprintln!(
-            "getrennt: {} Token in {} Stücken, {} Credits bezahlt, Pod {}, Abweichungen des Gateways {}, im Kanal noch {}",
+            "getrennt: {} Token in {} Stücken, {} Credits bezahlt, Pod {}, Übergaben {}, Abweichungen des Gateways {}, im Kanal noch {}",
             e.token,
             e.stuecke,
             e.gezahlt,
             e.pod,
+            e.uebergaben,
             e.abweichungen,
             kanal.laenge.saturating_sub(kanal.offen)
         );

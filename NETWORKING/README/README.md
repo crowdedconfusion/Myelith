@@ -1,7 +1,7 @@
 # NETWORKING: das Netz zwischen den Knoten (`myl-net`, `myl-siegel`)
 
-> **Version:** 0.33.0 (`myl-net` 0.30.3, `myl-siegel` 0.7.0)
-> **Datum:** 2026-12-05
+> **Version:** 0.37.0 (`myl-net` 0.33.0, `myl-siegel` 0.8.0)
+> **Datum:** 2026-12-08
 > **Status:** In Gebrauch im Knoten: Gegenstellen finden (Einstiegsliste,
 > Kademlia, mDNS, Adressen mit Namen), Gossip, das nur Geprüftes
 > weitergibt, ein Anfragekanal, Latenzmessung mit Attesten,
@@ -109,7 +109,53 @@ NETWORKING/
 
 ## Changelog
 
+### v0.37.0 (2026-12-08): Kompaktblöcke für volle Knoten (`myl-net` 0.33.0)
+
+- ⛔️ **Anlass (Punkt 4.1, zweiter Teil):** Der Eilweg allein trug nicht. Im zweiten langen Podlauf damit lief die Schlange des Eilwegs 398 Mal voll, 3 336 Nachrichten verworfen, drei Gabeln über 107 Blöcke, 274 s bis zur Spitze. Die vollen Schlangen lagen in den Laststufen und über alle Knoten verteilt: eine Frage der Bandbreite, nicht der Reihenfolge. Bei 40 Transaktionen je Sekunde zu rund 7,4 KB trägt ein Block rund 180 KB je Slot von 600 ms; beim Fluten an rund 13 Nachbarn braucht ein Erzeuger über 30 Mbit/s. Jede Transaktion ging ein zweites Mal über jede Leitung, nachdem sie schon als Transaktion gekommen war.
+- ⚑ **Neues Topic `/myelith/kompaktbloecke/1`** (`GossipTopic::Kompaktbloecke`, hinten angehängt): ein Block mit den Kennungen seiner Transaktionen statt der Transaktionen, über den Eilweg. Der Empfänger setzt ihn aus seinem Mempool zusammen und fragt nach dem Rest; die Form und das Zusammensetzen liegen im Knoten.
+  - **Rollen:** Volle Knoten abonnieren die Kompaktblöcke, nicht mehr `Blocks`; zustandslose Knoten weiter `Blocks` und nicht die Kompaktblöcke, denn sie haben keinen Mempool. Keiner beide, sonst kämen Blöcke doppelt.
+  - Die gehaltene Prüfung gilt auch hier (`urteil_folgt_spaeter`): Weitergereicht wird erst, was der Knoten zusammengesetzt und geprüft hat. Höchstgröße wie bei Blöcken.
+- ⛔️ **Drahtformat:** Ein voller Knoten ab 0.33.0 hört die vollen Blöcke eines älteren nicht mehr, und umgekehrt.
+- **Gemessen** in vier langen Podläufen mit 14 Knoten und Stufen bis 40 Transaktionen je Sekunde, gegen dieselben Angaben vor 4.1 und mit dem Eilweg allein: alle Knoten nach der Last in 1 bis 79 s an der Spitze (vorher 466 s, mit dem Eilweg allein 3 und 274 s), Zweigwechsel 6 bis 29 (150; 56 und 75), volle Schlangen auf dem Eilweg 0 bis 1 (231 und 398), auf dem gewöhnlichen Weg 3 bis 10 (254 und 282). Der Nachlauf der Stufe 40/s lag in drei Läufen bei 79 bis 86 ms, in einem bei 1,2 s. ⚠️ Offen bleibt Punkt 4.5: ein zurückgefallener Erzeuger, der auf seinem Zweig weiterbaut.
+- Proben: `der_eilweg_traegt_bloecke_und_konsensrunden` mit den Kompaktblöcken; `die_rollen_trennen_zeugen_und_transaktionen` prüft, dass jede Rolle Blöcke in genau einer Form abonniert.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. In `myl-siegel` (0.8.0) hat sich nur die Sperrdatei geändert.
+
+### v0.36.0 (2026-12-08): Der Eilweg, Blöcke und Konsensrunden in einer eigenen Gossipsub-Instanz (`myl-net` 0.32.0)
+
+- ⛔️ **Anlass (Punkt 4.1):** In libp2p-gossipsub 0.50.1 teilen sich Veröffentlichen und Weiterreichen je Verbindung eine Warteschlange ohne Vorrang. Unter Transaktionslast warteten Blöcke hinter Hunderten Transaktionen, und Weitergereichtes verfällt dort nach 1 s. 📌 Im Podlauf `lang-u1` fiel die Stufe 40/s auf den Epochenwechsel: 320 volle Warteschlangen in 50 s, die Erzeuger bauten im Takt weiter, eine Gabel über 120 Blöcke, alle Knoten erst nach 466 s wieder an der Spitze.
+- ⚑ **Der Eilweg** (`EILWEG_PROTOKOLL`, `/myelith/eilweg/1.1.0`): `MylBehaviour::eilweg` ist eine zweite Gossipsub-Instanz mit eigenem Protokollnamen, also je Verbindung eine eigene Warteschlange und ein eigener Strom. Der Multiplexer verteilt die Leitung zwischen beiden Strömen; ein Block wartet höchstens auf Blöcke und Stimmen. `GossipTopic::eilig` legt fest, was dort geht: Blöcke und Konsensrunden. Die Zeugen nicht, sie sind bei vollen Blöcken größer als der Block, und nur zustandslose Knoten brauchen sie.
+  - Gewählt gegen zwei andere Wege aus 4.1: Ein Vorrang in der Warteschlange hieße die Bibliothek ändern; Transaktionen nur anzukündigen und auf Nachfrage zu liefern kostet je Transaktion einen Umlauf und lässt Blöcke trotzdem hinter den Lieferungen warten. Eine zweite Instanz geht mit der Bibliothek, wie sie ist, und behält Mesh, Nachfrage über IHAVE und IWANT, Bewertung und die gehaltene Prüfung.
+  - ⚠️ Ein eigener Protokollname geht in 0.50.1 nur mit der Fassung 1.1, also ohne IDONTWANT (1.2) auf dem Eilweg; die Transaktionen behalten es auf dem gewöhnlichen Weg.
+  - `EILWEG_WARTESCHLANGE` = 64: bei 600 ms je Slot über 30 s an Blöcken samt Stimmen. Mehr Platz hielte nur Kopien, die verfallen, bevor sie hinausgehen.
+- ⛔️ **Drahtformat:** Ein Knoten ohne Eilweg hört die Blöcke und Stimmen eines Knotens mit Eilweg nicht, und umgekehrt. Die Topicnamen bleiben.
+- Jedes Topic nur auf seinem Weg: abonniert, veröffentlicht und beurteilt über die Instanz, die `gossip_fuer` nennt. Ein Topic auf dem falschen Weg wird dort verworfen und bewertet (`FremdesTopic`). `Pruefmarke::topic` trägt das Topic, damit das spätere Urteil die richtige Instanz erreicht. `Netzzustand` zählt Mesh je Topic auf seinem Weg und schlecht Bewertete auf beiden.
+- `NodeEvent::Langsam::eilweg`: ob die Schlange des Eilwegs voll war.
+- Proben: `der_eilweg_traegt_bloecke_und_konsensrunden`, `zwei_nodes_tauschen_ueber_den_eilweg_aus` (eine Konsensnachricht kommt über den Eilweg an und nicht über den gewöhnlichen Weg), `subscribe_all_abonniert_alle_topics` prüft jedes Topic auf genau einem Weg.
+
+### v0.35.0 (2026-12-08): Die Sendewarteschlange von Gossipsub einstellbar und sichtbar (`myl-net` 0.31.0)
+
+- 📌 In zwei Podläufen unter Last (`lang-d5`, `lang-d5b`) stieg der Speicher je Knoten von rund 400 MB auf 1,2 bis 1,4 GB, bis der OOM-Killer einen Knoten beendete. Gossipsub hält je Verbindung bis zu 5 000 Nachrichten zum Senden bereit (`connection_handler_queue_len`, Vorgabe von libp2p); die Grenze zählt Nachrichten, nicht Bytes. Bei Transaktionen von rund 7,4 KB und Blöcken bis 1 MB kann eine Gegenstelle, die langsam liest, so je Verbindung Hunderte MB binden. Ob das die Ursache ist, entscheidet ein Vergleich im Podlauf.
+- Neu: `NetConfig::gossip_warteschlange`, Vorgabe `GOSSIP_WARTESCHLANGE`; die Netzschicht reicht sie an Gossipsub weiter.
+- ⚑ **Vorgabe 500 statt 5 000.** Jede Warteschlange hält eine eigene Kopie; eine Gegenstelle, die langsam liest, ob überlastet oder mit Absicht, bindet je Verbindung bis zu so viele weitergeleitete Nachrichten. Gemessen im Podlauf `lang-d5c` (jeder zweite Miner mit 500): volle Warteschlangen an allen Knoten, auch mit 5 000; nach drei Laststufen im Mittel 404 MB mit 500 gegen 730 MB (bis 1 009 MB) mit 5 000. Was eine volle Warteschlange verwirft, käme ohnehin zu spät: Gossipsub verwirft Weitergeleitetes nach 1 s und Eigenes nach 5 s, sobald es an der Reihe wäre.
+- Neu: `NodeEvent::Langsam { peer, vorrang, uebrige }` aus `gossipsub::Event::SlowPeer`: Einer Gegenstelle konnten Nachrichten nicht in die Warteschlange gelegt werden, weil sie voll war. Bis hierher fiel das Ereignis unter `_ => {}` weg, und verworfene Nachrichten an langsame Gegenstellen blieben unsichtbar.
+
+### v0.34.0 (2026-12-07): Jede Kapsel unterschrieben, die Ableitung bindet die Abschrift (`myl-siegel` 0.8.0)
+
+- ⛔️ **Durchsicht der Sicherheit, S1:** Die Empfangsrichtung eines Kanals hing allein am statischen X25519-Austausch. Kapseln gegen einen öffentlichen Kapselpunkt kann jeder erzeugen; wer X25519 mit einem Quantenrechner bricht, kannte beide Eingänge der Ableitung und schrieb im Namen der Gegenstelle. Die Doku der `Kapsel` sagte, sie brauche keine Unterschrift; das galt für die Vertraulichkeit, nicht für die Herkunft.
+  - ⚑ Jeder `Epochenschluessel` trägt jetzt ein eigenes ML-DSA-87-Paar (`pruefschluessel`). `Gegenpunkte` und `Epochenankuendigung` führen den Prüfschlüssel, die Ankündigung unterschreibt seinen Fingerabdruck mit BLS und ML-DSA-87 des Konsensschlüssels.
+  - ⚑ **Warum ein Schlüssel je Epoche und nicht der Konsensschlüssel:** Der Shard ist ein eigener Prozess und zieht seinen Epochenschlüssel selbst; der Knoten verbürgt nur dessen Punkte (`fuer_punkte`). Den Konsensschlüssel bekommt der Shard nicht, und so soll es bleiben.
+  - Die Kapsel trägt eine Unterschrift im Kontext `myelith-kapsel` über Verfahren, Epoche, Pod, beide Endpunkte, die Abdrücke beider Punktsätze und das Chiffrat. `nimm_kapsel` prüft sie **vor** dem Entkapseln; eine fremde Kapsel kommt nicht einmal als Angebot herein (Fund 608 bleibt als zweite Linie).
+  - Gewählt nach der Literatur: Eine Kapsel gegen den statischen Schlüssel der Gegenstelle würde ebenfalls authentisieren, braucht aber einen Umlauf, den der einmalige Umschlag nicht hat. ML-DSA-87 ist schon im Haus (Ankündigung, Konsens) und kostet je Kanal eine Unterschrift und je neuer Kapsel eine Prüfung.
+- ⚑ **S6:** `richtungsschluessel` nimmt die Abschrift (SHA-256 über beide Punktsätze und das Chiffrat) in das `info`, `einweg::ableiten` den Abdruck des Punktsatzes des Empfängers. So bleibt der Kombinierer robust, wenn nur ein Zweig hält (Giacon, Heuer, Poettering, PKC 2018).
+- ⛔️ **Verfahren 4** für Kapsel, Kopf und Ankündigung, **Einweg-Umschlag 5**; 2 und 3 werden abgewiesen, nicht falsch gelesen. `3` war schon das Byte des Einweg-Umschlags und ist deshalb für den Kanal übersprungen.
+- `KAPSELRAHMEN_LEN` 1 673 → 6 300 Byte; eine Ankündigung wiegt rund 11 600 Byte (Deckel der Ortsleitung 12 288). Je Inferenzauftrag sind das zwei Umschläge, je 4 627 Byte mehr.
+- `myl-net` 0.30.4: Die Probe `ein_weiterleitendes_gateway_kann_nicht_mitlesen` nimmt die abgewiesene Unterschrift der Kapsel als dritten Ausgang; das Gateway scheitert jetzt schon dort.
+- Neu: `Gegenpunkte::aus_roh`, `Gegenpunkte::abdruck`, `Epochenschluessel::{pruefschluessel, gegenpunkte}`, `Sitzungen::gegenpunkte`; `fuer_punkte` nimmt `&Gegenpunkte`.
+- Proben: `ein_angreifer_mit_dem_x25519_geheimnis_schreibt_nicht_im_namen_der_gegenstelle` (mit Gegenprobe: Glaubt das Opfer dem Satz des Angreifers, liest es; der Schutz ruht auf der Bindung an die Ankündigung); die Abschrift steht im `info`; drei Proben, die eine gefälschte Kapsel als Angebot erwarteten, erwarten jetzt die abgewiesene Unterschrift.
+
 ### v0.33.0 (2026-12-05): Der Einweg-Umschlag mit anonymem Absender (`myl-siegel` 0.7.0)
+
+- 📌 **Nachtrag (2026-12-06, Fund 739):** Ebenfalls in 0.7.0 und bis dahin nicht beschrieben: `Epochenankuendigung::fuer_punkte` kündigt öffentliche Punkte an, deren Geheimnis woanders liegt (der Miner bürgt mit seiner Kennung für die Punkte seines Shards; Probe `der_miner_buergt_fuer_die_punkte_seines_shards`).
 
 - ⚑ **`einweg`** (Konzept getrennte Kenntnis vom 2026-12-05, Auftrag des Projektinhabers): `anfrage_schliessen` versiegelt für den Shard eines Pods (hybrid X25519 und ML-KEM-1024, Verfahren 3) ohne Schlüssel des Absenders; `anfrage_oeffnen` öffnet nur mit dem Epochenschlüssel des Pods. Der `Rueckweg` leitet sich aus der Anfrage und einer vom Pod gezogenen Antwortnonce ab; jedes Stück trägt Nummer und Endmarke authentisiert, `Antwortleser` nimmt nur die nächste Nummer und nach der Endmarke nichts mehr. `Sitzungen::einweg_oeffnen`.
 - Proben: hin und zurück; veränderte oder fremde Anfragen gehen nicht auf; Stücke nur der Reihe nach und nur die eigenen.

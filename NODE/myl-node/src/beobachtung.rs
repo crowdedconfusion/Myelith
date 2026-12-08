@@ -153,7 +153,7 @@ pub struct Beobachtungsstand {
     /// Eins, wenn die Kette genau dieses Konto als Auszahlungskonto führt.
     pub auszahlung_eingetragen: u64,
     /// ⚑ **Gebühren** (G1): der Grundpreis je Byte des nächsten Blocks, ...
-    pub grundpreis_je_byte: u64,
+    pub grundpreis_milli: u64,
     /// ... die Gebühren der laufenden Epoche ...
     pub gebuehren_epoche: u64,
     /// ... und der Topf der Validatoren.
@@ -549,7 +549,7 @@ pub fn als_prometheus(stand: &Beobachtungsstand, jetzt_ms: u64) -> String {
         ("myelith_konto_guthaben", "Guthaben des eigenen Kontos in der kleinsten Einheit.", "gauge", stand.konto_guthaben),
         ("myelith_auszahlung_guthaben", "Guthaben des Auszahlungskontos (--konto) in der kleinsten Einheit.", "gauge", stand.auszahlung_guthaben),
         ("myelith_auszahlung_eingetragen", "Eins, wenn die Kette dieses Konto als Auszahlungskonto fuehrt.", "gauge", stand.auszahlung_eingetragen),
-        ("myelith_grundpreis_je_byte", "Grundpreis je Byte des naechsten Blocks.", "gauge", stand.grundpreis_je_byte),
+        ("myelith_grundpreis_milli", "Grundpreis des naechsten Blocks je Gebuehreneinheit, in Tausendsteln.", "gauge", stand.grundpreis_milli),
         ("myelith_gebuehren_epoche", "Gebuehren der laufenden Epoche.", "gauge", stand.gebuehren_epoche),
         ("myelith_gebuehren_validatoren", "Topf der Validatoren aus den Gebuehren.", "gauge", stand.gebuehren_validatoren),
         ("myelith_treasury_guthaben", "Guthaben der Treasury.", "gauge", stand.treasury_guthaben),

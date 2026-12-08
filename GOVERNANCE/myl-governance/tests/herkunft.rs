@@ -105,7 +105,7 @@ fn herkunft(p: Parameter) -> (Herkunft, &'static str) {
         Redundanzfaktor => (Entschieden, "Kap. 4.4: r = 2"),
         Shardzahl => (Entschieden, "Kap. 4.1: k = 8"),
         Komiteegroesse => (Entschieden, "Design-Entscheidung 2026-08-13: 21"),
-        Blockzeit => (Entschieden, "Design-Entscheidung 2026-08-13: 2 s"),
+        Blockzeit => (Entschieden, "Entscheidung 2026-12-07: 6 s"),
         Streitfrist => (Entschieden, "Design-Entscheidung 2026-08-13: 7 Tage"),
         Epochenlaenge => (Entschieden, "Anhang B.1: eine Stunde"),
         Kopfgeldanteil => (Entschieden, "Anhang B.3: b = 30 Prozent"),

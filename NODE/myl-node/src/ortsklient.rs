@@ -43,6 +43,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// der Knoten rechnete für einen Papierkorb.
 pub const FRIST: Duration = Duration::from_secs(45);
 
+/// ⚑ Die Frist für ein Stück einer anonymen Antwort: die des Shards
+/// ([`myl_types::freigabe::STUECK_FRIST`]) und 15 Sekunden für seine Absage.
+/// Wie bei der Tür (Fund 650) gilt: Über einen Pod aus Knoten mit Latenz
+/// braucht schon das erste Stück oft länger als [`FRIST`] (Fund 736).
+pub const STUECKFRIST: Duration = Duration::from_secs(myl_types::freigabe::STUECK_FRIST.as_secs() + 15);
+
 /// Wie lange ein Auftrag von der **eigenen Tür** rechnen darf.
 ///
 /// 📌 **Fund 650 (2026-10-26):** Über einen Pod aus Knoten mit Latenz
@@ -118,6 +124,14 @@ impl Ortsanschluss {
     /// mit [`LAUF_HOECHSTENS`] (Fund 727).
     pub async fn frage_fuer_einen_lauf(&self, frage: &Ortsfrage) -> Option<Ortsantwort> {
         self.frage_mit_frist(frage, LAUF_HOECHSTENS).await
+    }
+
+    /// ⚑ **Ein Stück einer anonymen Antwort** (Fund 736): so lange, wie der
+    /// Shard selbst darauf wartet, und etwas mehr, damit seine Absage noch
+    /// ankommt. Bis zum 2026-12-06 galt hier [`FRIST`], und jede Anfrage,
+    /// deren erstes Stück länger als 45 Sekunden brauchte, war verloren.
+    pub async fn frage_fuer_ein_stueck(&self, frage: &Ortsfrage) -> Option<Ortsantwort> {
+        self.frage_mit_frist(frage, STUECKFRIST).await
     }
 
     /// Wie [`Self::frage`], mit einer anderen Frist.

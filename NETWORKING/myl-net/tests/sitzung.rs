@@ -410,10 +410,15 @@ async fn ein_weiterleitendes_gateway_kann_nicht_mitlesen() {
             },
             Err(fehler) => Err(fehler),
         };
+        // ⚑ Seit Verfahren 4 (myl-siegel 0.8.0) scheitert es schon an der
+        //   Unterschrift der Kapsel: Sie deckt den Punktsatz des Shards, und
+        //   das Gateway prüft gegen seinen eigenen.
         assert!(
             matches!(
                 ergebnis,
-                Err(SitzungsFehler::KapselPasstNicht) | Err(SitzungsFehler::TagStimmtNicht)
+                Err(SitzungsFehler::KapselPasstNicht)
+                    | Err(SitzungsFehler::SignaturStimmtNicht)
+                    | Err(SitzungsFehler::TagStimmtNicht)
             ),
             "das Gateway konnte lesen: {ergebnis:?}"
         );

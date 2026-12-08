@@ -147,6 +147,9 @@ const ZWECK_ZEITPROBE: u64 = 1;
 /// Der Zweck eines Differenzbeweises an die Koordinatoren (mit Vorrang,
 /// ohne Relais dahinter).
 const ZWECK_DIFFERENZ: u64 = 2;
+/// ⚑ Die Nachforderung fehlender Teile eines Kompaktblocks (NETWORKING 4.1):
+/// Scheitert sie, wartet der Block nicht weiter.
+const ZWECK_KOMPAKT: u64 = 3;
 /// ⚑ **Der Zweck einer Relaisanfrage** (Fund 721): das oberste Bit und die
 /// Kennung des Relais. 📌 Im Auftragslauf vom 2026-11-24 scheiterte eine
 /// Anfrage an den Lügner, und der Knoten brach **alle** offenen Relais zu
@@ -162,6 +165,13 @@ fn zweck_des_relais(kennung: u64) -> u64 {
 /// Kenntnis): das zweithöchste Bit und die Kennung; die Antwort trägt keine
 /// eigene Kennung und wird allein über den Zweck zugeordnet.
 const ZWECK_GATEWAY: u64 = 1 << 62;
+/// ⚑ **Der Zweck einer Weiterreichung des Gateways an einen Pod** (Rolle
+/// `gateway`, 2026-12-06): mit Vorrang wie für den eigenen Pod (Fund 720),
+/// und Antwort wie Fehlschlag sind zuzuordnen. 📌 Bis dahin ging jede
+/// Antwort jeder Gegenstelle erst durch das Gateway (ein `Nichts` auf eine
+/// Blockanfrage konnte als Antwort auf eine Ankündigung gelten), und ein
+/// Fehlschlag zum Pod liess den Nutzer in sein eigenes Zeitlimit laufen.
+const ZWECK_GATEWAY_POD: u64 = 1 << 61;
 /// So viele Anfechter offener Streitfälle bekommen bei einem Validator
 /// Vorrang in den Verbindungsgrenzen.
 const VORRANG_SCHIED_HOECHSTENS: usize = 16;
@@ -182,7 +192,18 @@ const UHR_SPIELRAUM_MS: u64 = 1_000;
 /// schaut; reicht das nicht, schaut sie doppelt so weit.
 const ZWEIG_BLICK: u64 = 16;
 /// So lange darf eine Zweigsuche auf ihre Antwort warten.
-const ZWEIG_WARTEN: std::time::Duration = std::time::Duration::from_secs(10);
+///
+/// ⛔️ **Die Antwortfrist und ein Spielraum, nicht 10 s** (Podlauf
+/// `lang-s4c`, 2026-12-07). 📌 Die 10 s stammen vom 2026-11-04, als eine
+/// Lieferung klein war. Seit dem 2026-12-04 trägt sie bis zu
+/// [`crate::nachschub::LIEFERUNG_HOECHSTENS_BYTES`], bemessen auf rund sechs
+/// Sekunden über die schlechteste Leitung und auf die Antwortfrist des
+/// gewöhnlichen Nachholens. Unter der Flut der Schiedsrunde dauerte eine
+/// Runde der Suche 5 bis 8 s, eine ging über 10 s, und die Suche begann von
+/// vorn; das Gateway kam nie zurück. Der Transport meldet eine verlorene
+/// Anfrage nach [`myl_net::anfrage::ANFRAGEFRIST`] selbst; diese Frist ist
+/// nur der Rückhalt dahinter.
+const ZWEIG_WARTEN: std::time::Duration = myl_net::anfrage::ANFRAGEFRIST.saturating_add(std::time::Duration::from_secs(5));
 /// ⚑ So viel darf eine Zweigsuche halten (7.7a, 2026-11-05): Seit sie bis
 /// zum endgültigen Prüfpunkt sucht, gibt es keine feste Tiefe mehr, und ein
 /// Block hat bis zu 2 MiB.
@@ -239,14 +260,14 @@ fn erzeugerliste_aus(kette: &crate::kette::Kette, liste: &crate::validator::Erze
 /// ([`Knoten::aufholen_steht_aus`]). Fünf: Laufen drei von vier gleich
 /// schweren Validatoren, bleibt ein Slot mit Wahrscheinlichkeit ein Viertel
 /// ohne fremden Block, fünf in Folge mit rund einem Promille; im Testnetz
-/// kostet das zehn Sekunden nach einem Neustart.
+/// kostet das dreissig Sekunden nach einem Neustart.
 pub const AUFHOLEN_SLOTS: u64 = 5;
 
 /// ⚑ Wie lange ein Knoten nach dem ersten Kontakt hoechstens wartet, auch
-/// wenn er den gehoerten Kopf nicht erreicht: 150 Slots, ein Abstand der
-/// Pruefpunkte (im Testnetz fuenf Minuten). Danach erzeugt er; eine
-/// haengende Behauptung setzt ihn so nie dauerhaft aus.
-pub const AUFHOLEN_HOECHSTENS_SLOTS: u64 = 150;
+/// wenn er den gehoerten Kopf nicht erreicht: ein Abstand der Pruefpunkte
+/// (im Testnetz fuenf Minuten). Danach erzeugt er; eine haengende
+/// Behauptung setzt ihn so nie dauerhaft aus.
+pub const AUFHOLEN_HOECHSTENS_SLOTS: u64 = myl_consensus::pruefpunkt::BLOECKE_JE_PRUEFPUNKT;
 
 /// Der Stand des Aufholens nach dem Start.
 #[derive(Debug, Default)]
@@ -332,6 +353,9 @@ pub struct Knoten {
     /// zuletzt gesetzte Anteil der Schiedsrunde (Anfechter offener
     /// Streitfälle, nur für Validatoren).
     vorrang_pods: Vec<libp2p::PeerId>,
+    /// ⚑ **Die eigenen Pods je Epoche** (Fund 746), für die laufende und die
+    /// vorige: Nur Sitzungen ihrer Paare reicht der Knoten an den Shard.
+    eigene_pods: std::collections::BTreeMap<u64, Vec<u32>>,
     vorrang_schied: Vec<libp2p::PeerId>,
     /// Die Befragten der letzten eigenen Stichprobe (Fund 681).
     vorrang_stichprobe: Vec<libp2p::PeerId>,
@@ -445,6 +469,10 @@ pub struct Knoten {
     inferenz_zaehler: Arc<Inferenzzaehler>,
     /// ⚑ Getrennte Kenntnis: die anonymen Aufträge an den Pod dieses Knotens.
     anonymdienst: crate::anonymdienst::Anonymdienst,
+    /// ⚑ **Stücke anonymer Antworten zwischen Frage und Abholen**, je
+    /// Gegenstelle und Anfrage (Fund 734); geteilt mit den Aufgaben, die auf
+    /// den Shard warten.
+    haltestelle: Haltestellen,
     /// ⚑ Getrennte Kenntnis, Rolle `gateway` (Abwägung Gatewayort): die
     /// Vermittlung für fremde Nutzer; nur auf einem Gatewayknoten.
     gatewaydienst: Option<crate::gatewaydienst::Gatewaydienst>,
@@ -645,9 +673,15 @@ pub struct Knoten {
     /// Grösse und die bisher gekommenen Bytes, höchstens
     /// [`SCHIEDSTEILE_ZUGLEICH`] Fälle zugleich.
     schied_teile: std::collections::BTreeMap<(u64, myl_types::ids::PodId, u32), crate::nachschub::Belegstuecke>,
-    /// Der zuletzt in Stücken ausgelieferte eigene Beleg, als Bytes mit
-    /// Abdruck, damit nicht jedes Stück den ganzen neu serialisiert.
-    schied_ausgabe: Option<(Fall, Arc<Vec<u8>>)>,
+    /// Die zuletzt in Stücken ausgelieferten eigenen Belege, als Bytes,
+    /// damit nicht jedes Stück den ganzen neu serialisiert; zusammen
+    /// höchstens [`VERLAUFAUSGABE_HOECHSTENS_BYTES`], der älteste fällt.
+    /// 📌 **Podlauf `lang-s4b`** (2026-12-07): Hier stand nur einer. Fragten
+    /// die Abstimmenden reihum nach verschiedenen Segmenten, serialisierte
+    /// das Mitglied jeden Beleg (rund 3 MB) für jedes Stück neu, 3487-mal
+    /// in fünf Minuten, in der Schleife, die auch die Kette führt; es fiel
+    /// 600 Blöcke zurück.
+    schied_ausgabe: std::collections::VecDeque<(Fall, Arc<Vec<u8>>)>,
     /// ⚑ **Verläufe in Stücken** (T6, 2026-11-05): je Fall und Gegenstelle,
     /// denn jedes Mitglied der Besetzung antwortet; höchstens
     /// [`VERLAUFTEILE_ZUGLEICH`] zugleich.
@@ -750,9 +784,18 @@ pub struct Knoten {
     tx_zaehler: TxZaehler,
     /// Transaktionen aus dem Gossip, die auf die Stapelprüfung warten.
     tx_puffer: Vec<(myl_consensus::block::Transaktion, Option<myl_net::Pruefmarke>)>,
+    /// ⚑ Die zuletzt zusammengesetzten oder gebauten Bloecke, zum
+    /// Nachliefern fehlender Teile (NETWORKING 4.1, [`crate::kompakt`]).
+    kompakt_teile: crate::kompakt::Teilspeicher,
+    /// Kompaktbloecke, die auf fehlende Teile warten.
+    kompakt_wartend: crate::kompakt::Wartende,
     /// ⚑ Wie viele Stapel zugleich geprüft werden (A47).
     tx_plaetze: Plaetze,
     tx_puffer_seit: std::time::Instant,
+    /// ⚑ Für Wallets angenommene Transaktionen, zum erneuten Senden
+    /// ([`crate::nachsenden`], 2026-12-08), und wann zuletzt eine Runde lief.
+    nachsenden: crate::nachsenden::Nachsenden,
+    nachsenden_zuletzt: std::time::Instant,
     tx_geprueft: tokio::sync::mpsc::UnboundedReceiver<Vec<myl_consensus::block::GepruefteTransaktion>>,
     tx_geprueft_kanal: tokio::sync::mpsc::UnboundedSender<Vec<myl_consensus::block::GepruefteTransaktion>>,
     relais_geprueft: tokio::sync::mpsc::UnboundedReceiver<RelaisGeprueft>,
@@ -953,6 +996,10 @@ struct Zweigsuche {
     bytes: usize,
     /// Seit wann die Anfrage läuft; `None`, solange sie noch nicht ging.
     angefragt: Option<std::time::Instant>,
+    /// ⚑ Ob die nächste Anfrage der Wegweiser ist
+    /// ([`Nachforderung::Wegweiser`]): zuerst ja; danach, und wenn die
+    /// Gegenstelle ihn nicht kennt, ganze Blöcke ab `ab`.
+    wegweiser: bool,
 }
 
 /// Eine laufende Nachforderung: bei wem, welcher Bereich, seit wann.
@@ -1718,6 +1765,7 @@ impl Knoten {
             relaisauftraege,
             vorrang: None,
             vorrang_pods: Vec::new(),
+            eigene_pods: std::collections::BTreeMap::new(),
             vorrang_schied: Vec::new(),
             vorrang_stichprobe: Vec::new(),
             _relais_tx: relais_tx,
@@ -1741,6 +1789,7 @@ impl Knoten {
             ortsanschluss,
             inferenz_zaehler: Arc::new(Inferenzzaehler::default()),
             anonymdienst: Default::default(),
+            haltestelle: Default::default(),
             gatewaydienst: if ist_gateway {
                 kontoschluessel.as_ref().and_then(|k| crate::gatewaydienst::Gatewaydienst::neu(k.bund()))
             } else {
@@ -1769,7 +1818,7 @@ impl Knoten {
             schiedsbelege: std::collections::BTreeMap::new(),
             schied_angefragt: std::collections::BTreeMap::new(),
             schied_teile: std::collections::BTreeMap::new(),
-            schied_ausgabe: None,
+            schied_ausgabe: std::collections::VecDeque::new(),
             verlauf_teile: std::collections::HashMap::new(),
             verlauf_ausgabe: std::collections::VecDeque::new(),
             ablage_teile: std::collections::HashMap::new(),
@@ -1804,8 +1853,12 @@ impl Knoten {
             groessen_epoche: None,
             tx_zaehler: TxZaehler::default(),
             tx_puffer: Vec::new(),
+            kompakt_teile: Default::default(),
+            kompakt_wartend: Default::default(),
             tx_plaetze: Plaetze::neu(TX_PRUEFUNGEN_ZUGLEICH),
             tx_puffer_seit: std::time::Instant::now(),
+            nachsenden: Default::default(),
+            nachsenden_zuletzt: std::time::Instant::now(),
             tx_geprueft: tx_geprueft_rx,
             tx_geprueft_kanal: tx_geprueft_tx,
             relais_geprueft: relais_geprueft_rx,
@@ -2318,6 +2371,29 @@ impl Knoten {
         ok
     }
 
+    /// ⚑ **Ein Block geht zweimal hinaus** (NETWORKING 4.1): kompakt an die
+    /// vollen Knoten ([`GossipTopic::Kompaktbloecke`]), voll an die
+    /// zustandslosen ([`GossipTopic::Blocks`]), und er kommt in den
+    /// Teilspeicher, damit der Knoten Fehlendes nachliefern kann. Der
+    /// Eintrag `gesendet` steht fuer die kompakte Form; die volle geht ohne
+    /// Eintrag, denn ohne zustandslose Abnehmer scheitert sie jedes Mal, und
+    /// das ist kein Befund. `true`, wenn eine der beiden hinausging.
+    pub async fn block_verbreiten(&mut self, daten: Vec<u8>) -> bool {
+        let Ok(block) = borsh::from_slice::<myl_consensus::block::Block>(&daten) else {
+            return self.veroeffentliche(GossipTopic::Blocks, daten).await;
+        };
+        let kompakt = crate::kompakt::Kompaktblock::aus_block(&block);
+        self.kompakt_teile.merken(kompakt.hash, block);
+        let kompakt_ok = match kompakt.als_bytes() {
+            Some(k) => self.veroeffentliche(GossipTopic::Kompaktbloecke, k).await,
+            None => false,
+        };
+        let (tx, rx) = oneshot::channel();
+        let voll_ok = self.kommandos.send(NodeCommand::Publish { topic: GossipTopic::Blocks, data: daten, result: Some(tx) }).is_ok()
+            && rx.await.unwrap_or(false);
+        kompakt_ok || voll_ok
+    }
+
     /// Verarbeitet Ereignisse, bis `dauer` abgelaufen ist.
     ///
     /// Getrennt von [`Self::laufen`], damit Tests den Knoten für eine
@@ -2434,6 +2510,8 @@ impl Knoten {
                 Weckruf::Frist => {}
             }
             self.tx_puffer_pflegen();
+            self.nachsenden_pflegen();
+            self.kompakt_ablaufen();
         }
     }
 
@@ -2495,14 +2573,17 @@ impl Knoten {
     /// ⚑ **Ein anonymer Auftrag eines Gateways** (getrennte Kenntnis,
     /// 2026-12-05): gegen die Kette geprüft ([`crate::anonymdienst`]), dann
     /// an den eigenen Shard; die Antwort (das erste Stück oder die
-    /// Ablehnung) geht aus einer eigenen Aufgabe über dieselbe Marke.
-    fn anonym_starten(&mut self, marke: u64, a: myl_types::freigabe::Anonymauftrag) -> Option<(Nachlieferung, usize)> {
+    /// Ablehnung) geht aus einer eigenen Aufgabe über dieselbe Marke, oder
+    /// nach [`myl_types::freigabe::HALTEN_HOECHSTENS`] `Laeuft`, und das
+    /// Stück liegt in der [`crate::haltestelle`] zum Abholen (Fund 734).
+    fn anonym_starten(&mut self, von: libp2p::PeerId, marke: u64, a: myl_types::freigabe::Anonymauftrag) -> Option<(Nachlieferung, usize)> {
         let sitzung = a.auftrag.sitzung;
         let gateway = a.freigabe.zusage.gateway;
         let abgelehnt = || Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung }), 0));
         let schluessel = myl_ledger::getrennt::gateway(self.kette.zustand(), &gateway).map(|g| g.schluessel);
         let deckung = myl_ledger::getrennt::deckung(self.kette.zustand(), &gateway);
-        if let Err(grund) = self.anonymdienst.annehmen(&a, schluessel.as_ref(), deckung, self.kette.zustand().epoch.0) {
+        let kanonisch = myl_ledger::getrennt::kanonischer_pod(self.kette.zustand(), a.freigabe.zusage.epoche.0, sitzung);
+        if let Err(grund) = self.anonymdienst.annehmen(&a, schluessel.as_ref(), deckung, self.kette.zustand().epoch.0, kanonisch) {
             self.protokoll.schreibe(Eintrag::neu("anonym_abgewiesen").zahl("anfrage", sitzung as i64).text("grund", format!("{grund:?}")));
             return abgelehnt();
         }
@@ -2510,19 +2591,75 @@ impl Knoten {
             self.anonymdienst.verwerfen(&gateway, sitzung);
             return abgelehnt();
         };
-        let (sender, dienst) = (self.kommandos.clone(), self.anonymdienst.clone());
-        let frage = myl_types::ortsleitung::Ortsfrage::AnonymStarten { auftrag: a.auftrag, prompt_token: a.prompt_token };
-        tokio::spawn(async move {
-            let antwort = anonym_antwort(anschluss.frage(&frage).await, &dienst, &gateway, sitzung);
-            if let Some(bytes) = antwort.als_bytes() {
-                let _ = sender.send(NodeCommand::Antwort { marke, daten: bytes });
-            }
-        });
+        // ⚑ D5: Pod und Epoche der Zusage gehen mit; der Shard rechnet nur
+        //   für sie.
+        let (pod, epoche) = (a.freigabe.zusage.pod, a.freigabe.zusage.epoche.0);
+        let frage = myl_types::ortsleitung::Ortsfrage::AnonymStarten { auftrag: a.auftrag, prompt_token: a.prompt_token, pod, epoche };
+        self.anonym_rechnen(von, marke, anschluss, frage, gateway, sitzung);
         None
     }
 
+    /// Öffnet den Platz und lässt den Shard rechnen (Start und Weiter).
+    fn anonym_rechnen(
+        &mut self,
+        von: libp2p::PeerId,
+        marke: u64,
+        anschluss: crate::ortsklient::Ortsanschluss,
+        frage: myl_types::ortsleitung::Ortsfrage,
+        gateway: myl_types::ids::Address,
+        sitzung: u64,
+    ) {
+        let platz = (von, sitzung);
+        if let Ok(mut h) = self.haltestelle.lock() {
+            h.oeffnen(platz, marke);
+        }
+        let (sender, dienst, halte) = (self.kommandos.clone(), self.anonymdienst.clone(), self.haltestelle.clone());
+        tokio::spawn(async move {
+            let lauf = anschluss.frage_fuer_ein_stueck(&frage);
+            tokio::pin!(lauf);
+            let antwort = tokio::select! {
+                a = &mut lauf => a,
+                _ = tokio::time::sleep(myl_types::freigabe::HALTEN_HOECHSTENS) => {
+                    laeuft_melden(&halte, &sender, platz, marke);
+                    lauf.await
+                }
+            };
+            let antwort = anonym_antwort(antwort, &dienst, &gateway, sitzung);
+            let bereit = halte.lock().ok().and_then(|mut h| h.fertig(&platz, antwort));
+            if let Some((m, l)) = bereit {
+                if let Some(bytes) = l.als_bytes() {
+                    let _ = sender.send(NodeCommand::Antwort { marke: m, daten: bytes });
+                }
+            }
+        });
+    }
+
+    /// ⚑ **Ein Gateway holt nach** (Fund 734): das liegende Stück sofort,
+    /// sonst wartet die Marke höchstens
+    /// [`myl_types::freigabe::HALTEN_HOECHSTENS`]. Ein unbekannter Platz
+    /// (fremde Gegenstelle, vergessen) ist abgelehnt.
+    fn anonym_abholen(&mut self, von: libp2p::PeerId, marke: u64, anfrage: u64) -> Option<(Nachlieferung, usize)> {
+        use crate::haltestelle::Abholung;
+        let platz = (von, anfrage);
+        let abholung = self.haltestelle.lock().map(|mut h| h.abholen(&platz, marke)).unwrap_or(Abholung::Unbekannt);
+        match abholung {
+            Abholung::Sofort(l) => Some((l, 0)),
+            Abholung::Unbekannt => {
+                Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung: anfrage }), 0))
+            }
+            Abholung::Warten => {
+                let (sender, halte) = (self.kommandos.clone(), self.haltestelle.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(myl_types::freigabe::HALTEN_HOECHSTENS).await;
+                    laeuft_melden(&halte, &sender, platz, marke);
+                });
+                None
+            }
+        }
+    }
+
     /// Das nächste Stück eines anonymen Auftrags, die davor bezahlt.
-    fn anonym_weiter(&mut self, marke: u64, w: myl_types::freigabe::Weiterauftrag) -> Option<(Nachlieferung, usize)> {
+    fn anonym_weiter(&mut self, von: libp2p::PeerId, marke: u64, w: myl_types::freigabe::Weiterauftrag) -> Option<(Nachlieferung, usize)> {
         let (gateway, sitzung) = (w.gateway, w.anfrage);
         let deckung = myl_ledger::getrennt::deckung(self.kette.zustand(), &gateway);
         if let Err(grund) = self.anonymdienst.weiter(&w, deckung) {
@@ -2532,36 +2669,39 @@ impl Knoten {
         let Some(anschluss) = self.ortsanschluss.clone() else {
             return Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung }), 0));
         };
-        let (sender, dienst) = (self.kommandos.clone(), self.anonymdienst.clone());
         let frage = myl_types::ortsleitung::Ortsfrage::AnonymWeiter { sitzung, nummer: w.nummer };
-        tokio::spawn(async move {
-            let antwort = anonym_antwort(anschluss.frage(&frage).await, &dienst, &gateway, sitzung);
-            if let Some(bytes) = antwort.als_bytes() {
-                let _ = sender.send(NodeCommand::Antwort { marke, daten: bytes });
-            }
-        });
+        self.anonym_rechnen(von, marke, anschluss, frage, gateway, sitzung);
         None
     }
 
     /// ⚑ **Rolle `gateway`: ein Nutzer beginnt eine Anfrage.** Geprüft und
     /// weitergereicht im [`crate::gatewaydienst`]; die Antwort kommt, wenn der
     /// Pod antwortet ([`Self::gateway_vom_pod`]).
-    fn getrennt_beginnen(&mut self, marke: u64, g: myl_types::freigabe::Getrenntauftrag) -> Option<(Nachlieferung, usize)> {
+    fn getrennt_beginnen(&mut self, von: libp2p::PeerId, marke: u64, g: myl_types::freigabe::Getrenntauftrag) -> Option<(Nachlieferung, usize)> {
         let anfrage = g.auftrag.sitzung;
         let mut start = [0u8; 32];
         if self.gatewaydienst.is_none() || getrandom::fill(&mut start).is_err() {
             return Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung: anfrage }), 0));
         }
-        let schritt = self.gatewaydienst.as_mut().map(|d| d.beginnen(self.kette.zustand(), marke, g, start))?;
+        let schritt = self.gatewaydienst.as_mut().map(|d| d.beginnen(self.kette.zustand(), von, marke, g, start))?;
         self.gateway_schritt(anfrage, schritt)
     }
 
     /// Rolle `gateway`: ein Nutzer zahlt das gelesene Stück.
-    fn getrennt_zahlen(&mut self, marke: u64, anfrage: u64, index: u64, glied: &myl_types::Hash) -> Option<(Nachlieferung, usize)> {
+    fn getrennt_zahlen(&mut self, von: libp2p::PeerId, marke: u64, anfrage: u64, index: u64, glied: &myl_types::Hash) -> Option<(Nachlieferung, usize)> {
         let Some(d) = self.gatewaydienst.as_mut() else {
             return Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung: anfrage }), 0));
         };
-        let schritt = d.zahlen(marke, anfrage, index, glied);
+        let schritt = d.zahlen(von, marke, anfrage, index, glied);
+        self.gateway_schritt(anfrage, schritt)
+    }
+
+    /// Rolle `gateway`: ein Nutzer holt nach (Fund 735).
+    fn getrennt_abholen(&mut self, von: libp2p::PeerId, marke: u64, anfrage: u64) -> Option<(Nachlieferung, usize)> {
+        let Some(d) = self.gatewaydienst.as_mut() else {
+            return Some((Nachlieferung::Inferenz(myl_types::inferenzauftrag::Inferenzantwort::Abgelehnt { sitzung: anfrage }), 0));
+        };
+        let schritt = d.abholen(von, marke, anfrage);
         self.gateway_schritt(anfrage, schritt)
     }
 
@@ -2574,7 +2714,10 @@ impl Knoten {
             }
             crate::gatewaydienst::Schritt::Warten => None,
             crate::gatewaydienst::Schritt::AnPod { an, n } => {
-                if self.anfrage_senden(an, &n) {
+                let gesendet = n
+                    .als_bytes()
+                    .is_some_and(|daten| self.kommandos.send(NodeCommand::AnfrageVorrang { an, daten, zweck: ZWECK_GATEWAY_POD }).is_ok());
+                if gesendet {
                     self.protokoll.schreibe(Eintrag::neu("gateway_weitergereicht").zahl("anfrage", anfrage as i64).text("an", an.to_string()));
                     None
                 } else {
@@ -2617,6 +2760,7 @@ impl Knoten {
             Some(Nachlieferung::PodAnkuendigung { ankuendigung, pipeline, pod }) => Gatewayantwort::Ankuendigung { ankuendigung, pipeline, pod },
             Some(Nachlieferung::Stueck(s)) => Gatewayantwort::Stueck(s),
             Some(Nachlieferung::Bezahlt { anfrage }) => Gatewayantwort::Bezahlt { anfrage },
+            Some(Nachlieferung::Laeuft { anfrage }) => Gatewayantwort::Laeuft { anfrage },
             Some(Nachlieferung::Inferenz(_)) => Gatewayantwort::Abgelehnt,
             _ => Gatewayantwort::Nichts,
         };
@@ -2638,7 +2782,11 @@ impl Knoten {
         if let Some((e, punkte, pipeline)) = fertig {
             if e == epoche && self.shardankuendigung.as_ref().is_none_or(|(x, _, _)| *x != e) {
                 if let Ok(bytes) = k.shardankuendigung(myl_types::ids::EpochId(e), &punkte) {
-                    self.protokoll.schreibe(Eintrag::neu("shard_angekuendigt").zahl("epoche", e as i64));
+                    // Mit der eigenen Kennung: Ein Nutzer, der diesen Einstieg
+                    // selbst wählt (`myl getrennt --einstieg`), braucht sie.
+                    self.protokoll.schreibe(
+                        Eintrag::neu("shard_angekuendigt").zahl("epoche", e as i64).text("kennung", hex::encode(k.kennung().as_bytes())),
+                    );
                     self.shardankuendigung = Some((e, bytes, pipeline));
                 }
             }
@@ -2659,15 +2807,11 @@ impl Knoten {
             if !matches!(anschluss.frage(&Ortsfrage::Ankuendigung(bytes)).await, Some(Ortsantwort::Angenommen)) {
                 return;
             }
-            let Some(Ortsantwort::Gegenstelle { punkt, kapselpunkt, .. }) = anschluss.frage(&Ortsfrage::Gegenstelle).await else {
+            let Some(Ortsantwort::Gegenstelle { punkt, kapselpunkt, pruefschluessel, .. }) = anschluss.frage(&Ortsfrage::Gegenstelle).await else {
                 return;
             };
-            let Ok(roh) = <[u8; myl_siegel::KAPSELPUNKT_LEN]>::try_from(kapselpunkt) else {
+            let Some(punkte) = myl_siegel::Gegenpunkte::aus_roh(punkt, &kapselpunkt, &pruefschluessel) else {
                 return;
-            };
-            let punkte = myl_siegel::Gegenpunkte {
-                punkt: myl_siegel::Epochenpunkt::aus_bytes(punkt),
-                kapselpunkt: myl_siegel::Kapselpunkt::aus_bytes(roh),
             };
             let Some(Ortsantwort::Lebenszeichen { pipeline, .. }) = anschluss.frage(&Ortsfrage::Lebenszeichen).await else {
                 return;
@@ -2753,11 +2897,23 @@ impl Knoten {
 
     /// ⚑ **Belegt fertige anonyme Aufträge** auf der Kette
     /// (`FreigabeBelegen`): Die Gegenrechnung braucht die Seite des Pods.
+    ///
+    /// ⚑ **In Stufen vom schon Belegten aus** (Entscheidung vom 2026-12-07):
+    /// Die Kette prüft je Anweisung höchstens
+    /// [`myl_types::kanal::ABRECHNUNG_SCHRITTE_HOECHSTENS`] Glieder; ein
+    /// langer Auftrag geht in mehreren Anweisungen mit aufeinanderfolgenden
+    /// Nonces, jede mit dem Ende der vorigen als `von`.
     fn anonym_belegen(&mut self) {
         for (freigabe, index, glied) in self.anonymdienst.zu_belegen() {
-            let anfrage = freigabe.zusage.anfrage;
-            if let Some(tx) = self.netz_tx(myl_consensus::block::Anweisung::FreigabeBelegen { freigabe, index, glied }) {
-                self.protokoll.schreibe(Eintrag::neu("freigabe_belegt").zahl("anfrage", anfrage as i64).zahl("index", index as i64));
+            let z = &freigabe.zusage;
+            let anfrage = z.anfrage;
+            let vorher = self.kette.zustand().getrennt.belegt.get(&(z.gateway, anfrage)).map_or(0, |(_, i, _)| *i);
+            for (von, bis, g) in myl_types::hashkette::stufen(vorher, (index, &glied), myl_types::kanal::ABRECHNUNG_SCHRITTE_HOECHSTENS) {
+                let a = myl_consensus::block::Anweisung::FreigabeBelegen { freigabe: freigabe.clone(), von, index: bis, glied: g };
+                let Some(tx) = self.netz_tx(a) else {
+                    break;
+                };
+                self.protokoll.schreibe(Eintrag::neu("freigabe_belegt").zahl("anfrage", anfrage as i64).zahl("index", bis as i64));
                 self.tx_verbreiten(tx);
             }
         }
@@ -2960,7 +3116,7 @@ impl Knoten {
     async fn zurueckgehaltene_freigeben(&mut self) {
         #[cfg(feature = "konsensrollen")]
         for daten in self.rollen.faellige() {
-            let ok = self.veroeffentliche(GossipTopic::Blocks, daten).await;
+            let ok = self.block_verbreiten(daten).await;
             self.protokoll.schreibe(Eintrag::neu("block_freigegeben").wahr("verbreitet", ok));
         }
     }
@@ -2980,7 +3136,7 @@ impl Knoten {
             };
             zweiter.unterschrift = Some(u);
             if let Ok(daten) = borsh::to_vec(&zweiter) {
-                let ok = self.veroeffentliche(GossipTopic::Blocks, daten).await;
+                let ok = self.block_verbreiten(daten).await;
                 self.protokoll.schreibe(
                     Eintrag::neu("doppelt_erzeugt").zahl("hoehe", zweiter.header.height as i64).zahl("slot", zweiter.header.slot as i64).wahr("verbreitet", ok),
                 );
@@ -3008,7 +3164,7 @@ impl Knoten {
             };
             erfunden.unterschrift = Some(u);
             if let Ok(daten) = borsh::to_vec(&erfunden) {
-                let ok = self.veroeffentliche(GossipTopic::Blocks, daten).await;
+                let ok = self.block_verbreiten(daten).await;
                 self.protokoll.schreibe(
                     Eintrag::neu("hoehe_uebertrieben").zahl("hoehe", erfunden.header.height as i64).zahl("echt", _block.header.height as i64).wahr("verbreitet", ok),
                 );
@@ -3235,7 +3391,7 @@ impl Knoten {
         };
         let bytes = daten.len();
         let ok = match self.zurueckhalten(daten) {
-            Some(daten) => self.veroeffentliche(GossipTopic::Blocks, daten).await,
+            Some(daten) => self.block_verbreiten(daten).await,
             None => true,
         };
         self.doppelt_erzeugen(&block).await;
@@ -3327,6 +3483,7 @@ impl Knoten {
                     // ⚑ Mit beiden Schlüsseln (E8a C1, 2026-12-04).
                     if let Some(stimme) = gebucht.then(|| k.pruefpunktstimme(juengster, block_hash, bindung, quelle).ok()).flatten() {
                         self.pruefpunkt_eigene.entry(juengster).or_insert((block_hash, false));
+                        self.kette.stimme_vermerken(&stimme.waehler, juengster);
                         self.pruefpunktstimmen.entry(juengster).or_default().insert(stimme.waehler, stimme.clone());
                         let wiederholt = self.pruefpunkt_gestimmt.0 == juengster;
                         self.pruefpunkt_gestimmt = (juengster, Some(std::time::Instant::now()));
@@ -3551,6 +3708,9 @@ impl Knoten {
             }
             return;
         }
+        // ⚑ Entscheidung 6: eine geprüfte Stimme ist das Lebenszeichen des
+        //   Wählers.
+        self.kette.stimme_vermerken(&stimme.waehler, stimme.hoehe);
         self.pruefpunktstimmen.entry(stimme.hoehe).or_default().insert(stimme.waehler, stimme);
     }
 
@@ -3757,6 +3917,12 @@ impl Knoten {
             Ok(d) => d,
             Err(_) => return false,
         };
+        // ⚑ Der Knoten haelt seinen Testverkehr selbst (NETWORKING 4.1), wie
+        //   jede eigene Transaktion; gesendet wird auch, wenn sein Mempool
+        //   sie abweist, wie bisher.
+        if !self.kette.ist_zustandslos() {
+            let _ = self.kette.aufnehmen(tx);
+        }
         self.veroeffentliche(GossipTopic::Transactions, daten).await
     }
 
@@ -4054,7 +4220,7 @@ impl Knoten {
         let (grundpreis, gebuehren_epoche, gebuehren_validatoren, treasury, bestaetigt) = {
             let z = self.kette.zustand();
             (
-                z.grundpreis_je_byte.max(self.konfig.netz.gebuehren.boden_je_byte),
+                z.grundpreis_milli.max(self.konfig.netz.gebuehren.boden_milli),
                 z.gebuehren_epoche,
                 z.gebuehren_validatoren,
                 z.account(&myl_types::treasury::treasury_adresse()).balance,
@@ -4067,7 +4233,7 @@ impl Knoten {
             (z.credit_price, z.zwillinge_einig, z.zwillinge_uneinig, z.zurueckgehalten.len())
         };
         eintrag = eintrag
-            .zahl("grundpreis_je_byte", grundpreis.min(i64::MAX as u64) as i64)
+            .zahl("grundpreis_milli", grundpreis.min(i64::MAX as u64) as i64)
             .zahl("gebuehren_validatoren", gebuehren_validatoren.min(i64::MAX as u64) as i64)
             .zahl("pruefpunkt_bestaetigt", bestaetigt.min(i64::MAX as u64) as i64)
             .zahl("pruefpunkt_gerechtfertigt", self.kette.gerechtfertigt_bis().min(i64::MAX as u64) as i64)
@@ -4076,7 +4242,16 @@ impl Knoten {
             .zahl("zwillinge_uneinig", uneinig.min(i64::MAX as u64) as i64)
             .zahl("rueckbuchungen", self.kette.zustand().rueckbuchungen.min(i64::MAX as u64) as i64)
             // Gutschriften eines Pods allein, bis nach der Streitfrist (W6).
-            .zahl("zurueckgehalten", zurueck as i64);
+            .zahl("zurueckgehalten", zurueck as i64)
+            // ⚑ Stufe 3 (2026-12-07): je Epoche beansprucht und gedeckt.
+            .text(
+                "bindung",
+                myl_ledger::getrennt::bindungsstand(self.kette.zustand(), myl_tokenomics::VTFE_UNITS_PER_TFE)
+                    .iter()
+                    .map(|(e, b, g)| format!("{e}:{b}/{g}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
         self.protokoll.schreibe(eintrag);
 
         // ⚑ **Und die Kontraktabschrift für die eigene Tür** (B6-3),
@@ -4136,7 +4311,7 @@ impl Knoten {
             konto_guthaben: guthaben,
             auszahlung_guthaben,
             auszahlung_eingetragen: u64::from(auszahlung_eingetragen),
-            grundpreis_je_byte: grundpreis,
+            grundpreis_milli: grundpreis,
             gebuehren_epoche,
             gebuehren_validatoren,
             treasury_guthaben: treasury,
@@ -4367,161 +4542,11 @@ impl Knoten {
                 if !rest.is_empty() {
                     return;
                 }
-                // ⚑ **Weiter geht nur ein Block mit belegtem Erzeuger** (A47),
-                //   und das, bevor er gerechnet wird, damit er das Netz nicht
-                //   um die Rechenzeit später erreicht. Unbelegt heisst nicht
-                //   falsch: Ein Knoten im Rückstand kennt den Satz noch nicht.
-                self.urteilen(m.pruefmarke.clone(), self.urteil_ueber_block(&block));
-                // ⚑ **Die Vertrauensfrist** (2026-10-27, CONSENSUS 7.5): Liegt
-                //   der zuletzt bestaetigte Pruefpunkt dieses Knotens nach der
-                //   Uhr mehr als `VERTRAUENSFRIST_EPOCHEN` zurueck, koennte ihm
-                //   jeder eine zweite Geschichte vorlegen, unterschrieben mit
-                //   Schluesseln, die nicht mehr haften. Der Knoten haelt an und
-                //   braucht einen juengeren Anker. Auch ohne Zustand (A43).
-                //   Nicht auf der Probekette, die ihren Satz aus Block 1 lernt.
-                if !self.konfig.netz.lernt_erzeuger && self.angehalten.is_none() {
-                    let slot_jetzt = myl_consensus::erzeugerplan::slot_bei(crate::protokoll::jetzt_ms().max(0) as u64, self.konfig.slot_ms());
-                    if !self.kette.vertrauen_traegt_jetzt(slot_jetzt) {
-                        self.protokoll.schreibe(
-                            Eintrag::neu("vertrauensfrist_ueberschritten")
-                                .zahl("bestaetigt_bis", self.kette.bestaetigt_bis() as i64)
-                                .zahl("hoehen_schranke", self.kette.hoehen_schranke(slot_jetzt) as i64),
-                        );
-                        self.angehalten = Some(
-                            "Vertrauensfrist überschritten: der letzte bestätigte Prüfpunkt ist zu alt, ein jüngerer Anker ist nötig (--anker oder --abzug)",
-                        );
-                        return;
-                    }
-                }
-                if self.kette.ist_zustandslos() {
-                    return self.zustandslos_block(block, m.von);
-                }
-                // ⚑ **Woher und von wem** (2026-11-15, Beobachtung zu den
-                //   abgelehnten Blöcken beim Einsteiger): der Hash, der letzte
-                //   Weiterleiter und der Erzeuger, den die Unterschrift
-                //   **behauptet** (aus ihrem Schlüssel, ohne sie zu prüfen:
-                //   eine Flut abgelehnter Blöcke soll keine Rechnung kosten).
-                let woher = |e: Eintrag| {
-                    let von = m.von.to_string();
-                    e.text("block", kurz(&block.hash()))
-                        .text("von", &von[von.len().saturating_sub(8)..])
-                        .text(
-                            "erzeuger",
-                            block
-                                .unterschrift
-                                .as_ref()
-                                .map(|u| kurz_id(&u.erzeuger()))
-                                .unwrap_or_else(|| "keiner".to_string()),
-                        )
-                        .zahl("slot", block.header.slot as i64)
-                };
-                // ⚑ Erst wenn sein Slot begonnen hat (2026-11-04).
-                if self.aus_der_zukunft(&block) {
-                    self.protokoll.schreibe(woher(
-                        Eintrag::neu("block_abgelehnt")
-                            .zahl("eigene_hoehe", self.kette.hoehe() as i64)
-                            .zahl("fremde_hoehe", block.header.height as i64)
-                            .text("ablehnungsart", "aus-der-zukunft"),
-                    ));
-                    return;
-                }
-                match self.kette.uebernimm(&block) {
-                    Ok(()) => {
-                        self.protokoll.schreibe(
-                            Eintrag::neu("block_uebernommen")
-                                .zahl("hoehe", self.kette.hoehe() as i64)
-                                .zahl("txs", block.txs.len() as i64)
-                                .text("zustandswurzel", kurz(&self.kette.wurzel()))
-                                .text("block", kurz(&self.kette.letzter_hash())),
-                        );
-                        self.voraus_einspielen();
-                    }
-                    Err(grund) => {
-                        // ⚑ Fund 64: Dieses Feld hieß bis zum 2026-08-26
-                        // `art` und stand damit **ein zweites Mal** in
-                        // einer Zeile, die `art` schon als feste Spalte
-                        // trägt. Der Leser in `tests/zwei_knoten.rs`
-                        // filtert nach `z.art == "..."` und hätte je nach
-                        // Reihenfolge `block_abgelehnt` oder
-                        // `passt-nicht-an` gesehen.
-                        let ablehnungsart = match grund {
-                            crate::kette::KettenFehler::SchonBekannt => "dublette",
-                            // ⚑ Eigene Marke: Ein untragendes Zertifikat
-                            // ist ein Befund über den **Erzeuger**, kein
-                            // Anschlussproblem, und es darf keine
-                            // Nachforderung auslösen.
-                            crate::kette::KettenFehler::PruefpunktTraegtNicht => {
-                                "pruefpunkt-traegt-nicht"
-                            }
-                            // Ein Befund über den Erzeuger.
-                            crate::kette::KettenFehler::ErzeugerUnbelegt => "erzeuger-unbelegt",
-                            crate::kette::KettenFehler::PasstNichtAn { .. } => "passt-nicht-an",
-                            crate::kette::KettenFehler::ZustandWeichtAb { .. } => {
-                                "zustand-weicht-ab"
-                            }
-                            // **Eigene Marken, kein Sammelposten.** Eine
-                            // falsche Höhe und eine falsche Epoche sind
-                            // Befunde über den Absender, keine
-                            // Anschlussprobleme; wer sie unter
-                            // „passt-nicht-an" führte, löste damit auch
-                            // noch eine Nachforderung aus.
-                            crate::kette::KettenFehler::HoeheWeichtAb { .. } => "hoehe-weicht-ab",
-                            crate::kette::KettenFehler::EpocheWeichtAb { .. } => "epoche-weicht-ab",
-                            // Zustandslos: Der Zeuge fehlt oder trägt nicht.
-                            crate::kette::KettenFehler::ZeugeTraegtNicht(_) => "zeuge-traegt-nicht",
-                            // ⚑ Ebenfalls Befunde über den Erzeuger:
-                            // Wer einen Schuldspruch ohne Beleg in
-                            // einen Block schreibt, versucht zu
-                            // schlachten, und wer eine unsinnige
-                            // Anfechtung mitschickt, versucht es auch.
-                            // Beide dürfen keine Nachforderung auslösen.
-                            crate::kette::KettenFehler::SchuldspruchOhneBeleg { .. } => {
-                                "schuldspruch-ohne-beleg"
-                            }
-                            crate::kette::KettenFehler::AnfechtungUnsinnig => {
-                                "anfechtung-unsinnig"
-                            }
-                        };
-                        self.protokoll.schreibe(woher(
-                            Eintrag::neu("block_abgelehnt")
-                                .zahl("eigene_hoehe", self.kette.hoehe() as i64)
-                                .zahl("fremde_hoehe", block.header.height as i64)
-                                .text("ablehnungsart", ablehnungsart)
-                                .text("grund", grund.to_string()),
-                        ));
-                        // Ein zweiter Block an einer Höhe, die wir schon
-                        // haben: vielleicht eine Doppelunterschrift (7.6).
-                        if block.header.height <= self.kette.hoehe() {
-                            self.doppelt_erzeugt_pruefen(&block);
-                        }
-                        // Passt der Block nicht an und ist er **weiter**
-                        // als wir, fehlt uns etwas. Dann fragen wir den,
-                        // von dem der Hinweis kam: Er hat den Block, also
-                        // hat er mit hoher Wahrscheinlichkeit auch die
-                        // davor.
-                        if ablehnungsart == "passt-nicht-an" {
-                            // 📌 Fund 592: Ein Block, der zu früh kommt, wird
-                            //    aufgehoben; die Nachlieferung schliesst die
-                            //    Lücke bis zu ihm, und er folgt ohne eigenen
-                            //    Hin- und Rückweg.
-                            let _ = self.voraus.ablegen(self.kette.hoehe(), block.clone(), &m.data, m.von);
-                            self.fordere_nach(m.von, block.header.height);
-                            // ⚑ An oder unter der nächsten eigenen Höhe ist es
-                            //   ein fremder Zweig (2026-11-04).
-                            if block.header.height <= self.kette.hoehe() + 1 {
-                                self.zweig_gesehen(m.von, &block);
-                            }
-                        }
-                        // ⚑ **Nur ein Block, der vorn nicht anschliesst, sagt
-                        //   etwas über die Höhe** (Fund 634), und nur er wird
-                        //   über die Nachforderung belegt oder widerlegt. Ein
-                        //   Block mit falscher Höhe, Epoche oder Wurzel ist ein
-                        //   Befund über seinen Absender; bis zum 2026-10-24
-                        //   zählte auch seine Höhe, und ein einziger erfundener
-                        //   hielt den Knoten für immer „nicht bereit“.
-                    }
-                }
+                self.block_aus_dem_netz(block, &m.data, m.von, m.pruefmarke.clone());
             }
+            // ⚑ Ein Kompaktblock (NETWORKING 4.1): zusammensetzen, dann wie
+            //   ein voller Block.
+            GossipTopic::Kompaktbloecke => self.kompakt_empfangen(m),
             // Auch der Erzeuger nimmt eigene Transaktionen nicht
             // doppelt: Gossipsub liefert eigene Nachrichten nicht an den
             // Absender zurück.
@@ -4573,6 +4598,281 @@ impl Knoten {
                 Err(_) => self.tx_zaehler.abgewiesen += 1,
             },
             _ => {}
+        }
+    }
+
+    /// ⚑ **Ein Block aus dem Netz**, voll empfangen oder aus einem
+    /// Kompaktblock zusammengesetzt (NETWORKING 4.1): Urteil fuers Gossip,
+    /// dann in die Kette. `daten` ist der volle Block als Bytes, `von` der
+    /// letzte Weiterleiter.
+    fn block_aus_dem_netz(&mut self, block: myl_consensus::block::Block, daten: &[u8], von: libp2p::PeerId, pruefmarke: Option<myl_net::Pruefmarke>) {
+        // ⚑ **Weiter geht nur ein Block mit belegtem Erzeuger** (A47),
+        //   und das, bevor er gerechnet wird, damit er das Netz nicht
+        //   um die Rechenzeit später erreicht. Unbelegt heisst nicht
+        //   falsch: Ein Knoten im Rückstand kennt den Satz noch nicht.
+        self.urteilen(pruefmarke, self.urteil_ueber_block(&block));
+        // ⚑ **Die Vertrauensfrist** (2026-10-27, CONSENSUS 7.5): Liegt
+        //   der zuletzt bestaetigte Pruefpunkt dieses Knotens nach der
+        //   Uhr mehr als `VERTRAUENSFRIST_EPOCHEN` zurueck, koennte ihm
+        //   jeder eine zweite Geschichte vorlegen, unterschrieben mit
+        //   Schluesseln, die nicht mehr haften. Der Knoten haelt an und
+        //   braucht einen juengeren Anker. Auch ohne Zustand (A43).
+        //   Nicht auf der Probekette, die ihren Satz aus Block 1 lernt.
+        if !self.konfig.netz.lernt_erzeuger && self.angehalten.is_none() {
+            let slot_jetzt = myl_consensus::erzeugerplan::slot_bei(crate::protokoll::jetzt_ms().max(0) as u64, self.konfig.slot_ms());
+            if !self.kette.vertrauen_traegt_jetzt(slot_jetzt) {
+                self.protokoll.schreibe(
+                    Eintrag::neu("vertrauensfrist_ueberschritten")
+                        .zahl("bestaetigt_bis", self.kette.bestaetigt_bis() as i64)
+                        .zahl("hoehen_schranke", self.kette.hoehen_schranke(slot_jetzt) as i64),
+                );
+                self.angehalten = Some(
+                    "Vertrauensfrist überschritten: der letzte bestätigte Prüfpunkt ist zu alt, ein jüngerer Anker ist nötig (--anker oder --abzug)",
+                );
+                return;
+            }
+        }
+        if self.kette.ist_zustandslos() {
+            return self.zustandslos_block(block, von);
+        }
+        // ⚑ **Woher und von wem** (2026-11-15, Beobachtung zu den
+        //   abgelehnten Blöcken beim Einsteiger): der Hash, der letzte
+        //   Weiterleiter und der Erzeuger, den die Unterschrift
+        //   **behauptet** (aus ihrem Schlüssel, ohne sie zu prüfen:
+        //   eine Flut abgelehnter Blöcke soll keine Rechnung kosten).
+        let woher = |e: Eintrag| {
+            let von = von.to_string();
+            e.text("block", kurz(&block.hash()))
+                .text("von", &von[von.len().saturating_sub(8)..])
+                .text(
+                    "erzeuger",
+                    block
+                        .unterschrift
+                        .as_ref()
+                        .map(|u| kurz_id(&u.erzeuger()))
+                        .unwrap_or_else(|| "keiner".to_string()),
+                )
+                .zahl("slot", block.header.slot as i64)
+        };
+        // ⚑ Erst wenn sein Slot begonnen hat (2026-11-04).
+        if self.aus_der_zukunft(&block) {
+            self.protokoll.schreibe(woher(
+                Eintrag::neu("block_abgelehnt")
+                    .zahl("eigene_hoehe", self.kette.hoehe() as i64)
+                    .zahl("fremde_hoehe", block.header.height as i64)
+                    .text("ablehnungsart", "aus-der-zukunft"),
+            ));
+            return;
+        }
+        match self.kette.uebernimm(&block) {
+            Ok(()) => {
+                self.protokoll.schreibe(
+                    Eintrag::neu("block_uebernommen")
+                        .zahl("hoehe", self.kette.hoehe() as i64)
+                        .zahl("txs", block.txs.len() as i64)
+                        .text("zustandswurzel", kurz(&self.kette.wurzel()))
+                        .text("block", kurz(&self.kette.letzter_hash())),
+                );
+                self.voraus_einspielen();
+            }
+            Err(grund) => {
+                // ⚑ Fund 64: Dieses Feld hieß bis zum 2026-08-26
+                // `art` und stand damit **ein zweites Mal** in
+                // einer Zeile, die `art` schon als feste Spalte
+                // trägt. Der Leser in `tests/zwei_knoten.rs`
+                // filtert nach `z.art == "..."` und hätte je nach
+                // Reihenfolge `block_abgelehnt` oder
+                // `passt-nicht-an` gesehen.
+                let ablehnungsart = match grund {
+                    crate::kette::KettenFehler::SchonBekannt => "dublette",
+                    // ⚑ Eigene Marke: Ein untragendes Zertifikat
+                    // ist ein Befund über den **Erzeuger**, kein
+                    // Anschlussproblem, und es darf keine
+                    // Nachforderung auslösen.
+                    crate::kette::KettenFehler::PruefpunktTraegtNicht => {
+                        "pruefpunkt-traegt-nicht"
+                    }
+                    // Ein Befund über den Erzeuger.
+                    crate::kette::KettenFehler::ErzeugerUnbelegt => "erzeuger-unbelegt",
+                    crate::kette::KettenFehler::PasstNichtAn { .. } => "passt-nicht-an",
+                    crate::kette::KettenFehler::ZustandWeichtAb { .. } => {
+                        "zustand-weicht-ab"
+                    }
+                    // **Eigene Marken, kein Sammelposten.** Eine
+                    // falsche Höhe und eine falsche Epoche sind
+                    // Befunde über den Absender, keine
+                    // Anschlussprobleme; wer sie unter
+                    // „passt-nicht-an" führte, löste damit auch
+                    // noch eine Nachforderung aus.
+                    crate::kette::KettenFehler::HoeheWeichtAb { .. } => "hoehe-weicht-ab",
+                    crate::kette::KettenFehler::EpocheWeichtAb { .. } => "epoche-weicht-ab",
+                    // Zustandslos: Der Zeuge fehlt oder trägt nicht.
+                    crate::kette::KettenFehler::ZeugeTraegtNicht(_) => "zeuge-traegt-nicht",
+                    // ⚑ Ebenfalls Befunde über den Erzeuger:
+                    // Wer einen Schuldspruch ohne Beleg in
+                    // einen Block schreibt, versucht zu
+                    // schlachten, und wer eine unsinnige
+                    // Anfechtung mitschickt, versucht es auch.
+                    // Beide dürfen keine Nachforderung auslösen.
+                    crate::kette::KettenFehler::SchuldspruchOhneBeleg { .. } => {
+                        "schuldspruch-ohne-beleg"
+                    }
+                    crate::kette::KettenFehler::AnfechtungUnsinnig => {
+                        "anfechtung-unsinnig"
+                    }
+                };
+                self.protokoll.schreibe(woher(
+                    Eintrag::neu("block_abgelehnt")
+                        .zahl("eigene_hoehe", self.kette.hoehe() as i64)
+                        .zahl("fremde_hoehe", block.header.height as i64)
+                        .text("ablehnungsart", ablehnungsart)
+                        .text("grund", grund.to_string()),
+                ));
+                // Ein zweiter Block an einer Höhe, die wir schon
+                // haben: vielleicht eine Doppelunterschrift (7.6).
+                if block.header.height <= self.kette.hoehe() {
+                    self.doppelt_erzeugt_pruefen(&block);
+                }
+                // Passt der Block nicht an und ist er **weiter**
+                // als wir, fehlt uns etwas. Dann fragen wir den,
+                // von dem der Hinweis kam: Er hat den Block, also
+                // hat er mit hoher Wahrscheinlichkeit auch die
+                // davor.
+                if ablehnungsart == "passt-nicht-an" {
+                    // 📌 Fund 592: Ein Block, der zu früh kommt, wird
+                    //    aufgehoben; die Nachlieferung schliesst die
+                    //    Lücke bis zu ihm, und er folgt ohne eigenen
+                    //    Hin- und Rückweg.
+                    let _ = self.voraus.ablegen(self.kette.hoehe(), block.clone(), daten, von);
+                    self.fordere_nach(von, block.header.height);
+                    // ⚑ An oder unter der nächsten eigenen Höhe ist es
+                    //   ein fremder Zweig (2026-11-04).
+                    if block.header.height <= self.kette.hoehe() + 1 {
+                        self.zweig_gesehen(von, &block);
+                    }
+                }
+                // ⚑ **Nur ein Block, der vorn nicht anschliesst, sagt
+                //   etwas über die Höhe** (Fund 634), und nur er wird
+                //   über die Nachforderung belegt oder widerlegt. Ein
+                //   Block mit falscher Höhe, Epoche oder Wurzel ist ein
+                //   Befund über seinen Absender; bis zum 2026-10-24
+                //   zählte auch seine Höhe, und ein einziger erfundener
+                //   hielt den Knoten für immer „nicht bereit“.
+            }
+        }
+    }
+
+    /// ⚑ **Ein Kompaktblock aus dem Gossip** (NETWORKING 4.1,
+    /// [`crate::kompakt`]): aus Mempool und Pruefpuffer zusammensetzen; was
+    /// fehlt, beim Weiterleiter erbitten. Weitergereicht wird erst der
+    /// zusammengesetzte und gepruefte Block.
+    fn kompakt_empfangen(&mut self, m: &myl_net::InboundMessage) {
+        let Some(k) = crate::kompakt::Kompaktblock::aus_bytes(&m.data) else {
+            return self.urteilen(m.pruefmarke.clone(), myl_net::Urteil::Verwerfen);
+        };
+        // Schon zusammengesetzt, schon wartend oder schon auf der eigenen
+        // Kette (etwa nachgeholt): nicht noch einmal. Die Transaktionen
+        // eines uebernommenen Blocks sind nicht mehr im Mempool, und ohne
+        // diese Pruefung fragte der Knoten jedes Echo nach.
+        if self.kompakt_teile.kennt(&k.hash) || self.kompakt_wartend.wartet(&k.hash) || self.kette.hash_an(k.header.height) == Some(k.hash) {
+            return self.urteilen(m.pruefmarke.clone(), myl_net::Urteil::Ignorieren);
+        }
+        let mut txs = self.kette.aus_dem_mempool(&k.kennungen);
+        self.aus_dem_puffer_ergaenzen(&k, &mut txs);
+        self.kompakt_weiter(k, txs, m.von, m.pruefmarke.clone());
+    }
+
+    /// Ergaenzt fehlende Stellen aus dem Puffer der noch ungeprueften
+    /// Transaktionen: Ein Block kommt oft, waehrend seine Transaktionen
+    /// noch auf die Stapelpruefung warten. Geprueft werden sie mit dem
+    /// Block.
+    fn aus_dem_puffer_ergaenzen(&self, k: &crate::kompakt::Kompaktblock, txs: &mut [Option<myl_consensus::block::Transaktion>]) {
+        if txs.iter().all(Option::is_some) || self.tx_puffer.is_empty() {
+            return;
+        }
+        let verzeichnis: std::collections::HashMap<myl_types::Hash, &myl_consensus::block::Transaktion> =
+            self.tx_puffer.iter().map(|(tx, _)| (tx.kennung(), tx)).collect();
+        for (platz, kennung) in txs.iter_mut().zip(&k.kennungen) {
+            if platz.is_none() {
+                *platz = verzeichnis.get(kennung).map(|t| (*t).clone());
+            }
+        }
+    }
+
+    /// Setzt zusammen, wenn nichts fehlt; sonst fragt er den Weiterleiter
+    /// nach den fehlenden Stellen und legt den Kompaktblock ab.
+    fn kompakt_weiter(
+        &mut self,
+        k: crate::kompakt::Kompaktblock,
+        txs: Vec<Option<myl_consensus::block::Transaktion>>,
+        von: libp2p::PeerId,
+        marke: Option<myl_net::Pruefmarke>,
+    ) {
+        let fehlend: Vec<u32> = txs.iter().enumerate().filter(|(_, t)| t.is_none()).map(|(i, _)| i as u32).collect();
+        if !fehlend.is_empty() {
+            let Some(daten) = (Nachforderung::KompaktTeile { block: k.hash, stellen: fehlend.clone() }).als_bytes() else {
+                return self.urteilen(marke, myl_net::Urteil::Ignorieren);
+            };
+            let hash = k.hash;
+            let w = crate::kompakt::Wartend { kompakt: k, txs, marke, von, seit: std::time::Instant::now() };
+            match self.kompakt_wartend.ablegen(w) {
+                Ok(()) => {
+                    let _ = self.kommandos.send(NodeCommand::AnfrageVorrang { an: von, daten, zweck: ZWECK_KOMPAKT });
+                    self.protokoll.schreibe(
+                        Eintrag::neu("kompakt_fehlt").text("block", kurz(&hash)).zahl("fehlend", fehlend.len() as i64).text("von", von.to_string()),
+                    );
+                }
+                Err(w) => self.urteilen(w.marke, myl_net::Urteil::Ignorieren),
+            }
+            return;
+        }
+        match k.zusammensetzen(txs) {
+            crate::kompakt::Zusammengesetzt::Fertig(block) => {
+                let block = *block;
+                let Ok(daten) = borsh::to_vec(&block) else {
+                    return self.urteilen(marke, myl_net::Urteil::Ignorieren);
+                };
+                self.kompakt_teile.merken(k.hash, block.clone());
+                self.block_aus_dem_netz(block, &daten, von, marke);
+            }
+            // ⛔️ Die Kennungen passen nicht zum Hash: Ein ehrlicher Knoten
+            //   reicht nur weiter, was er zusammengesetzt und geprueft hat.
+            crate::kompakt::Zusammengesetzt::Falsch => {
+                self.protokoll.schreibe(Eintrag::neu("kompakt_falsch").text("block", kurz(&k.hash)).text("von", von.to_string()));
+                self.urteilen(marke, myl_net::Urteil::Verwerfen);
+            }
+            crate::kompakt::Zusammengesetzt::Fehlend(_) => self.urteilen(marke, myl_net::Urteil::Ignorieren),
+        }
+    }
+
+    /// Die nachgelieferten Teile eines wartenden Kompaktblocks.
+    fn kompakt_teile_erhalten(&mut self, von: libp2p::PeerId, hash: myl_types::Hash, teile: Vec<(u32, myl_consensus::block::Transaktion)>) {
+        let n = teile.len();
+        let Some((w, vollstaendig)) = self.kompakt_wartend.einfuellen(&hash, &von, teile) else {
+            return;
+        };
+        self.protokoll.schreibe(
+            Eintrag::neu("kompakt_nachgeliefert")
+                .text("block", kurz(&hash))
+                .zahl("geliefert", n as i64)
+                .wahr("vollstaendig", vollstaendig)
+                .text("quelle", "anfrage")
+                .zahl("ms", w.seit.elapsed().as_millis() as i64),
+        );
+        if !vollstaendig {
+            // Eine zweite Frage stellt der Knoten nicht: Der naechste Block
+            // zeigt die Luecke, und das Nachholen holt ganze Bloecke.
+            return self.urteilen(w.marke, myl_net::Urteil::Ignorieren);
+        }
+        self.kompakt_weiter(w.kompakt, w.txs, w.von, w.marke);
+    }
+
+    /// Wer zu lange auf Teile wartet, wartet nicht weiter: kein
+    /// Weiterreichen, keine Strafe.
+    fn kompakt_ablaufen(&mut self) {
+        for w in self.kompakt_wartend.abgelaufen(std::time::Instant::now()) {
+            self.protokoll.schreibe(Eintrag::neu("kompakt_verfallen").text("block", kurz(&w.kompakt.hash)).text("von", w.von.to_string()));
+            self.urteilen(w.marke, myl_net::Urteil::Ignorieren);
         }
     }
 
@@ -4653,12 +4953,35 @@ impl Knoten {
 
     /// Geprüfte Transaktionen in den Mempool.
     fn geprueft_aufnehmen(&mut self, gepruefte: Vec<myl_consensus::block::GepruefteTransaktion>) {
+        // ⚑ Wartende Kompaktbloecke aus dem Gossip ergaenzen (NETWORKING
+        //   4.1, [`crate::kompakt::Wartende::aus_dem_gossip`]), auch mit
+        //   Transaktionen, die der Mempool abweist: Die Kennung bindet die
+        //   ganze Transaktion samt Unterschrift.
+        let neu: std::collections::HashMap<myl_types::Hash, myl_consensus::block::Transaktion> = if self.kompakt_wartend.ist_leer() {
+            Default::default()
+        } else {
+            gepruefte.iter().map(|g| (g.inhalt().kennung(), g.inhalt().clone())).collect()
+        };
         for g in gepruefte {
             if self.kette.aufnehmen_geprueft(g) {
                 self.tx_zaehler.aufgenommen += 1;
             } else {
                 self.tx_zaehler.abgewiesen += 1;
             }
+        }
+        if neu.is_empty() {
+            return;
+        }
+        for w in self.kompakt_wartend.aus_dem_gossip(&neu) {
+            self.protokoll.schreibe(
+                Eintrag::neu("kompakt_nachgeliefert")
+                    .text("block", kurz(&w.kompakt.hash))
+                    .zahl("geliefert", 0)
+                    .wahr("vollstaendig", true)
+                    .text("quelle", "gossip")
+                    .zahl("ms", w.seit.elapsed().as_millis() as i64),
+            );
+            self.kompakt_weiter(w.kompakt, w.txs, w.von, w.marke);
         }
     }
 
@@ -4675,7 +4998,11 @@ impl Knoten {
                     .zahl("empfangen", z.empfangen as i64)
                     .zahl("aufgenommen", z.aufgenommen as i64)
                     .zahl("abgewiesen", z.abgewiesen as i64)
-                    .zahl("wartend", self.kette.wartend() as i64),
+                    .zahl("wartend", self.kette.wartend() as i64)
+                    // ⚑ Was die Netzschicht geliefert und der Knoten noch
+                    //   nicht gelesen hat (2026-12-08): Der Kanal ist
+                    //   ungedeckelt, und unter Last wuchs der Speicher.
+                    .zahl("ereignisse_ungelesen", self.ereignisse.len() as i64),
             );
         }
         self.tx_zaehler = TxZaehler::default();
@@ -4755,10 +5082,20 @@ impl Knoten {
                 //   je Gegenstelle und für alle zusammen; darüber gibt es
                 //   `Nichts`, und das kostet nichts.
                 let art = match &anfrage {
-                    Some(Nachforderung::Bloecke { .. } | Nachforderung::Zeugenstuecke(_) | Nachforderung::Kontobeweise(_)) => {
-                        Some(crate::drossel::Art::Bloecke)
-                    }
+                    Some(
+                        Nachforderung::Bloecke { .. }
+                        | Nachforderung::Wegweiser { .. }
+                        | Nachforderung::Zeugenstuecke(_)
+                        | Nachforderung::Kontobeweise(_)
+                        | Nachforderung::KompaktTeile { .. },
+                    ) => Some(crate::drossel::Art::Bloecke),
                     Some(Nachforderung::LeichterAbzug { .. } | Nachforderung::Abzug { .. }) => Some(crate::drossel::Art::Archiv),
+                    Some(
+                        Nachforderung::AnonymStarten(_)
+                        | Nachforderung::AnonymWeiter(_)
+                        | Nachforderung::GetrenntBeginnen(_)
+                        | Nachforderung::GetrenntZahlen { .. },
+                    ) => Some(crate::drossel::Art::Auftrag),
                     Some(Nachforderung::Archiv { .. } | Nachforderung::Teil { .. }) => Some(crate::drossel::Art::Archiv),
                     // ⚑ **Alles, was Arbeit kostet** (Sicherheitsaudit A48):
                     //   Bis hierher ging nur das Nachholen durch die Drossel.
@@ -4794,6 +5131,22 @@ impl Knoten {
                     None if gedrosselt => Some((Nachlieferung::Nichts, 0)),
                     Some(Nachforderung::Bloecke { ab, bis }) => {
                         let bloecke = crate::nachschub::in_die_antwort(self.kette.bloecke_von_bis(ab, bis));
+                        let n = bloecke.len();
+                        if n == 0 {
+                            Some((Nachlieferung::Nichts, 0))
+                        } else {
+                            Some((Nachlieferung::Bloecke(bloecke), n))
+                        }
+                    }
+                    // ⚑ **Ein Wegweiser** (2026-12-07): ab dem Block über dem
+                    //   höchsten gemeinsamen, wie eine Blockanfrage.
+                    Some(Nachforderung::Wegweiser { hashes }) => {
+                        let bloecke = match self.kette.gemeinsam_bis(&hashes) {
+                            Some(h) => crate::nachschub::in_die_antwort(
+                                self.kette.bloecke_von_bis(h + 1, h + crate::nachschub::MAX_BLOECKE_JE_LIEFERUNG),
+                            ),
+                            None => Vec::new(),
+                        };
                         let n = bloecke.len();
                         if n == 0 {
                             Some((Nachlieferung::Nichts, 0))
@@ -4898,8 +5251,14 @@ impl Knoten {
                         let abgelehnt = |grund: &str| {
                             Some((Nachlieferung::Shard { kennung, antwort: Vec::new(), fehler: Some(grund.to_string()) }, 0))
                         };
+                        let sitzungen = crate::nachschub::sitzungen_der_rechenfrage(&anfrage);
                         if !anfrage.first().is_some_and(|m| crate::nachschub::SHARDANFRAGEN_ERLAUBT.contains(m)) {
                             abgelehnt("diese Shardanfrage wird nicht weitergereicht")
+                        } else if !sitzungen.is_some_and(|s| self.sitzungen_meiner_paare(&s)) {
+                            // ⛔️ Fund 746: nur Sitzungen, die die Kette einem
+                            //    meiner Paare zulost. Ohne Protokollzeile: Wer
+                            //    fremde Sitzungen schickt, füllte sonst das Protokoll.
+                            abgelehnt("diese Sitzung rechnet ein anderes Paar")
                         } else {
                             match self.shardfuehrung.as_mut().and_then(|f| f.tuer()) {
                                 None => abgelehnt("kein Shard an diesem Knoten"),
@@ -4964,11 +5323,13 @@ impl Knoten {
                     // ⚑ **Getrennte Kenntnis** (2026-12-05): geprüft gegen
                     //   die Kette, dann an den Shard; die Antwort geht aus
                     //   einer eigenen Aufgabe über dieselbe Marke.
-                    Some(Nachforderung::AnonymStarten(a)) => self.anonym_starten(marke, *a),
-                    Some(Nachforderung::AnonymWeiter(w)) => self.anonym_weiter(marke, w),
+                    Some(Nachforderung::AnonymStarten(a)) => self.anonym_starten(von, marke, *a),
+                    Some(Nachforderung::AnonymWeiter(w)) => self.anonym_weiter(von, marke, w),
+                    Some(Nachforderung::AnonymAbholen { anfrage }) => self.anonym_abholen(von, marke, anfrage),
                     // ⚑ **Rolle `gateway`**: ein Nutzer beginnt oder zahlt.
-                    Some(Nachforderung::GetrenntBeginnen(g)) => self.getrennt_beginnen(marke, *g),
-                    Some(Nachforderung::GetrenntZahlen { anfrage, index, glied }) => self.getrennt_zahlen(marke, anfrage, index, &glied),
+                    Some(Nachforderung::GetrenntBeginnen(g)) => self.getrennt_beginnen(von, marke, *g),
+                    Some(Nachforderung::GetrenntZahlen { anfrage, index, glied }) => self.getrennt_zahlen(von, marke, anfrage, index, &glied),
+                    Some(Nachforderung::GetrenntAbholen { anfrage }) => self.getrennt_abholen(von, marke, anfrage),
                     Some(Nachforderung::PodAnkuendigung) => {
                         let epoche = self.kette.zustand().epoch.0;
                         Some((
@@ -4986,6 +5347,21 @@ impl Knoten {
                     Some(Nachforderung::GetrenntAnkuendigung { einstieg }) => match self.gatewaydienst.as_mut() {
                         Some(d) => {
                             let schritt = d.ankuendigung(self.kette.zustand(), marke, einstieg);
+                            // ⚑ **Jede Frage nach einem Einstieg im Protokoll**
+                            //   (Lauf `lang-s4e`, 2026-12-07): Antworten aus dem
+                            //   Speicher und Fragen, die auf eine laufende
+                            //   warten, hinterliessen keine Spur.
+                            let wie = match &schritt {
+                                crate::gatewaydienst::Schritt::AnPod { .. } => "an_pod",
+                                crate::gatewaydienst::Schritt::Antwort(Nachlieferung::Nichts) => "nichts",
+                                crate::gatewaydienst::Schritt::Antwort(_) => "speicher",
+                                crate::gatewaydienst::Schritt::Warten => "warten",
+                            };
+                            self.protokoll.schreibe(
+                                Eintrag::neu("gateway_ankuendigung")
+                                    .text("einstieg", einstieg.as_bytes()[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
+                                    .text("wie", wie.to_string()),
+                            );
                             self.gateway_schritt(0, schritt)
                         }
                         None => Some((Nachlieferung::Nichts, 0)),
@@ -5015,8 +5391,16 @@ impl Knoten {
                     //   ⚑ **Ohne die Blöcke aus der eigenen Ablage** (2026-12-05,
                     //   offener Punkt 1): Ein Splitter liefert seinen Teil, damit
                     //   andere ihre Gruppe aus `k` Teilen zusammensetzen.
+                    //   ⚑ Ein vergangener Abschnitt (S9) rechnet ebenso eine
+                    //   Scheibe weiter, unabhängig vom laufenden.
                     Some(Nachforderung::Teil { grenze, stelle, teil }) => {
-                        let aus_bloecken = if self.kette.gruppenwurzeln_vorarbeiten(GRUPPENWURZELN_JE_AUFNAHME) {
+                        let aus_bloecken = if grenze != self.kette.zustand().archiv.grenze {
+                            let t = self.kette.teilstueck(grenze, stelle, teil);
+                            if t.is_none() {
+                                self.kette.altabschnitt_vorarbeiten(GRUPPENWURZELN_JE_AUFNAHME);
+                            }
+                            t
+                        } else if self.kette.gruppenwurzeln_vorarbeiten(GRUPPENWURZELN_JE_AUFNAHME) {
                             self.kette.teilstueck(grenze, stelle, teil)
                         } else {
                             None
@@ -5059,7 +5443,7 @@ impl Knoten {
                             .iter()
                             .find(|(p, _, _)| *p == a.pod)
                             .map(|(_, w, _)| *w);
-                        let antwort = self.spurlager.finden(wurzel, |ab| ab.antwort(&a));
+                        let antwort = self.spurlager.finden(a.epoche, &a.pod, wurzel, |ab| ab.antwort(&a));
                         self.protokoll.schreibe(
                             Eintrag::neu("spuranfrage_eingegangen")
                                 .text("von", von.to_string())
@@ -5117,6 +5501,12 @@ impl Knoten {
                         Some((Nachlieferung::Kontobeweise { hoehe, beweise }, 0))
                     }
                     // ⚑ Ein Stück des Zeugen eines selbst erzeugten Blocks.
+                    // ⚑ Fehlende Teile eines Kompaktblocks (NETWORKING 4.1):
+                    //   aus dem Teilspeicher, auch leer eine Lieferung.
+                    Some(Nachforderung::KompaktTeile { block, stellen }) => {
+                        let txs = self.kompakt_teile.teile(&block, &stellen, myl_types::protocol::MAX_ANFRAGE_BYTES - 4096).unwrap_or_default();
+                        Some((Nachlieferung::KompaktTeile { block, txs }, 0))
+                    }
                     Some(Nachforderung::Zeugenstuecke(wuensche)) => {
                         // So viele, wie in eine Antwort passen; ein Stück
                         // ist höchstens 1 MiB, die Antwort höchstens 4.
@@ -5169,7 +5559,7 @@ impl Knoten {
                             .iter()
                             .find(|(p, _, _)| *p == a.pod)
                             .map(|(_, w, _)| *w);
-                        let verlauf = self.spurlager.finden(wurzel, |ab| ab.verlauf(&a));
+                        let verlauf = self.spurlager.finden(a.epoche, &a.pod, wurzel, |ab| ab.verlauf(&a));
                         let antwort = verlauf
                             .map(Nachlieferung::Verlauf)
                             .filter(|n| n.als_bytes().is_some_and(|b| b.len() < myl_types::protocol::MAX_ANFRAGE_BYTES));
@@ -5224,8 +5614,11 @@ impl Knoten {
                     return self.gatewayrelais_antwort(von, z & !ZWECK_GATEWAY, &daten);
                 }
                 // ⚑ **Rolle `gateway`**: Die Antwort eines Pods auf eine
-                //   weitergereichte Anfrage geht an den wartenden Nutzer.
-                if self.gateway_vom_pod(&von, &daten) {
+                //   weitergereichte Anfrage geht an den wartenden Nutzer;
+                //   gehört sie keinem mehr, ist sie verspätet und geht nicht
+                //   an das Nachholen.
+                if zweck == Some(ZWECK_GATEWAY_POD) {
+                    self.gateway_vom_pod(&von, &daten);
                     return;
                 }
                 // ⚑ **Antworten der Netzarbeit** (Stufe 4) berühren die
@@ -5259,7 +5652,7 @@ impl Knoten {
                     // ⚑ Die Zweigsuche (2026-11-04) fragt eine Gegenstelle
                     //   nur, wenn kein Nachholen bei ihr läuft.
                     Some(Nachlieferung::Bloecke(b)) if self.zweig_bei(&von) => return self.zweig_geliefert(von, b),
-                    Some(Nachlieferung::Nichts) if self.zweig_bei(&von) => return self.zweig_aufgeben("nichts"),
+                    Some(Nachlieferung::Nichts) if self.zweig_bei(&von) => return self.zweig_nichts(),
                     Some(Nachlieferung::Shard { kennung, antwort, fehler }) => {
                         return self.shard_antwort(von, kennung, antwort, fehler)
                     }
@@ -5305,6 +5698,7 @@ impl Knoten {
                             }
                         }
                     }
+                    Some(Nachlieferung::KompaktTeile { block, txs }) => return self.kompakt_teile_erhalten(von, block, txs),
                     Some(Nachlieferung::Zeugenstuecke(stuecke)) => {
                         if stuecke.is_empty() {
                             return;
@@ -5499,10 +5893,33 @@ impl Knoten {
                     .zahl("hoehe_vorher", vorher as i64)
                     .zahl("hoehe_nachher", self.kette.hoehe() as i64)
             }
+            // ⚑ Rolle `gateway`: Der Pod war nicht zu erreichen; die
+            //   Wartenden hören es sofort (`Laeuft`, bei einer Ankündigung
+            //   `Nichts`) und fragen neu, statt in ihr Zeitlimit zu laufen.
+            // ⚑ Die Nachforderung eines Kompaktblocks ist gescheitert: Die
+            //   wartenden Bloecke bei dieser Gegenstelle warten nicht weiter.
+            NodeEvent::AnfrageGescheitert { an, grund, zweck: Some(ZWECK_KOMPAKT) } => {
+                let wartende = self.kompakt_wartend.von_nehmen(&an);
+                let n = wartende.len();
+                for w in wartende {
+                    self.urteilen(w.marke, myl_net::Urteil::Ignorieren);
+                }
+                Eintrag::neu("kompakt_gescheitert").text("an", an.to_string()).text("grund", grund).zahl("wartende", n as i64)
+            }
+            NodeEvent::AnfrageGescheitert { an, grund, zweck: Some(ZWECK_GATEWAY_POD) } => {
+                let alle = self.gatewaydienst.as_mut().map(|d| d.pod_gescheitert(&an)).unwrap_or_default();
+                let wartende = alle.len();
+                for (marke, l) in alle {
+                    if let Some(bytes) = l.als_bytes() {
+                        let _ = self.kommandos.send(NodeCommand::Antwort { marke, daten: bytes });
+                    }
+                }
+                Eintrag::neu("gateway_pod_gescheitert").text("an", an.to_string()).text("grund", grund).zahl("wartende", wartende as i64)
+            }
             NodeEvent::AnfrageGescheitert { an, grund, zweck: Some(z) } if z & ZWECK_GATEWAY != 0 && z & ZWECK_RELAIS == 0 => {
                 if let Some((p, rueck, _)) = self.gatewayrelais.remove(&(z & !ZWECK_GATEWAY)) {
                     if p == an {
-                        let _ = rueck.send(myl_types::relais::Relaisantwort::Fehler(format!("Gateway nicht erreicht: {grund}")));
+                        let _ = rueck.send(myl_types::relais::Relaisantwort::Fehler(format!("{}: {grund}", myl_types::relais::GATEWAY_NICHT_ERREICHT)));
                     }
                 }
                 Eintrag::neu("gatewayrelais_gescheitert").text("an", an.to_string()).text("grund", grund)
@@ -5627,6 +6044,17 @@ impl Knoten {
                 .text("gegenstelle", peer.map(|p| p.to_string()).unwrap_or_default())
                 .wahr("eingehend", eingehend)
                 .text("grund", grund),
+            // ⚑ **Eine Gegenstelle liest zu langsam** (2026-12-08): Ihre
+            //   Warteschlange in Gossipsub war voll, Nachrichten an sie fielen
+            //   weg. Ohne den Eintrag blieb im Podlauf unsichtbar, ob volle
+            //   Warteschlangen den Speicher halten.
+            //   Seit NETWORKING 4.1 sagt `eilweg`, ob die Schlange der Bloecke
+            //   und Konsensrunden voll war oder die gewöhnliche.
+            NodeEvent::Langsam { peer, vorrang, uebrige, eilweg } => Eintrag::neu("langsam")
+                .text("gegenstelle", peer.to_string())
+                .zahl("vorrang", vorrang as i64)
+                .zahl("uebrige", uebrige as i64)
+                .wahr("eilweg", eilweg),
             // ⚑ A9: Eine eingehende Gegenstelle wurde unter ihrer Adresse
             //   angewaehlt; nur eine erreichbare kommt in die Tabelle.
             // ⚑ **Was die Verbindung belegt, wenn sie voll ist** (Simulation
@@ -6260,6 +6688,34 @@ impl Knoten {
         self.netzschluessel.as_ref().map(|k| k.kennung())
     }
 
+    /// ⚑ **Rechnet eines meiner Paare diese Sitzungen?** (Fund 746) Für jede
+    /// Sitzung: In der laufenden oder der vorigen Epoche lost die Kette ein
+    /// Paar, in dem einer meiner Pods (Position oder Reserve) steht. Sonst
+    /// könnte ein Ortsdienst diesen Pod für eine Sitzung rechnen lassen, deren
+    /// Zahlung die Kette einem anderen gutschreibt.
+    fn sitzungen_meiner_paare(&mut self, sitzungen: &[u64]) -> bool {
+        if sitzungen.is_empty() {
+            return true;
+        }
+        let jetzt = self.kette.zustand().epoch.0;
+        if !self.eigene_pods.contains_key(&jetzt) {
+            let z = self.kette.zustand();
+            let ich = self.miner_ich();
+            let zuteilung = crate::kette::Kette::zuteilung_der_laufenden_epoche(z);
+            let meine: Vec<u32> =
+                zuteilung.pods.iter().filter(|p| ich.is_some_and(|i| p.mitglieder().any(|m| m.miner_id == i))).map(|p| p.pod_index).collect();
+            self.eigene_pods.insert(jetzt, meine);
+            self.eigene_pods.retain(|e, _| e.saturating_add(1) >= jetzt);
+        }
+        let z = self.kette.zustand();
+        let epochen: Vec<(&Vec<myl_types::relais::Paarglied>, &Vec<u32>)> = [Some(jetzt), jetzt.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some((z.getrennt.paare.get(&e)?, self.eigene_pods.get(&e)?)))
+            .collect();
+        crate::nachschub::sitzungen_meiner_paare(&epochen, sitzungen)
+    }
+
     /// Die Kennung als Miner, wenn dieser Knoten zusagt oder rechnet.
     pub fn miner_kennung(&self) -> Option<myl_types::ids::MinerId> {
         self.miner_ich()
@@ -6372,6 +6828,7 @@ impl Knoten {
         self.auszahlung_pflegen(&ich);
         self.archiv_belegen(&ich);
         self.gruppenwurzeln_vorarbeiten(&ich);
+        self.altabschnitt_vorarbeiten();
         self.teilwurzel_nennen(&ich);
         self.teil_belegen(&ich);
         self.altteile_belegen(&ich);
@@ -6443,14 +6900,47 @@ impl Knoten {
     /// Wie [`Self::tx_verbreiten`], für eine geprüfte Transaktion: Der
     /// Erzeuger merkt sich ihre Unterschrift als geprüft.
     fn tx_verbreiten_geprueft(&mut self, g: myl_consensus::block::GepruefteTransaktion) -> bool {
+        self.tx_verbreiten_geprueft_mit_grund(g).is_ok()
+    }
+
+    /// Wie [`Self::tx_verbreiten_geprueft`], mit dem Grund, aus dem der
+    /// Mempool sie abwies (2026-12-08, [`crate::kette::Abweisung`]).
+    fn tx_verbreiten_geprueft_mit_grund(&mut self, g: myl_consensus::block::GepruefteTransaktion) -> Result<(), String> {
         let Ok(daten) = borsh::to_vec(g.inhalt()) else {
-            return false;
+            return Err("nicht kodierbar".into());
         };
-        if self.erzeugt() && !self.kette.aufnehmen_geprueft(g) {
-            return false;
+        let (kennung, absender, nonce) = (g.inhalt().kennung(), g.inhalt().absender_adresse(), g.inhalt().nonce);
+        // ⚑ Jeder volle Knoten haelt, was er selbst verbreitet (NETWORKING
+        //   4.1): siehe `tx_verbreiten`.
+        if !self.kette.ist_zustandslos() {
+            self.kette.aufnehmen_geprueft_mit_grund(g).map_err(|e| e.to_string())?;
         }
+        self.nachsenden.merken(kennung, absender, nonce, daten.clone(), std::time::Instant::now());
         let _ = self.kommandos.send(NodeCommand::Publish { topic: GossipTopic::Transactions, data: daten, result: None });
-        true
+        Ok(())
+    }
+
+    /// ⚑ **Eine Runde des Nachsendens** ([`crate::nachsenden`]), höchstens
+    /// alle fünf Sekunden.
+    fn nachsenden_pflegen(&mut self) {
+        if self.nachsenden.is_empty() || self.nachsenden_zuletzt.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        let jetzt = std::time::Instant::now();
+        self.nachsenden_zuletzt = jetzt;
+        let kette = &self.kette;
+        let faellig = self.nachsenden.runde(jetzt, |a, n, k| kette.wartet_noch(a, n, k));
+        if faellig.is_empty() {
+            return;
+        }
+        self.protokoll.schreibe(
+            Eintrag::neu("nachgesendet")
+                .zahl("anzahl", faellig.len() as i64)
+                .zahl("gemerkt", self.nachsenden.len() as i64),
+        );
+        for daten in faellig {
+            let _ = self.kommandos.send(NodeCommand::Publish { topic: GossipTopic::Transactions, data: daten, result: None });
+        }
     }
 
     fn tx_verbreiten(&mut self, tx: myl_consensus::block::Transaktion) -> bool {
@@ -6459,8 +6949,22 @@ impl Knoten {
         };
         // ⚑ Wer erzeugt, hört sein eigenes Gossip nicht; er nimmt die
         //   Transaktion selbst auf (seit 2026-11-04 jeder volle Miner).
-        if self.erzeugt() && !self.kette.aufnehmen(tx) {
-            return false;
+        // 📌 **Mit Grund im Protokoll** (2026-12-08): Bis hierher fiel eine
+        //   abgewiesene eigene Anweisung wortlos weg; im Podlauf `kurz-u1`
+        //   waren es alle Bündel, und erst die leere Bindung zeigte es.
+        // ⚑ **Jeder volle Knoten, nicht nur ein erzeugender** (NETWORKING
+        //   4.1, 2026-12-08): Fremde Transaktionen aus dem Gossip nimmt jeder
+        //   volle Knoten in den Mempool, eigene nahm nur ein Erzeuger. Mit
+        //   Kompaktbloecken fehlte die eigene dann im Block und kostete einen
+        //   Umlauf zum Weiterleiter.
+        if !self.kette.ist_zustandslos() {
+            let nonce = tx.nonce;
+            if let Err(grund) = self.kette.aufnehmen_mit_grund(tx) {
+                self.protokoll.schreibe(
+                    Eintrag::neu("eigene_tx_abgewiesen").zahl("nonce", nonce.min(i64::MAX as u64) as i64).text("grund", grund.to_string()),
+                );
+                return false;
+            }
         }
         let _ = self.kommandos.send(NodeCommand::Publish { topic: GossipTopic::Transactions, data: daten, result: None });
         true
@@ -6502,6 +7006,13 @@ impl Knoten {
             return;
         }
         self.kette.gruppenwurzeln_vorarbeiten(GRUPPENWURZELN_JE_AUFNAHME);
+    }
+
+    /// ⚑ **Ein vergangener Abschnitt in Scheiben** (S9): je Aufnahme
+    /// höchstens [`GRUPPENWURZELN_JE_AUFNAHME`]; ohne begonnenen Abschnitt
+    /// kostet es nichts.
+    fn altabschnitt_vorarbeiten(&mut self) {
+        self.kette.altabschnitt_vorarbeiten(GRUPPENWURZELN_JE_AUFNAHME);
     }
 
     /// ⚑ **Die Teilwurzel nennen** (Stufe A7): einmal je Abschnitt, als
@@ -7204,6 +7715,7 @@ impl Knoten {
                             netzadresse: s.miner.netzadresse,
                             von,
                             bis,
+                            stimme: self.kette.letzte_stimme(&s.miner.miner_id),
                         })
                         .collect(),
                     zwilling: zwilling(p.pod_index),
@@ -7211,7 +7723,13 @@ impl Knoten {
                     reserve: p
                         .reserve
                         .iter()
-                        .map(|r| myl_types::relais::Podmitglied { miner: r.miner_id, netzadresse: r.netzadresse, von: 0, bis: 0 })
+                        .map(|r| myl_types::relais::Podmitglied {
+                            miner: r.miner_id,
+                            netzadresse: r.netzadresse,
+                            von: 0,
+                            bis: 0,
+                            stimme: self.kette.letzte_stimme(&r.miner_id),
+                        })
                         .collect(),
                 })
             })
@@ -7419,7 +7937,7 @@ impl Knoten {
                     netzwert: self.kette.netzwert(),
                     betreiber: self.eigenes_konto(),
                     // Nie unter dem Boden, wie beim Anwenden.
-                    grundpreis_je_byte: z.grundpreis_je_byte.max(self.konfig.netz.gebuehren.boden_je_byte),
+                    grundpreis_milli: z.grundpreis_milli.max(self.konfig.netz.gebuehren.boden_milli),
                     bekannt: z.accounts.contains_key(&adresse),
                     aufschlag_konto: self.konfig.netz.gebuehren.aufschlag_konto,
                 }));
@@ -7441,6 +7959,7 @@ impl Knoten {
                     myl_types::relais::Gatewayfrage::Ankuendigung { einstieg } => Nachforderung::GetrenntAnkuendigung { einstieg },
                     myl_types::relais::Gatewayfrage::Beginnen(g) => Nachforderung::GetrenntBeginnen(g),
                     myl_types::relais::Gatewayfrage::Zahlen { anfrage, index, glied } => Nachforderung::GetrenntZahlen { anfrage, index, glied },
+                    myl_types::relais::Gatewayfrage::Abholen { anfrage } => Nachforderung::GetrenntAbholen { anfrage },
                 };
                 let Some(daten) = n.als_bytes() else {
                     let _ = rueck.send(Relaisantwort::Fehler("Anfrage nicht serialisierbar".into()));
@@ -7473,10 +7992,8 @@ impl Knoten {
                         return;
                     }
                 };
-                if !self.tx_verbreiten_geprueft(g) {
-                    let _ = rueck.send(Relaisantwort::Fehler(format!(
-                        "vom Mempool abgewiesen (Nonce {nonce}: verbraucht, Mempool voll oder zu viele vom selben Absender)"
-                    )));
+                if let Err(grund) = self.tx_verbreiten_geprueft_mit_grund(g) {
+                    let _ = rueck.send(Relaisantwort::Fehler(format!("vom Mempool abgewiesen (Nonce {nonce}: {grund})")));
                     return;
                 }
                 self.protokoll.schreibe(Eintrag::neu("wallet_tx").zahl("nonce", nonce.min(i64::MAX as u64) as i64));
@@ -8069,7 +8586,7 @@ impl Knoten {
     /// die des Bündels in der Kette ist (wie [`Nachforderung::Verlauf`]).
     fn eigener_verlauf(&mut self, a: &myl_types::Spuranfrage) -> Option<Vec<myl_types::Spurantwort>> {
         let wurzel = self.kette.zustand().stichprobe_wurzeln.iter().find(|(p, _, _)| *p == a.pod).map(|(_, w, _)| *w);
-        self.spurlager.finden(wurzel, |ab| ab.verlauf(a))
+        self.spurlager.finden(a.epoche, &a.pod, wurzel, |ab| ab.verlauf(a))
     }
 
     /// ⚑ **Ein Stück des eigenen Verlaufs** (T6, 2026-11-05), wie beim
@@ -8176,16 +8693,28 @@ impl Knoten {
     /// Abdruck des ganzen, die Bytes ab `ab`; ohne Beleg leer.
     fn schiedsbeleg_stueck(&mut self, anfrage: myl_types::Spuranfrage, ab: u32) -> Nachlieferung {
         let schluessel = (anfrage.epoche.0, anfrage.pod, anfrage.segment);
-        if self.schied_ausgabe.as_ref().is_none_or(|(k, _)| *k != schluessel) {
-            self.schied_ausgabe = self
-                .schiedsbelege
-                .get(&schluessel)
-                .and_then(|b| borsh::to_vec(b).ok())
-                .filter(|b| b.len() <= crate::nachschub::SCHIEDSBELEG_HOECHSTENS_BYTES)
-                .map(|b| (schluessel, Arc::new(b)));
-        }
-        let (gesamt, abdruck, daten) = match self.schied_ausgabe.as_ref().filter(|(k, _)| *k == schluessel) {
-            Some((_, bytes)) => crate::nachschub::belegstueck(bytes, ab),
+        let bytes = match self.schied_ausgabe.iter().position(|(k, _)| *k == schluessel) {
+            Some(i) => self.schied_ausgabe.get(i).map(|(_, b)| Arc::clone(b)),
+            None => {
+                let neu = self
+                    .schiedsbelege
+                    .get(&schluessel)
+                    .and_then(|b| borsh::to_vec(b).ok())
+                    .filter(|b| b.len() <= crate::nachschub::SCHIEDSBELEG_HOECHSTENS_BYTES)
+                    .map(Arc::new);
+                if let Some(b) = &neu {
+                    self.schied_ausgabe.push_back((schluessel, Arc::clone(b)));
+                    while self.schied_ausgabe.iter().map(|(_, b)| b.len()).sum::<usize>() > VERLAUFAUSGABE_HOECHSTENS_BYTES
+                        && self.schied_ausgabe.len() > 1
+                    {
+                        self.schied_ausgabe.pop_front();
+                    }
+                }
+                neu
+            }
+        };
+        let (gesamt, abdruck, daten) = match bytes {
+            Some(bytes) => crate::nachschub::belegstueck(&bytes, ab),
             None => (0, myl_types::Hash::sha256(&[]), Vec::new()),
         };
         self.protokoll.schreibe(
@@ -9437,6 +9966,18 @@ fn archiv_abruf(kette: &Kette) -> Option<Abruf> {
 /// Eine Gegenstelle reihum, die nicht gesperrt ist. Sind alle gesperrt, wird
 /// nach einer Minute neu begonnen: Eine Gegenstelle, die eben nichts hatte,
 /// kann inzwischen etwas haben. `None` heisst: jetzt nicht fragen.
+/// Die Plätze anonymer Antworten, geteilt mit den wartenden Aufgaben.
+type Haltestellen = Arc<std::sync::Mutex<crate::haltestelle::Haltestelle<(libp2p::PeerId, u64), Nachlieferung>>>;
+
+/// Die Haltezeit einer Marke ist um: wartet sie noch, bekommt sie `Laeuft`.
+fn laeuft_melden(halte: &Haltestellen, sender: &tokio::sync::mpsc::UnboundedSender<NodeCommand>, platz: (libp2p::PeerId, u64), marke: u64) {
+    if halte.lock().is_ok_and(|mut h| h.halten_vorbei(&platz, marke)) {
+        if let Some(bytes) = (Nachlieferung::Laeuft { anfrage: platz.1 }).als_bytes() {
+            let _ = sender.send(NodeCommand::Antwort { marke, daten: bytes });
+        }
+    }
+}
+
 /// Die Antwort des Shards auf einen anonymen Auftrag als Nachlieferung, und
 /// was der Dienst sich davon merkt.
 fn anonym_antwort(
@@ -9755,7 +10296,8 @@ impl Knoten {
                 .zahl("eigene_hoehe", eigene as i64)
                 .zahl("ab", ab as i64),
         );
-        self.zweigsuche = Some(Zweigsuche { bei: von, ab, ziel: block.header.height, bloecke: Vec::new(), bytes: 0, angefragt: None });
+        self.zweigsuche =
+            Some(Zweigsuche { bei: von, ab, ziel: block.header.height, bloecke: Vec::new(), bytes: 0, angefragt: None, wegweiser: true });
         self.zweig_pflegen();
     }
 
@@ -9775,13 +10317,35 @@ impl Knoten {
         if self.nachforderungen.iter().any(|n| n.an == bei) || self.hintergrund_bei(&bei) || self.abzug_bei(&bei) || self.abruf_bei(&bei) {
             return;
         }
-        let ab = z.ab + z.bloecke.len() as u64;
-        let bis = ab + crate::nachschub::MAX_BLOECKE_JE_LIEFERUNG - 1;
-        if !self.anfrage_senden(bei, &Nachforderung::Bloecke { ab, bis }) {
+        // ⚑ **Zuerst der Wegweiser** (2026-12-07): Die Gegenstelle findet
+        //   den Gabelpunkt an den Hashes und liefert ab dort; die Blöcke
+        //   darunter, die dieser Knoten schon hat, gehen nicht über die
+        //   Leitung.
+        let anfrage = if z.wegweiser {
+            Nachforderung::Wegweiser { hashes: self.kette.wegweiser() }
+        } else {
+            let ab = z.ab + z.bloecke.len() as u64;
+            Nachforderung::Bloecke { ab, bis: ab + crate::nachschub::MAX_BLOECKE_JE_LIEFERUNG - 1 }
+        };
+        if !self.anfrage_senden(bei, &anfrage) {
             return self.zweig_aufgeben("nicht-gesendet");
         }
         if let Some(z) = self.zweigsuche.as_mut() {
             z.angefragt = Some(std::time::Instant::now());
+        }
+    }
+
+    /// `Nichts` auf eine Anfrage der Zweigsuche. Auf den Wegweiser heisst
+    /// das: Die Gegenstelle kennt ihn nicht (eine ältere Fassung) oder
+    /// teilt keinen der Hashes; dann wie vorher, ganze Blöcke ab `ab`.
+    /// Sonst ist die Suche zu Ende.
+    fn zweig_nichts(&mut self) {
+        match self.zweigsuche.as_mut() {
+            Some(z) if z.wegweiser => {
+                z.wegweiser = false;
+                z.angefragt = None;
+            }
+            _ => self.zweig_aufgeben("nichts"),
         }
     }
 
@@ -9803,6 +10367,24 @@ impl Knoten {
         let Some(mut z) = self.zweigsuche.take() else {
             return;
         };
+        // ⚑ **Die Antwort auf den Wegweiser** beginnt über dem höchsten
+        //   gemeinsamen Block; dort setzt die Suche an. Ob er wirklich an
+        //   die eigene Kette schliesst, prüft `zweig_folgen` am Hash des
+        //   Vorgängers, wie bei jeder Lieferung.
+        if std::mem::take(&mut z.wegweiser) {
+            match bloecke.first().map(|b| b.header.height) {
+                Some(h) if h > self.kette.zweig_boden() && h <= self.kette.hoehe() + 1 => {
+                    self.protokoll.schreibe(
+                        Eintrag::neu("zweig_wegweiser").text("bei", von.to_string()).zahl("ab", h as i64).zahl("bloecke", bloecke.len() as i64),
+                    );
+                    z.ab = h;
+                }
+                _ => {
+                    self.protokoll.schreibe(Eintrag::neu("zweig_aufgegeben").text("bei", von.to_string()).text("grund", "wegweiser").zahl("ab", z.ab as i64));
+                    return;
+                }
+            }
+        }
         let angefragt = crate::nachschub::MAX_BLOECKE_JE_LIEFERUNG as usize;
         let geliefert = bloecke.len();
         for b in bloecke {
@@ -9821,7 +10403,16 @@ impl Knoten {
         // nie mehr, und die Suche gab einen längeren Zweig auf, bevor er die
         // eigene Höhe überholte (Prüfstand: ein Knoten blieb 134 Blöcke
         // zurück).
-        let mehr = geliefert > 0 && (geliefert >= angefragt || letzte <= z.ziel);
+        // ⛔️ **Und solange der fremde Zweig die eigene Höhe nicht
+        // überholt hat** (Podlauf `lang-s4b`, 2026-12-07). 📌 Das Ziel ist
+        // die Höhe des Blocks, der die Suche auslöste, und der liegt an der
+        // eigenen Höhe (`zweig_gesehen` sucht nur bis zur eigenen plus
+        // eins). Nach einer Spaltung wuchs der eigene Zweig während der
+        // Suche weiter; die Suche hörte am alten Ziel auf, verglich einen
+        // Zweig, der kürzer war als die eigene Kette, und blieb. Zwei Knoten
+        // blieben so 350 Blöcke und einen Prüfpunkt hinter der Mehrheit,
+        // jede Suche endete mit `zweig_geblieben`.
+        let mehr = geliefert > 0 && (geliefert >= angefragt || letzte <= z.ziel || letzte <= self.kette.hoehe() + 1);
         let eintrag = |art: &str| {
             Eintrag::neu(art).text("bei", von.to_string()).zahl("ab", z.ab as i64).zahl("bloecke", z.bloecke.len() as i64).zahl("ziel", z.ziel as i64)
         };
@@ -10301,6 +10892,7 @@ pub fn sitzungsstand(
         hoechste_abrechnung: s.zustand.hoechste_abrechnung,
         gueltig_bis: s.kontrakt.gueltig_bis.0,
         widerrufen: s.zustand.widerrufen,
+        kanal_gateway: s.kanal.as_ref().map(|k| k.gateway),
     })
 }
 

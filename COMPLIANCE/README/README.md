@@ -1,7 +1,7 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.11.5
-> **Datum:** 2026-12-05
+> **Version:** 0.11.6
+> **Datum:** 2026-12-08
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
 > der [Selbsteinschätzung](../de/Selbsteinschaetzung.md). Offen: ein
@@ -46,6 +46,10 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.11.6 (2026-12-08): Lizenzliste mit `serde_json` 1.0.157
+
+- `NOTICES.md` neu erzeugt: `serde_json` 1.0.157 statt 1.0.151 und 1.0.154 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659), 927 Pakete statt 928.
 
 ### v0.11.5 (2026-12-05): `freigeben.sh` macht nach einem Abbruch weiter
 

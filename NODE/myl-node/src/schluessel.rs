@@ -223,25 +223,27 @@ impl Konsensschluessel {
             return Self::neu_erzeugen(pfad);
         }
         pruefe_rechte(pfad)?;
-        let inhalt = fs::read_to_string(pfad).map_err(|e| SchluesselFehler::Datei {
+        // ⚑ Genullt nach Gebrauch (Durchsicht vom 2026-12-07): Der Inhalt ist
+        //   das ganze Geheimnis in Hex.
+        let inhalt = zeroize::Zeroizing::new(fs::read_to_string(pfad).map_err(|e| SchluesselFehler::Datei {
             pfad: pfad.to_path_buf(),
             grund: e.to_string(),
-        })?;
+        })?);
         let wort = inhalt
             .lines()
             .map(|l| l.split('#').next().unwrap_or("").trim())
             .find(|l| !l.is_empty())
             .unwrap_or("");
-        let ikm = hex_ikm(wort).ok_or_else(|| SchluesselFehler::KeinSchluessel {
+        let ikm = zeroize::Zeroizing::new(hex_ikm(wort).ok_or_else(|| SchluesselFehler::KeinSchluessel {
             pfad: pfad.to_path_buf(),
-        })?;
+        })?);
         Self::aus_ikm(&ikm, Herkunft::Datei)
     }
 
     /// Erzeugt einen neuen Schlüssel und schreibt ihn mit Rechten `0600`.
     pub fn neu_erzeugen(pfad: &Path) -> Result<Self, SchluesselFehler> {
-        let mut ikm = [0u8; IKM_BYTES];
-        getrandom::fill(&mut ikm)
+        let mut ikm = zeroize::Zeroizing::new([0u8; IKM_BYTES]);
+        getrandom::fill(ikm.as_mut())
             .map_err(|e| SchluesselFehler::KeineEntropie(e.to_string()))?;
 
         if let Some(ordner) = pfad.parent() {
@@ -252,7 +254,7 @@ impl Konsensschluessel {
                 })?;
             }
         }
-        let mut text = String::from(DATEIKOPF);
+        let mut text = zeroize::Zeroizing::new(String::from(DATEIKOPF));
         text.push('\n');
         for b in ikm.iter() {
             text.push_str(&format!("{b:02x}"));
@@ -265,7 +267,7 @@ impl Konsensschluessel {
             pfad: pfad.to_path_buf(),
             grund: e.to_string(),
         })?;
-        Self::aus_ikm(&ikm, Herkunft::NeuErzeugt)
+        Self::aus_ikm(ikm.as_ref(), Herkunft::NeuErzeugt)
     }
 
     /// Ein Schlüssel für den Probelauf, aus einem Teilnehmernamen.
@@ -427,7 +429,7 @@ impl Konsensschluessel {
         epoche: myl_types::ids::EpochId,
         punkte: &myl_siegel::Gegenpunkte,
     ) -> Result<Vec<u8>, SchluesselFehler> {
-        let a = myl_siegel::Epochenankuendigung::fuer_punkte(&self.geheim, epoche, punkte.punkt, punkte.kapselpunkt.clone())
+        let a = myl_siegel::Epochenankuendigung::fuer_punkte(&self.geheim, epoche, punkte)
             .map_err(|_| SchluesselFehler::Bls("ankuendigen"))?;
         borsh::to_vec(&a).map_err(|_| SchluesselFehler::Bls("kodieren"))
     }

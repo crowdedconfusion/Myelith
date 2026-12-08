@@ -1,7 +1,7 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.145.0
-> **Datum:** 2026-12-05
+> **Version:** 0.161.0
+> **Datum:** 2026-12-08
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
 > sobald der Startsatz seiner Validatoren im Release steht.
@@ -360,6 +360,264 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.161.0 (2026-12-08): Kompaktblöcke, zusammengesetzt aus dem Mempool (`myl-node` 0.161.0)
+
+- ⚑ **Mit NETWORKING 0.37.0 gehen Blöcke an volle Knoten kompakt** (neues Modul `kompakt`): Kopf, Kennungen der Transaktionen, Bündel, Prüfungen, Urteile, Unterschrift. Die Kennung ist die Kennung der Transaktion (Hash ihres Kerns), gleich für die volle und die gekürzte Form. Bei 40 Transaktionen je Sekunde sind das rund 8 KB statt rund 180 KB je Block.
+  - `block_verbreiten`: Jeder Block geht kompakt an die vollen Knoten und voll an die zustandslosen, und er kommt in den Teilspeicher (die letzten 32 Blöcke). An allen fünf Stellen, die bisher `Blocks` veröffentlichten.
+  - **Empfang:** Der Knoten sucht jede Kennung im Mempool (`Kette::aus_dem_mempool`) und im Puffer der noch ungeprüften Transaktionen. Fehlt nichts, setzt er zusammen; der Hash des Blocks deckt die Transaktionen, also passt ein falsch zusammengesetzter Block nicht und wird verworfen. Danach läuft der Block wie ein voll empfangener (`block_aus_dem_netz`, die alte Behandlung, unverändert).
+  - **Fehlt etwas**, fragt der Knoten den Weiterleiter nach den fehlenden Stellen (`Nachforderung::KompaktTeile`, Antwort `Nachlieferung::KompaktTeile`, beide angehängt, gedrosselt wie Blöcke, höchstens eine Antwort voll). Wer weiterreicht, hat den Block zusammengesetzt und hält ihn. Höchstens 16 Blöcke warten, jeder höchstens 10 s; danach, bei einer unvollständigen Lieferung oder einer gescheiterten Anfrage wartet der Block nicht weiter, ohne Strafe, und das gewöhnliche Nachholen holt ihn ganz. Nachgelieferte Teile zählen nur vom Gefragten und nur, wenn ihre Kennung passt.
+  - ⛔️ Weitergereicht wird erst der zusammengesetzte und geprüfte Block; ein Kompaktblock, dessen Kennungen nicht zum Hash passen, wird verworfen und bewertet.
+  - ⚑ **Auch aus dem Gossip:** Jede geprüfte Transaktion füllt passende Stellen wartender Blöcke (`Wartende::aus_dem_gossip`), auch eine, die der Mempool abweist; die Kennung bindet über den Zeugenhash Schlüssel und Unterschrift. Was zuerst da ist, zählt. 📌 In `lang-k2` dauerte die Antwort auf die Nachforderung in der Mitte 1,2 s, weil sie auf derselben Leitung hinter dem Transaktionsverkehr stand; die Transaktionen selbst waren oft schon unterwegs.
+  - Die Nachforderung geht durch die Drossel wie das Nachholen von Blöcken (`Art::Bloecke`).
+- ⚑ **Jeder volle Knoten hält, was er selbst verbreitet** (`tx_verbreiten`, `tx_verbreiten_geprueft_mit_grund`, der Testverkehr): bisher nur ein erzeugender, obwohl jeder volle Knoten fremde Transaktionen aus dem Gossip aufnimmt. Weist der eigene Mempool eine Transaktion ab, geht sie nicht hinaus, jetzt auch bei einem vollen Knoten, der nicht erzeugt; der Testverkehr sendet wie bisher trotzdem. 📌 Gefunden an `ein_neu_gestarteter_knoten_stimmt_mit_dem_durchlaufenden_ueberein`: Der Zeuge vermisste in jedem Block seine eigene Transaktion, fragte jedes Mal beim Erzeuger nach, und den letzten Block bekam er nicht mehr, weil der Erzeuger beendet war.
+- Neue Einträge: `kompakt_fehlt`, `kompakt_nachgeliefert` (mit Dauer und `quelle`, `anfrage` oder `gossip`), `kompakt_verfallen`, `kompakt_gescheitert`, `kompakt_falsch`.
+- Die Probe `blockkette` zählt die Kompaktblöcke, denn volle Knoten empfangen nur noch diese.
+- Proben: `ein_kompaktblock_wird_wieder_derselbe_block`, `fehlende_stellen_werden_genannt`, `fehlendes_kommt_auch_aus_dem_gossip`, `vertauschte_transaktionen_ergeben_keinen_block`, `ein_kompaktblock_ist_klein`, `nachgeliefert_wird_nur_was_passt`, `speicher_und_wartende_sind_gedeckelt`; über das Netz `ein_kompaktblock_holt_die_fehlende_transaktion_nach` (Beta vermisst eine Transaktion, Alpha liefert sie nach, gleiche Wurzel). `ein_echter_block_kommt_an_unsinn_nicht` schickt einen Kompaktblock.
+- `serde_json` 1.0.157 wegen RUSTSEC-2026-0649, RUSTSEC-2026-0650 und RUSTSEC-2026-0659: Ein `RawValue` aus einer Map wurde nicht geprüft, eine Eingabe über `RawValue` umging die Tiefengrenze und konnte den Stapel sprengen, und `bool` als Schlüssel einer Map ergab eine Fehlermeldung aus ungültigem UTF-8. cargo-deny war damit rot. Der eigene Code nutzt weder `RawValue` noch Maps mit `bool` als Schlüssel. Geändert hat sich nur die Sperrdatei.
+
+### v0.160.0 (2026-12-08): Blöcke und Konsensrunden über den Eilweg (`myl-node` 0.160.0)
+
+- ⚑ Mit `myl-net` 0.32.0 (NETWORKING 0.36.0) gehen Blöcke und Konsensrunden über eine eigene Gossipsub-Instanz mit eigener Warteschlange je Verbindung; unter Transaktionslast warten sie nicht mehr hinter Transaktionen. Am Knoten ändert sich nichts außer dem Drahtformat. ⛔️ Ein Knoten vor 0.160.0 hört die Blöcke eines Knotens ab 0.160.0 nicht.
+- Der Eintrag `langsam` nennt mit `eilweg`, welche Warteschlange voll war.
+
+### v0.159.1 (2026-12-08): Miner decken nicht vorab, eigene Abweisungen im Protokoll (`myl-node` 0.159.1)
+
+- ⚑ **Registrierte Miner sind von der Deckung im Mempool ausgenommen**, wie Neulinge (`muss_decken`, bei der Aufnahme und beim Bereinigen). Ein Miner unterschreibt Bündel, Zusagen und Prüfungen mit dem Schlüssel seines Minerkontos, und das trägt oft kein freies Guthaben, bis eine Gutschrift kommt; seine Anweisungen warten so lange, wie vor 0.159.0. Die Kette prüft die Gebühr im Block unverändert, und die Obergrenze je Absender gilt weiter. Ein Miner ist registriert und gesperrt, also keine billige Identität.
+  - 📌 Im Podlauf `kurz-u1` (mit 0.159.0) wies der eigene Mempool jedes der sechs Bündel ab, und die Bindung blieb in allen Epochen leer; derselbe Lauf mit 0.157.0 (`kurz-d5`) band Epoche 2 vollständig.
+- ⚑ **Eine abgewiesene eigene Anweisung steht im Protokoll** (Eintrag `eigene_tx_abgewiesen` mit Nummer und Grund). 📌 Bis hierher fiel sie wortlos weg; erst die leere Bindung zeigte, dass kein Bündel die Kette erreichte.
+- Probe: `ein_miner_wartet_ohne_deckung`.
+
+### v0.159.0 (2026-12-08): Mempool nach Deckung, Gründe einer Abweisung, Lücken heilen, Grundpreis in Tausendsteln (`myl-node` 0.159.0)
+
+- ⚑ **Der Mempool nimmt nur, was der Absender bezahlen kann:** Die Gebühren aller wartenden Transaktionen eines Absenders und der neuen zusammen dürfen sein Guthaben nicht übersteigen (je Absender als laufende Summe geführt, keine Schleife über den Mempool, Fund 668). Gezählt wird nur die Gebühr: Eine Anweisung, die am Betrag scheitert, verbraucht ihre Nummer und zahlt trotzdem, und der Mempool weist nichts ab, was die Kette nähme. Neulinge ohne Guthaben bleiben in ihrem eigenen Kontingent. Nach jedem Block fallen je Absender die höchsten Nummern, bis der Rest gedeckt ist, nie eine aus der Mitte.
+  - 📌 In `lang-d5`, `lang-d5c` und `lang-d5d` konnte jeder von 100 Absendern 10 Burns bezahlen und schickte 30. Jede einzelne war bei der Aufnahme gedeckt, alle zusammen nicht; die übrigen 2 008 lagen 256 Höhen lang im Mempool und in den Plätzen ihrer Absender. Gegen Fund 627 abgewogen: Ein Guthaben, das erst im selben Block käme, zählt nicht.
+- ⚑ **`Abweisung`, der Grund einer Abweisung** (`aufnehmen_mit_grund`, `aufnehmen_geprueft_mit_grund`; `aufnehmen` bleibt): verbrauchte Nummer, Neulinge voll, gleiche Nummer wartet, Absender voll, Mempool voll, ungedeckt (mit Bedarf und Guthaben). Eine Wallet liest den einen Grund statt bisher vier in einem Satz.
+- ⚑ **Lücken heilen** (Modul `nachsenden`): Was ein Knoten für eine Wallet angenommen und verbreitet hat, sendet er erneut, solange es in seinem Mempool wartet: frühestens nach 60 s, höchstens dreimal, höchstens 64 je Runde, eine Runde alle 5 s, höchstens 4 096 gemerkte. Neuer Eintrag `nachgesendet`. 📌 Unter Stau verwirft Gossip Nachrichten; fiel die Nummer `n` eines Absenders bei einem Erzeuger aus, wartete jede spätere dort bis zum Verfall. Das erneute Senden ist kein Duplikat für Gossip (Kennung aus Absender und Folgenummer).
+- Mit CONSENSUS 0.104.0: Der Grundpreis zählt in Tausendsteln, `Gebuehren::boden_je_byte` heisst `boden_milli` und steht auf 1 000; die Metrik heisst `myelith_grundpreis_milli`, die Zahl im Eintrag `grundpreis_milli`. Am Boden kostet jede Transaktion dasselbe wie vorher.
+- Proben: `der_mempool_nimmt_nur_gedecktes`, `ungedecktes_faellt_von_oben`, `der_grundpreis_rechnet_in_tausendsteln`, `nachsenden_wartet_die_frist_ab_und_hoert_auf`, `nachsenden_bleibt_begrenzt`; `der_mempool_nimmt_hoechstens_seine_grenze_auf` gibt jedem Absender genug für seine Gebühren.
+
+### v0.158.0 (2026-12-08): Langsame Gegenstellen und der ungelesene Ereigniskanal im Protokoll (`myl-node` 0.158.0)
+
+- Mit NETWORKING 0.35.0: neuer Eintrag `langsam` (Gegenstelle, verworfene Nachrichten mit Vorrang und übrige), wenn Gossipsub einer Gegenstelle nichts mehr in die Warteschlange legen konnte.
+- Der Eintrag `tx_zaehler` nennt `ereignisse_ungelesen`: was die Netzschicht geliefert und der Knoten noch nicht gelesen hat. Der Kanal ist ungedeckelt.
+- Neue Angabe `--gossip-warteschlange <n>`: so viele Nachrichten hält Gossipsub je Verbindung zum Senden bereit (Vorgabe 500 nach NETWORKING 0.35.0, libp2p selbst 5 000). Für den Vergleich im Podlauf.
+- 📌 Unter Last (`lang-d5`, `lang-d5b`) stieg der Speicher je Knoten auf 1,2 bis 1,4 GB, und die Zustellung brach eine Minute nach jeder Spitze ein (über alle Knoten 54 500, dann 11 600 Transaktionen je Minute). Gedeckelte Arenen von glibc (`MALLOC_ARENA_MAX=2`) senkten den Speicher nur um rund 15 %. Die neuen Einträge sollen zeigen, ob volle Warteschlangen in Gossipsub oder der Ereigniskanal den Speicher halten.
+- ⚠️ Das Feld `txs` im Eintrag `block_erzeugt` ist die Füllung des Mempools vor dem Block, nicht die Zahl der Transaktionen im Block; eine Auswertung las es falsch. Der Name bleibt, weil die Auswertungen der Podläufe ihn lesen.
+
+### v0.157.1 (2026-12-08): Die Rolle `gateway` rechnet keine Anzahlung ohne Stück ab (`myl-node` 0.157.1)
+
+- Mit GATEWAY 0.21.1: Der Gatewaydienst rechnet einen Kanal nur bis vor die älteste Anzahlung ab, für die noch kein Stück kam; lehnt der Pod ab, nimmt er sie zurück, und Nutzer und Gateway bleiben sich über den Kanal einig. 📌 Im Podlauf `lang-d5` war eine Anzahlung schon auf der Kette, als der Pod ablehnte, und jede weitere Frage auf dem Kanal scheiterte.
+
+### v0.157.0 (2026-12-07): Alte Archivabschnitte in Scheiben (`myl-node` 0.157.0)
+
+- ⛔️ **Durchsicht der Sicherheit, S9, abgeschlossen:** Die Gruppenwurzeln eines vergangenen Abschnitts, die ein Nachrücker für seinen Teil braucht, entstehen nicht mehr am Stück in der Ereignisschleife (rund 112 Gruppen zu je 5 ms Codierung und mehr, dazu das Lesen), sondern in Scheiben wie beim laufenden Abschnitt: `Kette::altabschnitt_vorarbeiten`, je Aufnahme und je Teilanfrage höchstens 20 ms. Eine kalte Anfrage beginnt die Rechnung nur und bekommt `Nichts`; einer zur Zeit, ein neuer höchstens alle 10 s, fertig in den Zwischenspeicher für 16 Abschnitte.
+- 📌 Bis dahin konnte ein Angreifer, der durch mehr als 16 alte Abschnitte kreiste, alle 10 s eine Rechnung von einer halben Sekunde und mehr in der Schleife erzwingen (gedeckelt seit 0.151.4, nicht null).
+- Eine Teilanfrage für einen alten Abschnitt hängt nicht mehr daran, dass die Gruppenwurzeln des laufenden fertig sind.
+- Probe in `verdichtung`: kalt kein Teil, dann je Scheibe mit Frist null genau eine Gruppe, danach jeder Teil mit Beweis.
+- `eine_kopie_laedt_ihre_geschichte_mit_beweisen` arbeitet den vergangenen Abschnitt vor, bevor sie seine Teile abfragt; sie fragte ihn kalt ab und brach an der ersten Teilanfrage.
+
+### v0.156.0 (2026-12-07): Pod und Epoche der Zusage gehen an den Shard (`myl-node` 0.156.0)
+
+- ⚑ **Entscheidung 5:** Der Knoten reicht mit `AnonymStarten` Pod und Epoche der Zusage an seinen Shard; der rechnet nur für sie (COMPUTE_PIPELINE 0.86.0).
+- ⛔️ Der Gatewaydienst nimmt die Anzahlung zurück, wenn der Pod einen Beginn ohne ein Stück ablehnt oder er still liegt (GATEWAY 0.21.0).
+- Zwei ungenutzte Einbindungen im Rechenweg entfernt.
+
+### v0.155.0 (2026-12-07): Stimmen als Lebenszeichen, Abrechnen und Belegen in Stufen (`myl-node` 0.155.0)
+
+- ⚑ **Entscheidung 6 (S5):** Die Kette merkt sich je Miner die Höhe der jüngsten geprüften Prüfpunktstimme (`Kette::stimme_vermerken`, `letzte_stimme`): aus den Unterzeichnern jedes Zertifikats, aus jeder geprüften Stimme aus dem Netz und aus der eigenen. Das Podbild nennt sie je Mitglied (`Podmitglied::stimme`). Nur im Speicher, höchstens 1 024 Wähler, dann fällt, was zwei Epochen zurückliegt.
+- `shard_angekuendigt` nennt die eigene Kennung, damit ein Nutzer diesen Einstieg selbst wählen kann (`myl getrennt --einstieg`).
+- ⚑ **Entscheidung 7:** Der Gatewaydienst schickt je Kanal alle Stufen der Abrechnung, `anonym_belegen` belegt eine Freigabe in Stufen vom schon Belegten aus, beide mit `von` und aufeinanderfolgenden Nonces. 📌 Ein langer anonymer Auftrag (mehr als 4 096 Glieder) liess sich vorher nicht belegen, denn die Kette prüft je Anweisung höchstens so weit.
+- Proben: `burn_nr` (Kette) und `block` (Speicher) unterschreiben je Eingabe einmal. 📌 Seit der hedged Unterschrift (SHARED_TYPES 0.85.0) ist eine zweimal gebaute Transaktion eine andere; acht Proben erwarteten gleiche Bytes. Im Betrieb sendet eine Wallet dieselben Bytes erneut, und neu unterschrieben ist es eine andere Transaktion mit derselben Nummer, die der Wartebereich nicht doppelt nimmt.
+
+### v0.154.0 (2026-12-07): Der Knoten verbürgt den Prüfschlüssel seines Shards (`myl-node` 0.154.0)
+
+- ⚑ **Durchsicht der Sicherheit, S1** (NETWORKING 0.34.0): Der Knoten liest Punkt, Kapselpunkt und Prüfschlüssel seines Shards mit `Gegenpunkte::aus_roh` und unterschreibt alle drei in der Shardankündigung. Ein Shard, der keinen gültigen Prüfschlüssel nennt, wird nicht angekündigt.
+- Der Rechenweg liest die Gegenstelle des Shards ebenso; eine Antwort ohne gültigen Prüfschlüssel gilt als keine Antwort.
+- ⛔️ Verfahren 4 auf der Leitung: Ein Knoten dieser Fassung versteht einen älteren Shard nicht und umgekehrt.
+
+### v0.153.0 (2026-12-07): Das Testnetz läuft mit 6 s je Block (`myl-node` 0.153.0)
+
+- ⚑ **`TESTNETZ_INT4.slot_ms` 2 000 → 6 000** (Entscheidung des Projektinhabers vom 2026-12-07, CONSENSUS 0.102.0: 600 Blöcke je Epoche, 50 je Prüfpunkt). Ein voller Block von 1 MB braucht weltweit rund 2,3 s bis zu allen Knoten; bei 2 s entstehen vor der Endgültigkeit regelmässig Gabeln (Podlauf `lang-s4g`), ein teuer zu prüfender Block drängt die Prüfung über den Slot, und eine Uhrabweichung von einer Sekunde ist ein halber Slot.
+- `AUFHOLEN_HOECHSTENS_SLOTS` ist jetzt `BLOECKE_JE_PRUEFPUNKT` statt fest 150, wie sein Kommentar es meinte (ein Abstand der Prüfpunkte).
+- Durchgesehen, ohne Änderung: die Rückwege (vier Prüfpunkte), der Vorhalt der Zeugen (drei), das Prüf- und das Schiedsfenster (Teile der Epoche), die Periode des Archivs (64 Epochen) folgen den Konstanten. `WARTEN_HOECHSTENS_HOEHEN` (256) ist jetzt rund 25 Minuten statt 8,5; die Zahl der Plätze im Mempool begrenzt, was liegen bleibt. `AUFHOLEN_SLOTS` (5) ist jetzt 30 s nach einem Neustart.
+- Der Grundpreis rechnet seinen Bruch aus dem Takt (0.152.0) und steigt damit auch bei 6 s um ein Achtel je zwölf Sekunden voller Blöcke.
+- Proben mit festen Höhen nachgezogen: Abzug und Wiederanlauf (Grenzen der Epoche), Wechselbelege (Prüfpunkt im Beleg), Vertrauensfrist (6 s je Slot sind 112 Stunden), Kapazität (600 Blöcke zu 6 s sind eine Stunde; der Auftragslauf vom 2026-11-25 mit seiner Epoche von 24 Minuten jetzt bei 2,4 s), Prüfpunkte (bestätigt mit dem Zertifikat von 200 statt 300), zustandsloser Folger (sechs Überweisungen in 600 Blöcken).
+
+### v0.152.0 (2026-12-07): Der Grundpreis folgt einem Überschuss über dem Ziel, Kanäle löst die Kette selbst auf (`myl-node` 0.152.0)
+
+- ⛔️ **Zustandsformat geändert** (`myl-ledger` 0.70.0); eine Kette aus einer älteren Fassung läuft nicht weiter.
+- **Lauf `lang-s4g`:** Nach der Laststufe lag der Grundpreis bei 7 statt beim Boden 1, und die Last der nächsten Stufe war für rund 1 je Gebühreneinheit ausgestattet. Die alte Regel rechnete `preis · (1 ± abstand / 8)` je Block und rundete ab: Unter acht verlor ein Schritt nach unten alles, einer nach oben gewann mindestens eins. Der Preis rastete ein.
+- ⚑ **Die neue Regel** (Entscheidung vom 2026-12-07): Der Zustand hält den Überschuss, die Summe dessen, was Blöcke über dem Ziel verbrauchten, abzüglich dessen, was sie darunter blieben, nie unter null. Der Preis ist `boden · exp(überschuss / F)` über der eingefrorenen Tabelle aus `myl-tokenomics`, ohne Gleitkomma. Gleich viel über und unter dem Ziel bringt ihn genau zurück, bei jedem Preis.
+  - `F = ziel · 101 884 / takt`: Bei vollen Blöcken steigt der Preis um ein Achtel je zwölf Sekunden, unabhängig vom Takt. Die alte Regel hob ihn um ein Achtel je Block, bei 2 s Takt also sechsmal so schnell wie jetzt, bei 200 ms sechzigmal.
+  - Der Überschuss läuft höchstens bis zehn `F`, der Preis also höchstens auf das e^10-Fache des Bodens (rund 22 026); bis dorthin rechnet die Tabelle.
+  - ⚠️ Der Takt kommt wie bei der Kapazität aus `takt_setzen`, also auch aus `--blocktakt`; alle Knoten eines Netzes brauchen denselben.
+  - ⚠️ Bei einem Boden von 1 steigt der Preis in ganzen Schritten: 2 erst nach `ln 2 · F`. Das ist grob, aber symmetrisch.
+- Probe `der_grundpreis_folgt_dem_ueberschuss` ersetzt `der_grundpreis_wandert_um_hoechstens_ein_achtel`: ein Achtel je zwölf Sekunden bei 6 s und bei 600 ms, kein Einrasten bei Boden 1, 7 und 800, Decke, kein Überlauf.
+- **Kanäle:** Das Aufräumen am Epochenwechsel löst auch abgelaufene Kanäle auf (CONSENSUS 0.101.0); der Knoten ruft es wie bisher.
+
+### v0.151.6 (2026-12-07): Die Gabelwahl zählt nur Prüfpunkte über der Gabel (`myl-node` 0.151.6)
+
+- ⛔️ **Lauf `lang-s4g`:** Nach der Laststufe blieb das Netz gespalten, sieben Knoten rund 5 800 Blöcke hinter acht. Es war keine Lücke im Nachholen: Jede Zweigsuche der sieben endete mit `zweig_geblieben`.
+  - Die Gabel lag bei 20 859. Die sieben trugen auf ihrem Zweig das Zertifikat für 20 850, die acht hatten es nie zusammenbekommen; ihre Blöcke trugen das von 20 700.
+  - `gerechtfertigt_ueber` zählte jedes Zertifikat, das ein Block über der Gabel trug, auch eines für einen Block darunter. Die sieben hielten ihren kürzeren Zweig für besser gerechtfertigt; die acht rechtfertigten später allein (ruhende Mitglieder) und hatten keinen Grund zu wechseln.
+- ⚑ **Nur ein Ziel über der Gabel zählt**, beim eigenen und beim fremden Zweig und im Vergleich nach dem probeweisen Wechsel. Ein Prüfpunkt an oder unter der Gabel ist Vorfahr beider Zweige (Gasper: die Wahl beginnt beim gerechtfertigten Prüfpunkt und wählt unter seinen Nachfahren).
+- ⚑ **Nach einem Wechsel bietet der Knoten ein solches Zertifikat wieder an**, wenn nur der alte Zweig es trug; der nächste eigene Block trägt es. In den Zustand kommt es so nur über einen Block.
+- Probe `die_wahl_des_zweigs`: Das Zertifikat des eigenen Blocks über der Gabel schlägt einen längeren Zweig; eines an der Gabel nicht, der längere gewinnt, und der nächste Block trägt es wieder. Die alte Probe hielt das fehlerhafte Verhalten fest (Zertifikat genau an der Gabel).
+
+### v0.151.5 (2026-12-07): Jede Frage nach einem Einstieg im Protokoll (`myl-node` 0.151.5)
+
+- **Lauf `lang-s4e`:** Ein Nutzer fand in einer Epoche mit Einstieg keinen; das Gateway hatte den Einstieg nicht weitergefragt.
+  - Antworten aus dem Speicher der Ankündigungen und Fragen, die auf eine laufende warten, hinterliessen keine Spur; der Fall war aus den Protokollen nicht zu klären.
+- Jetzt schreibt das Gateway je Frage `gateway_ankuendigung` mit den ersten acht Bytes des Einstiegs und dem Weg: `an_pod`, `speicher`, `warten` oder `nichts`.
+
+### v0.151.4 (2026-12-07): Durchsicht der Sicherheit: Anonymdienst, Wegweiser nur aus dem Speicher, Drossel für Aufträge, Schlüsseldatei genullt, alte Archivabschnitte gedeckelt, der Erzeuger wählt nur Ausführbares, eine Nummer wartet höchstens einmal (`myl-node` 0.151.4)
+
+- **Anonymdienst, `annehmen`:**
+  - Vorher: zuerst beide Unterschriften der Freigabe (eine Paarung und ML-DSA) und die Hashkette von Glied null bis `index` (bis 65 536 Schritte SHA3), danach Epoche, Nummer, Pod, Anzahlung und Deckung. Jede Anfrage mit falscher Epoche oder zu grossem Index kostete die volle Prüfung, in der Schleife, die die Kette führt.
+  - Jetzt das Billige zuerst, dazu eine Obergrenze für den ersten Index (Anzahlung plus `ABRECHNUNG_SCHRITTE_HOECHSTENS`). Dann unter der Sperre Platz, Nummer und Deckung, danach Unterschriften und Kette, und vor dem Eintragen noch einmal unter der Sperre.
+- **Anonymdienst, `weiter`:**
+  - Vorher wurde die Kette bei jeder Zahlung von Glied null an geprüft; bei einer langen Antwort war das quadratisch.
+  - Jetzt vom zuletzt bekannten Glied aus, höchstens `ABRECHNUNG_SCHRITTE_HOECHSTENS` weit, wie die Abrechnung im Ledger. Dieselbe Zahlung noch einmal gilt, wenn sie dasselbe Glied trägt.
+- **Drossel:** Neue Art `Auftrag` (64 je Sekunde und Gegenstelle, 320 gesamt) für `AnonymStarten`, `AnonymWeiter`, `GetrenntBeginnen` und `GetrenntZahlen`. Bis hierher ging keine an der Drossel vorbei.
+- ⛔️ **Wegweiser nur aus dem Speicher** (Fehler aus 0.151.3):
+  - `Kette::gemeinsam_bis` nahm `eigener_hash`, und der liest unter dem Fenster einen ganzen Block von der Platte (bis 2 MiB). Ein Wegweiser von wenigen hundert Byte mit tiefen Einträgen hätte je Anfrage Megabyte gelesen.
+  - Jetzt nur Spitze, Rückwege und Fenster. Sonst `Nichts`, und der Suchende holt wie früher Blöcke.
+- **Schlüsseldatei:** Inhalt, Ausgangsmaterial und der Text beim Erzeugen sind jetzt `Zeroizing`.
+- ⛔️ **Teile vergangener Abschnitte** (C2, `Kette::altteilstueck`):
+  - Der Zwischenspeicher hielt die Gruppenwurzeln eines einzigen Abschnitts. Wer abwechselnd Teile zweier alter Abschnitte erfragte, erzwang bei jeder Anfrage die ganze Rechnung (jede Gruppe des Abschnitts lesen und codieren), am Stück in der Ereignisschleife, 32 Mal je Sekunde durch die Drossel.
+  - Jetzt hält die Kette bis zu `ALTABSCHNITTE_BEHALTEN` (16) Abschnitte, und einer, der nicht im Speicher liegt, wird höchstens alle `ALTABSCHNITT_KALT_ABSTAND` (10 s) gerechnet; sonst `Nichts`.
+  - ⚠️ Offen: die Rechnung in Scheiben wie beim laufenden Abschnitt (`gruppenwurzeln_vorarbeiten`).
+- ⛔️ **Der Erzeuger wählt nur, was jetzt ausführbar ist** (Lauf `lang-s4d`, Epoche 10):
+  - Vorher wählte `baue_block_im_slot` nach Eingang bis zum Budget, und was beim Anwenden scheiterte, ging wieder nach vorn. Füllten Transaktionen mit einer Lücke in der Nummer das Budget, blieben die Blöcke leer: 140 s lang bei 1000 bis 1900 Wartenden, und eine Kanaleröffnung kam in drei Versuchen nicht in die Kette.
+  - Jetzt je Absender lückenlos ab der Nummer seines Kontos; eine Lücke belegt keinen Platz. Je Absender nach Nummer geordnet, auf den Plätzen seines Eingangs, sodass eine überholte Nummer mit ihrer Nachfolgerin in denselben Block kommt. Was scheitert, wartet hinten.
+  - Reine Politik des Erzeugers; der Übergang ändert sich nicht.
+  - Probe: `ein_block_ordnet_je_absender_nach_nummer`.
+- ⛔️ **Eine Nummer wartet höchstens einmal** (Lauf `lang-s4d`):
+  - Wallets, deren Transaktionen nicht in Blöcke kamen, sandten sie alle 10 s erneut, und jede Kopie kam wieder in den Mempool, bis zum Kontingent des Absenders: 2000 bis 5900 Wartende, bei k3 bis 6000 Eingänge je Minute.
+  - Jetzt führt der Mempool je Absender und Nummer die Kennung der wartenden Transaktion. Dieselbe noch einmal gilt als angenommen und wird weiterverbreitet, aber nicht doppelt geführt. Eine andere mit derselben Nummer ersetzt die wartende nur, wenn sie je Einheit mehr bietet; so kommt, wer zu wenig Gebühr zugesagt hatte, mit derselben Nummer und mehr doch noch hinein (`wer_die_gebuehr_nicht_zusagt_wartet`). Die Kennung wird einmal bei der Aufnahme gerechnet.
+  - Probe: `eine_nummer_wartet_hoechstens_einmal`; `eine_niedrigere_nummer_geht_vor` und `eine_doppelt_eingereichte_transaktion_faellt_mit_dem_block_ganz_heraus` an die neue Bedeutung angepasst.
+- Probe: `der_wegweiser_findet_den_gabelpunkt` prüft auch, dass ein Eintrag unter dem Fenster nicht trifft.
+
+### v0.151.3 (2026-12-07): Die Zweigsuche fragt mit einem Wegweiser und wartet so lange wie das Nachholen (`myl-node` 0.151.3)
+
+- ⛔️ **Gefunden im Podlauf `lang-s4c`** (mit 0.151.2): Das Gateway k16 blieb bei 19 911 auf einem eigenen Block, während die Kette auf 23 250 wuchs.
+  - Folge: Der getrennte Weg fiel aus („der Kanal kam nicht in die Kette“).
+  - Alle anderen 14 Knoten hielten dieselbe Finalität.
+  - 285 Zweigsuchen, keine kam an. Fast alle endeten mit `zeit`, nie über `ab 19 905`.
+- **Die Ursache hat zwei Teile.**
+  - **Die Frist:** `ZWEIG_WARTEN` stand auf 10 s, gesetzt am 2026-11-04, als eine Lieferung klein war. Seit 0.142.1 trägt sie bis 128 KiB, bemessen auf rund sechs Sekunden über die schlechteste Leitung und auf die Antwortfrist des gewöhnlichen Nachholens (30 s). Gemessen: Die Gegenstelle schickte den nächsten Block nach 4,6 s ab, und das Gateway gab nach 14,1 s auf, ohne ihn verarbeitet zu haben.
+  - **Die Menge:** Die Suche holte ab 16 Höhen unter der eigenen Spitze ganze Blöcke, die der Knoten schon hatte. Die Blöcke der Schiedsflut (15 bis 64 Transaktionen) füllten je eine Lieferung allein. Um über die eigene Höhe zu kommen, brauchte die Suche rund 17 Runden zu 5 bis 8 s. Eine einzige zu lange Runde warf alles weg, und die nächste Suche begann wieder unten.
+- **Der Wegweiser** (`Nachforderung::Wegweiser`, angehängt): eigene Blockhashes von der Spitze abwärts, zuerst dicht, dann mit doppelter Schrittweite, damit wenige Einträge über eine lange Kette reichen:
+  - Der Suchende schickt eigene Hashes, die Spitze und 16 darunter einzeln, danach mit doppelter Schrittweite bis zum Boden der Zweigwahl (`wegweiser_hoehen`, höchstens 64).
+  - Die Gegenstelle nennt die höchste Höhe, deren Hash auf ihrer Kette liegt (`Kette::gemeinsam_bis`), und liefert ab dem Block darüber, gekürzt wie jede Lieferung.
+  - Die Suche setzt dort an; was sie danach holt, ist der fremde Zweig. Ob er anschliesst, prüft `zweig_folgen` am Hash des Vorgängers, wie bisher.
+  - Eine Gegenstelle älterer Fassung antwortet mit `Nichts`; dann holt die Suche wie bisher ganze Blöcke ab `ab`.
+  - Die Anfrage geht durch die Drossel der Blockanfragen. Eine Gegenstelle sieht höchstens 64 Einträge an, denn jeder kann einen Lesezugriff kosten.
+  - Neue Protokollzeile `zweig_wegweiser` (bei, ab, Blöcke).
+- **`ZWEIG_WARTEN` ist jetzt `ANFRAGEFRIST` plus 5 s.** Eine verlorene Anfrage meldet der Transport nach der Antwortfrist selbst (`zweig_aufgeben("gescheitert")`); die eigene Frist ist nur der Rückhalt dahinter.
+- Proben:
+  - `der_wegweiser_ist_dicht_an_der_spitze_und_endet_am_boden`: die Höhen, der Draht.
+  - `der_wegweiser_findet_den_gabelpunkt`: Gabelpunkt auch bei ungeordneter Eingabe, Wechsel des Zweigs mit der Antwort, eigener und fremder Wegweiser, die Obergrenze der Einträge.
+  - `ein_knoten_folgt_dem_laengeren_zweig` prüft jetzt den Wechsel über den Wegweiser ab dem Gabelpunkt.
+
+### v0.151.2 (2026-12-07): Die Zweigsuche holt, bis der fremde Zweig die eigene Höhe überholt; mehrere Schiedsbelege bereit (`myl-node` 0.151.2)
+
+- ⛔️ **Gefunden im Podlauf `lang-s4b`**, nach dem Fix aus 0.151.1: Es gab kein `erzeuger-unbelegt` mehr, aber nach jeder Schiedsflut blieben Knoten auf ihrem Zweig, und die Finalität ruhte für alle (bei 12 600, die Spitzen zwischen 12 880 und 14 282, k13 bei 8626).
+  - Jede Zweigsuche endete mit `zweig_geblieben`. Ihr Ziel ist die Höhe des Blocks, der sie auslöste, und der liegt an der eigenen Höhe (`zweig_gesehen` sucht nur bis zur eigenen plus eins).
+  - Die Lieferungen sind nach Bytes gekürzt (rund 17 Blöcke). Die Suche hörte am Ziel auf, während der eigene Zweig weiterwuchs, und verglich einen Zweig, der kürzer war als die eigene Kette.
+  - `zweig_geliefert` holt jetzt weiter, solange der fremde Zweig die eigene Höhe nicht überholt hat. Die Grenzen bleiben: höchstens 32 Blöcke über die eigene Höhe, die Bytegrenze, und eine leere Lieferung beendet die Suche.
+- **Ein Mitglied hielt nur einen ausgelieferten Schiedsbeleg bereit** (`schied_ausgabe`). Fragten die Abstimmenden reihum nach verschiedenen Segmenten, serialisierte es jeden Beleg (rund 3 MB) für jedes Stück neu: 3487-mal in fünf Minuten, in der Schleife, die auch die Kette führt. Es fiel 600 Blöcke zurück.
+  - Jetzt hält es mehrere, zusammen höchstens 64 MiB, wie die Verläufe (`verlauf_ausgabe`, Fund 728).
+  - ⚠️ Offen: Jeder Abstimmende holt jeden Beleg ganz; die Last bleibt beim Mitglied.
+
+### v0.151.1 (2026-12-07): Ein Block eines anderen Zweigs wird nicht gegen den eigenen Zustand geurteilt (`myl-node` 0.151.1)
+
+- ⛔️ **Gefunden im Podlauf `lang-s4`** (Fälscher, Störer, Verweigerer, Zwillinge, 4 Validatoren, 200 ms je Slot):
+  - Der Auslöser: Am Wechsel nach Epoche 4 kamen in wenigen Sekunden rund 600 Transaktionen der Schiedsrunde gegen den Fälscher, je rund 7,5 KB.
+  - Die Blöcke danach trugen 40 bis 60 davon und wuchsen auf rund 135 KB je Nachricht. Die Verbreitung kam nicht nach, und die Kette gabelte sich.
+  - Eine Gabel ist erlaubt. Der Fehler war, dass sie nie wieder zusammenfand: Sechs Knoten blieben bei Höhe 7000 stehen, acht kamen auf 11 143, die Finalität ruhte für alle bei 6300, und nach 45 min antwortete die Tür nicht mehr („kein Pod hat gerechnet“).
+- **Die Ursache:** `erzeuger_traegt` prüfte einen Block, der nicht an die eigene Spitze anschliesst, gegen den Satz aus dem **eigenen** Zustand, und das vor der Frage nach dem Anschluss.
+  - Dieser Satz filtert, wer ruht (Inaktivität, säumige Saat). Ruhen hängt am Zweig: Nach der Spaltung ruhte auf jeder Seite die andere.
+  - Jede Seite wies deshalb die Erzeuger der anderen als `ErzeugerUnbelegt` ab, statt den Zweig zu suchen, und bewertete die Absender ab. Das Gossip-Netz fiel auf einen Partner je Thema.
+  - Gemessen: Genau die sechs Erzeuger der einen Seite wurden von der anderen abgewiesen, und umgekehrt.
+- **Die Regel jetzt:** Abseits der Spitze genügt die Unterschrift eines Mitglieds aus dem Satz der Epoche des Blocks, aus dem Satz der laufenden Epoche oder aus dem Satz von aussen (`zweigsatz`), ohne den Filter des Ruhens. Nur wer getilgt ist (Doppelbeleg), bleibt draussen.
+  - Voll geprüft wird der Block, wenn die Zweigsuche ihn auf seinem Zweig nachspielt; dort ist er die Spitze.
+  - An der Spitze gilt die Regel wie bisher, mit Ruhen und Plan.
+  - Der Grund: Der Erzeuger gilt im Zusammenhang des eigenen Zweigs (sein Vorgänger), und ein Block, der sich nicht gleich prüfen lässt, wird nicht verworfen, sondern zurückgestellt.
+  - Probe: `ein_ruhender_erzeuger_eines_anderen_zweigs_fuehrt_zur_zweigsuche`. Ein Ruhender kommt abseits der Spitze zur Zweigsuche, an der Spitze nicht; ein Fremder und ein Getilgter kommen nirgends durch.
+- ⚠️ **Offen:** Die Grösse eines Blocks ist nicht an den Takt gebunden. Bei 200 ms je Slot und 20 Mbit/s trägt eine Leitung rund 500 KB je Slot, verteilt auf mehrere Partner. Eine Flut von Transaktionen der Schiedsrunde gabelt die Kette deshalb, auch wenn sie danach wieder zusammenfindet.
+
+### v0.151.0 (2026-12-07): Das Buch des Shards über Knoten, Belegzeilen für Abbuchung und Bindung (`myl-node` 0.151.0)
+
+- `nachschub::SHARDANFRAGEN_ERLAUBT` reicht die Marken 13 (`Abschliessen`) und 14 (`Buch`) weiter (COMPUTE_PIPELINE 0.84.0, Stufe 4). Ohne sie bekäme die erste Position eines Pods über Knoten nie ein Buch, und kein Bündel käme zustande.
+- Die Tür schreibt je Abbuchung eine Zeile, ohne Inhalt der Anfrage: `myl-node: abgebucht Sitzung …: … Credits, Epoche …, … Paesse, … Token, gebunden`. Damit belegt der Netzlauf den bezahlten Abbruch.
+- Die Aufnahme trägt `bindung`, je Epoche `e:beansprucht/gedeckt` (`myl_ledger::getrennt::bindungsstand`).
+- Belegt: `cargo test` und Clippy rc=0; TESTCLIENT `shardmarken`, `pod_ueber_knoten`, `pod_aus_klienten`, `gesamtlauf`, `stufe4`, `verzahnte_simulation`, `tuer_bis_rechenwerk`, `kalter_pfad`, `zwei_prozesse` rc=0.
+
+### v0.150.0 (2026-12-06): Abgebucht wird, was gerechnet ist, und für den Pod, der lieferte (`myl-node` 0.150.0)
+
+- ⚑ **Regel des Projektinhabers (2026-12-06):** Ein Lauf, den der Nutzer anfing und vorzeitig beendete, wird vergütet. Nur wenn der Pod die Rechnung nicht abschliessen kann, zahlt der Nutzer nichts.
+- **Die Tür bucht in der Rechnung ab, nicht beim Wartenden.** Einmal je Rechnung, und zwar:
+  - was fertig wird, auch wenn der Nutzer gegangen ist;
+  - was bis zu seinem Abbruch gerechnet war.
+
+  Bisher bekam nur ein Wartender seine Antwort abgebucht. Was fertig wurde, nachdem der Nutzer gegangen war, beanspruchte der Pod ohne Zahlung, und seit CONSENSUS 0.99.0 kürzte das seine Gruppe.
+- **`Einmal::holen` meldet den Abbruch der Rechnung** (`rechnen(abbruch)`), statt sie samt Leitung fallen zu lassen. Die Tür schickt dann `Ortsfrage::Abbrechen` und bekommt auf der Leitung des Laufs, was gerechnet ist. Kommt nach 180 s niemand, wird so bezahlt abgebrochen.
+- 📌 **Ein fallen gelassener Wartender zählt wie eine abgelaufene Frist** (`einmal::Wartender`). Schliesst der Nutzer die Verbindung, lässt der Server die Anfrage fallen, und die Buchführung danach lief nie: Die Rechnung stand für immer als wartend da, ein neuer Anlauf begann eine zweite, und die erste rechnete zu Ende. Nach der neuen Regel wäre sie voll abgebucht worden, obwohl der Nutzer früh abbrach. Jetzt steht sie zur Übernahme und wird nach der Aufbewahrung bezahlt abgebrochen.
+- **Der Betrag** (`rechenweg::betrag_der_antwort`):
+  - die Pässe der Antwort, ein Credit je Pass;
+  - ohne diese Angabe wie bisher der Preis aus Prompt und Ausgabe;
+  - nie über der Zusage;
+  - ohne Gerechnetes nichts.
+- ⛔️ **Fund 747, Tür:** Gebunden wird an die Epoche des Koordinators, der lieferte, wenn sie nach der liegt, in der die Anfrage begann. Bisher zahlte die Tür nach einem Wechsel dem alten Pod, während der neue rechnete; seit Stufe 3 kürzte das die Gruppe des neuen.
+- Proben:
+  - `rechenweg::tests::der_betrag_folgt_den_paessen`;
+  - `einmal::tests::eine_rechnung_ohne_wartenden_faellt_nach_der_aufbewahrung` hört den Abbruch jetzt selbst.
+  - `einmal::tests::ein_fallen_gelassener_wartender_gibt_frei_und_bricht_ab` (mit dem alten Stand begann der neue Anlauf eine zweite Rechnung).
+
+### v0.149.0 (2026-12-06): Die Gutschrift einer Epoche wartet auf ihre Zahlung (`myl-node` 0.149.0)
+
+- ⛔️ **Fund 745, Stufe 3** (CONSENSUS 0.99.0): Der Epochenwechsel schreibt die Arbeit der gerade abgelaufenen Epoche nicht mehr sofort gut, sondern bindet sie je Pod (`Epochenzuschreibung::bezahlt_je_pod`, `zurueck_je_pod`). Ausgezahlt wird die Arbeit der Epoche davor, je Zwillingsgruppe höchstens so viel, wie für sie bezahlt wurde. Was ein Pod allein rechnete, geht danach wie bisher in die Streitfrist, gezählt ab der Abrechnung.
+- ⚑ Die Gegenrechnung der Gateways läuft jetzt **vor** der Zuschreibung; die Bindung braucht ihre Grundlage.
+- 📌 Folge: Ein Miner sieht seinen Lohn eine Epoche später als bisher. Die Prägung hängt weiter am Verbrannten der Epoche; geteilt wird sie nach der abgerechneten Vorepoche.
+- Proben, umgestellt auf bezahlte Arbeit:
+  - `bezeugte_arbeit_erreicht_ein_konto` zahlt über die Tür und prüft die Bindung, dann die Freigabe nach der Streitfrist, voll;
+  - `die_entlohnung_rechnet_auch_der_zustandslose_folger_nach` eine Epoche später;
+  - `eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt`: Gleiches erst nach der Zahlung, der Vorbehalt kommt nur frei dazu.
+
+### v0.148.0 (2026-12-06): Bezahlt wird der Pod, der rechnet, und nur er rechnet (`myl-node` 0.148.0)
+
+- ⚑ **Die Kette legt je Epoche die Pods für die Paarwahl ab** (`Kette::paarglieder_der_laufenden_epoche`, vor den Transaktionen des ersten Blocks der Epoche) und führt `SitzungAusgebenFuer` aus (CONSENSUS 0.98.0). Fund 745 und 746.
+- ⚑ **Die Tür bucht gebunden:** `SitzungAusgebenFuer` mit der Epoche, in der die Anfrage begann, und dem kanonischen Pod der Sitzung aus der `Kontraktabschrift` (`kanonischer_pod`). Nennt die Abschrift keinen, wird ungebunden abgebucht wie bisher.
+- ⛔️ **Fund 746, Gateway und Einstieg:**
+  - Das Gateway gibt dem kanonischen Pod frei, nicht dem aus der Ankündigung. Ohne Pod in der Epoche gibt es nichts frei.
+  - Der Einstieg weist eine Freigabe für einen anderen Pod ab (`Abweisung::FremderPod`); die Kette belegte sie ohnehin nicht.
+- ⛔️ **Fund 746, Mitglieder:** Ein Knoten reicht `Rechne` und `RechneStapel` nur weiter, wenn die Kette jede Sitzung darin einem seiner Paare zulost, in der laufenden oder der vorigen Epoche. Gelesen wird über `nachschub::sitzungen_der_rechenfrage`, geprüft über `nachschub::sitzungen_meiner_paare`. Sonst liesse ein Ortsdienst einen ehrlichen Pod eine Sitzung rechnen, deren Zahlung einem anderen gutgeschrieben wird. Was sich nicht lesen lässt, wird nicht weitergereicht.
+- Proben:
+  - `kette::tests::die_tuer_bucht_ueber_einen_block_fuer_den_kanonischen_pod`;
+  - `tuer::tests::die_abschrift_nennt_den_kanonischen_pod`;
+  - `nachschub::arten_tests::nur_sitzungen_meiner_paare`;
+  - Gateway: freigegeben dem kanonischen Pod, ohne Pod abgelehnt;
+  - Einstieg: fremder Pod und kein Pod abgewiesen;
+  - das Lesen der Sitzungen gegen die echten Bytes im TESTCLIENT.
+
+### v0.147.0 (2026-12-06): Keine Unterschrift für fremde Botschaften, keine Spur aus der falschen Ablage (`myl-node` 0.147.0)
+
+- ⛔️ **Fund 744:** `SHARDANFRAGEN_ERLAUBT` reicht Marke 3 (`Unterschreibe`, eine fertige Botschaft) nicht mehr an den eigenen Shard weiter, dafür Marke 12 (`UnterschreibeBuendel`, das Bündel als Struktur). Über Marke 3 bekam jeder Netzteilnehmer jede Botschaft mit dem Konsensschlüssel dieses Miners unterschrieben, soweit sie nur BLS verlangt (COMPUTE_PIPELINE 0.82.0).
+- ⛔️ **Fund 743 (Teil):** `Spurlager::finden` sucht nur noch unter `(epoche, pod)` der Anfrage. Ohne Wurzel aus der Kette liefert es nur, wenn zu diesem Pod genau eine Wurzel abgelegt ist; bis dahin nahm es die neueste Ablage irgendeines Pods. Im Podlauf vom 2026-12-06 lagen zu einem Pod zwei Ablagen (19 und 195 Segmente), und 22 von 192 Lieferungen trugen nicht.
+- Proben: `spurlager::zwei_ablagen_zu_einem_pod_ohne_wurzel_ergeben_nichts` (neu), `abgelegt_wird_gefunden_auch_nach_dem_neustart_und_alt_faellt_weg` mit Epoche und Pod.
+
+### v0.146.0 (2026-12-06): Lange Stücke, Abholen und ein Gateway mit Vorrang (`myl-node` 0.146.0)
+
+- ⚑ **Fund 734:** Der Knoten eines Pods antwortete dem Gateway erst mit dem fertigen Stück, über eine Marke, die das Netz nach 30 Sekunden verwirft; im Nachtlauf vom 2026-12-05/06 rechnete der Pod die Fragen, und keine Antwort kam an. Jetzt antwortet er nach höchstens `HALTEN_HOECHSTENS` (10 s) mit `Nachlieferung::Laeuft`; das Stück liegt in der neuen `haltestelle`, bis der nächste Auftrag desselben Gateways kommt, und `Nachforderung::AnonymAbholen` gibt es heraus, auch ein zweites Mal, falls die Antwort unterwegs verloren ging. Abholen darf nur die Gegenstelle, die den Auftrag gab. Plätze gedeckelt (1 024, zehn Minuten).
+- ⚑ **Fund 735, 738:** Das Gateway reicht `Laeuft` durch, und der Nutzer holt mit `Nachforderung::GetrenntAbholen` nach. Ein Stück, das ankommt, während niemand wartet, bleibt liegen, bis es bezahlt ist (bisher ging es an das Nachholen der Blöcke und war verloren). Ein wiederholter Beginn und eine wiederholte Zahlung (dasselbe Glied) desselben Knotens holen ab, statt abgelehnt zu werden; ein doppelt geliefertes Stück zählt nicht zweimal; ein fremder Knoten darf weder zahlen noch abholen.
+- ⚑ **Fund 736:** Der Knoten fragte den Shard mit der gewöhnlichen Frist von 45 Sekunden und verwarf jede anonyme Anfrage, deren Stück länger brauchte, während der Shard weiterrechnete (wie Fund 650 an der Tür). Jetzt `ortsklient::STUECKFRIST`, die Stückfrist des Shards und 15 Sekunden.
+- Das Gateway reicht an Pods mit Vorrang und eigenem Zweck weiter (wie für den eigenen Pod, Fund 720). Nur Antworten mit diesem Zweck gehen an das Gateway (bisher jede Antwort jeder Gegenstelle, auch ein `Nichts` auf eine Blockanfrage); scheitert die Anfrage, hören die Wartenden sofort `Laeuft` oder bei einer Ankündigung `Nichts` (Protokoll `gateway_pod_gescheitert`).
+- 📌 **Fund 740:** Ein Gateway konnte in einem Netz mit Stimmsatz keiner Kette folgen. Mit `--stimmsatz` gab ihm die Vorgabe einen Konsensschlüssel (`<name>.konsens.key`), den die Rolle verbietet, und es startete nicht; ohne `--stimmsatz` war ab Block 3 kein Erzeuger belegt (`der Erzeuger ist nicht belegt`), es blieb auf Höhe 2 stehen, sein Einsatz wurde nie gebucht, und keine getrennte Frage begann (kurzer Podlauf vom 2026-12-06, 7 504 abgelehnte Blöcke in 30 Minuten). Jetzt `KnotenKonfig::konsensschluessel_vorgeben`: kein Schlüssel nach Vorgabe für ein Gateway; ohne Konsensschlüssel liest der Knoten den Satz nur (das tut der Start der Kette) und meldet „ohne Konsensschlüssel, dieser Knoten hört zu und prüft“.
+- Die Relaisantwort `Sitzung` nennt das Gateway des Kanals (`kanal_gateway`, Fund 742).
+- Proben: `haltestelle` (sechs), Gatewaydienst `ein_langes_stueck_wird_abgeholt`, `wiederholte_frage_holt_ab_und_fremde_nicht`, `ein_unerreichbarer_pod_schickt_die_wartenden_weiter`; Konfiguration `ein_gateway_liest_den_stimmsatz_ohne_konsensschluessel` (Gegenprobe ohne die Ausnahme rot).
+- 📌 **Nachtrag (Fund 739):** In 0.145.0 enthalten, dort aber nicht beschrieben: Der Knoten kündigt sich seinem Shard je Epoche selbst an, erfragt dessen Punkte und unterschreibt sie mit der Kennung des Miners (`shard_ankuendigen`, `Nachforderung::PodAnkuendigung`; bis dahin tat das nur die Tür, ein Pod-Knoten ohne Tür drehte seinen Shard nie auf die neue Epoche). Das Gateway holt Ankündigungen für Nutzer (`GetrenntAnkuendigung`, je Epoche im Speicher) und schreibt den Grund jeder Ablehnung ins Protokoll. Ein Klient fragt ein Gateway über die Relaisleitung seines Knotens (`Relaisfrage::Gateway`). Das Gateway hinterlegt seinen Einsatz selbst (`--einsatz`); `main.rs` nennt das Konto beim Start. Die Beobachtung nennt in `/konto` den Einsatz (`"einsatz"`).
 
 ### v0.145.0 (2026-12-05): Anonyme Aufträge, Kanäle und Gegenrechnung im Knoten (`myl-node` 0.145.0)
 

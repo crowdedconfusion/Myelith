@@ -111,6 +111,8 @@ impl Klartextwerk for Spiegelwerk {
             segment: SegmentId::new([0xab; 32]),
             prompt_token: 5,
             text: "Paris".to_string(),
+            epoche: 0,
+            durchlaeufe: 0,
         }
     }
     fn pipeline(&self) -> Hash {
@@ -162,10 +164,7 @@ async fn ein_harness_erreicht_durch_alle_schichten_ein_rechenwerk() {
     // --- Der Shard-Prozess -------------------------------------------
     let shard_schluessel = Epochenschluessel::probe(EpochId(5), [2u8; 32]);
     let knoten_schluessel = Epochenschluessel::probe(EpochId(5), [1u8; 32]);
-    let knoten_punkte = Gegenpunkte {
-        punkt: knoten_schluessel.punkt(),
-        kapselpunkt: knoten_schluessel.kapselpunkt(),
-    };
+    let knoten_punkte = knoten_schluessel.gegenpunkte();
     let gesehen = Arc::new(Mutex::new(Vec::new()));
     let laeufe = Arc::new(AtomicUsize::new(0));
     let entsiegelnd = Entsiegelndes::neu(
@@ -288,10 +287,7 @@ async fn eine_gerechnete_anfrage_bucht_credits_ab() {
     // --- Shard ------------------------------------------------------
     let shard_schluessel = Epochenschluessel::probe(EpochId(5), [2u8; 32]);
     let knoten_schluessel = Epochenschluessel::probe(EpochId(5), [1u8; 32]);
-    let knoten_punkte = Gegenpunkte {
-        punkt: knoten_schluessel.punkt(),
-        kapselpunkt: knoten_schluessel.kapselpunkt(),
-    };
+    let knoten_punkte = knoten_schluessel.gegenpunkte();
     let gesehen = Arc::new(Mutex::new(Vec::new()));
     let laeufe = Arc::new(AtomicUsize::new(0));
     let (dienst, befund) = Ortsdienst::oeffnen(
@@ -465,7 +461,7 @@ async fn v1_gegen(k: Sitzungskontrakt, zustand: Sitzungszustand, max_tokens: u32
     let verz = verzeichnis("grenze");
     let shard_schluessel = Epochenschluessel::probe(EpochId(5), [2u8; 32]);
     let knoten_schluessel = Epochenschluessel::probe(EpochId(5), [1u8; 32]);
-    let knoten_punkte = Gegenpunkte { punkt: knoten_schluessel.punkt(), kapselpunkt: knoten_schluessel.kapselpunkt() };
+    let knoten_punkte = knoten_schluessel.gegenpunkte();
     let laeufe = Arc::new(AtomicUsize::new(0));
     let (dienst, befund) = Ortsdienst::oeffnen(
         "127.0.0.1:0".parse().expect("Adresse"),

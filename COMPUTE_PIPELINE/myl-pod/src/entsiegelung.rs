@@ -98,6 +98,11 @@ pub trait Klartextwerk: Send + Sync {
     fn rechne(&self, auftrag: &Inferenzauftrag, prompt: &[u8]) -> Inferenzantwort;
     /// Wie `Rechenwerk::abbrechen` (Fund 730). Vorgabe: nichts.
     fn abbrechen(&self, _sitzung: u64) {}
+    /// Wie `Rechenwerk::abbrechen_bezahlt` (2026-12-06). Vorgabe: wie
+    /// [`Self::abbrechen`].
+    fn abbrechen_bezahlt(&self, sitzung: u64) {
+        self.abbrechen(sitzung);
+    }
     /// Für welchen Pipeline-Stand dieser Prozess geladen ist.
     fn pipeline(&self) -> Hash;
     /// Wie viele Shards die Pipeline hat.
@@ -113,9 +118,34 @@ pub trait Klartextwerk: Send + Sync {
         let _ = fluss;
         self.rechne(auftrag, prompt)
     }
+    /// ⚑ **Gebunden an Pod und Epoche einer Zusage, mit Präfix**
+    /// (Entscheidung vom 2026-12-07, D5): wie [`Self::rechne_mit_fluss`],
+    /// gerechnet nur im Pod `zusage.0` der Epoche `zusage.1` und nie im Pod
+    /// einer späteren; `praefix` sind schon gelieferte Token, die hinter den
+    /// Prompt kommen. Vorgabe: ohne Pods und Epochen, also ungebunden, und
+    /// ein Präfix wird abgelehnt.
+    fn rechne_gebunden(
+        &self,
+        auftrag: &Inferenzauftrag,
+        prompt: &[u8],
+        praefix: &[u32],
+        fluss: std::sync::Arc<crate::coordinator::Fluss<'static>>,
+        zusage: (myl_types::ids::PodId, u64),
+    ) -> Gebunden {
+        let _ = zusage;
+        if !praefix.is_empty() {
+            return Gebunden::Fertig(Inferenzantwort::Abgelehnt { sitzung: auftrag.sitzung });
+        }
+        Gebunden::Fertig(self.rechne_mit_fluss(auftrag, prompt, fluss))
+    }
     /// Wie viele Token der Prompt hat, falls dieses Werk zählen kann.
     fn prompt_token(&self, _prompt: &[u8]) -> Option<u64> {
         None
+    }
+    /// Ob alle Token im Wortschatz liegen, falls dieses Werk ihn kennt.
+    /// Vorgabe: ja (ein Werk ohne Wortschatz rechnet ohne Embedding).
+    fn token_gelten(&self, _token: &[u32]) -> bool {
+        true
     }
     /// Der Text zu Token, falls dieses Werk ihn bilden kann.
     fn text(&self, _token: &[u32]) -> Option<String> {
@@ -123,15 +153,39 @@ pub trait Klartextwerk: Send + Sync {
     }
 }
 
+/// ⚑ **Wie ein an seine Zusage gebundener Lauf endet** (D5,
+/// [`Klartextwerk::rechne_gebunden`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gebunden {
+    /// Zu Ende gerechnet, oder abgelehnt.
+    Fertig(Inferenzantwort),
+    /// Die Epoche endete im Lauf: die Token bis dorthin, beansprucht an der
+    /// kürzeren Seite der Zwillinge. Sie gehen als letztes, nicht
+    /// abschliessendes Stück hinaus; der Klient übergibt mit Präfix.
+    Epochenende(Vec<u32>),
+}
+
+impl Gebunden {
+    /// Die Antwort eines ungebundenen Laufs: Ein Epochenende gibt es dort
+    /// nicht (der Pod der neuen Epoche rechnet), es wäre eine Ablehnung.
+    pub fn antwort(self, sitzung: u64) -> Inferenzantwort {
+        match self {
+            Gebunden::Fertig(a) => a,
+            Gebunden::Epochenende(_) => Inferenzantwort::Abgelehnt { sitzung },
+        }
+    }
+}
+
 /// Der eigene Endpunkt und die angekündigten Punkte, als rohe Bytes.
 ///
 /// Frei stehend, damit auch ein Test sie bilden kann, ohne
 /// [`Entsiegelndes`] zu bauen.
-pub fn eigene_punkte(sitzungen: &Sitzungen, ich: Endpunkt) -> ([u8; 32], [u8; 32], Vec<u8>) {
+pub fn eigene_punkte(sitzungen: &Sitzungen, ich: Endpunkt) -> crate::ortsdienst::Punktauskunft {
     (
         *ich.bytes(),
         *sitzungen.punkt().bytes(),
         sitzungen.kapselpunkt().bytes().to_vec(),
+        sitzungen.gegenpunkte().pruefschluessel.bytes().to_vec(),
     )
 }
 
@@ -295,7 +349,12 @@ impl Rechenwerk for Entsiegelndes {
         self.zurueckversiegeln(antwort, gegenstelle, &gegenpunkte)
     }
 
-    fn anonym_starten(&self, auftrag: &Inferenzauftrag, prompt_token: u64) -> myl_types::ortsleitung::Ortsantwort {
+    fn anonym_starten(
+        &self,
+        auftrag: &Inferenzauftrag,
+        prompt_token: u64,
+        zusage: (myl_types::ids::PodId, u64),
+    ) -> myl_types::ortsleitung::Ortsantwort {
         if auftrag.pipeline != self.werk.pipeline() {
             return myl_types::ortsleitung::Ortsantwort::Inferenz(self.abweisen(Abweisungsgrund::FremdePipeline, auftrag.sitzung));
         }
@@ -307,7 +366,7 @@ impl Rechenwerk for Entsiegelndes {
             return myl_types::ortsleitung::Ortsantwort::Inferenz(self.abweisen(Abweisungsgrund::NichtEntsiegelbar, auftrag.sitzung));
         };
         let kennung = myl_siegel::einweg::anfragekennung(&auftrag.prompt_versiegelt).unwrap_or([0; 32]);
-        match self.anonym.starten(std::sync::Arc::clone(&self.werk), auftrag, prompt_token, &klartext, rueckweg, kennung) {
+        match self.anonym.starten(std::sync::Arc::clone(&self.werk), auftrag, prompt_token, &klartext, rueckweg, kennung, zusage) {
             Ok(antwort) => antwort,
             Err(grund) => myl_types::ortsleitung::Ortsantwort::Inferenz(self.abweisen(grund, auftrag.sitzung)),
         }
@@ -321,6 +380,10 @@ impl Rechenwerk for Entsiegelndes {
         self.werk.abbrechen(sitzung);
     }
 
+    fn abbrechen_bezahlt(&self, sitzung: u64) {
+        self.werk.abbrechen_bezahlt(sitzung);
+    }
+
     fn pipeline(&self) -> Hash {
         self.werk.pipeline()
     }
@@ -329,7 +392,7 @@ impl Rechenwerk for Entsiegelndes {
         self.werk.shards()
     }
 
-    fn gegenstelle(&self) -> Option<([u8; 32], [u8; 32], Vec<u8>)> {
+    fn gegenstelle(&self) -> Option<crate::ortsdienst::Punktauskunft> {
         let sitzungen = self.sitzungen.lock().ok()?;
         Some(eigene_punkte(&sitzungen, self.ich))
     }
@@ -414,6 +477,8 @@ mod tests {
                 segment: SegmentId::new([4; 32]),
                 prompt_token: prompt.len() as u64,
                 text: String::from_utf8_lossy(prompt).to_string(),
+                epoche: 0,
+                durchlaeufe: 0,
             }
         }
         fn pipeline(&self) -> Hash {
@@ -435,14 +500,8 @@ mod tests {
     fn aufbau(sitzung: u64) -> Aufbau {
         let fragender_schluessel = Epochenschluessel::probe(EpochId(1), [1u8; 32]);
         let shard_schluessel = Epochenschluessel::probe(EpochId(1), [2u8; 32]);
-        let fragender_punkte = Gegenpunkte {
-            punkt: fragender_schluessel.punkt(),
-            kapselpunkt: fragender_schluessel.kapselpunkt(),
-        };
-        let shard_punkte = Gegenpunkte {
-            punkt: shard_schluessel.punkt(),
-            kapselpunkt: shard_schluessel.kapselpunkt(),
-        };
+        let fragender_punkte = fragender_schluessel.gegenpunkte();
+        let shard_punkte = shard_schluessel.gegenpunkte();
         let gesehen = Arc::new(AtomicUsize::new(0));
         let klartext = Arc::new(Mutex::new(Vec::new()));
         Aufbau {

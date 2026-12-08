@@ -77,9 +77,22 @@ pub const TOPIC_POD_FAILURES: &str = "/myelith/pod-failures/1";
 /// Block selbst, und ein voller Knoten braucht ihn nicht. Der Erzeuger
 /// veröffentlicht, ohne zu abonnieren.
 pub const TOPIC_ZEUGEN: &str = "/myelith/zeugen/1";
+/// ⚑ **Topic fuer Kompaktbloecke** (NETWORKING 4.1, 2026-12-08): ein Block mit
+/// den Kennungen seiner Transaktionen statt der Transaktionen selbst. Der
+/// Empfaenger setzt ihn aus dem eigenen Mempool zusammen und holt Fehlendes
+/// beim Absender nach.
+///
+/// **Volle Knoten abonnieren nur dieses, zustandslose nur [`TOPIC_BLOCKS`]**
+/// ([`Rolle::topics`]): Ein voller Block trug jede Transaktion ein zweites
+/// Mal ueber jede Leitung, nachdem sie schon als Transaktion gekommen war. Im
+/// Podlauf `lang-e2` (40 Transaktionen je Sekunde) waren das rund 180 KB je
+/// Block und Nachbar, und die Warteschlange der Bloecke lief voll. Ein
+/// zustandsloser Knoten haelt keinen Mempool und braucht den vollen Block;
+/// der Erzeuger veroeffentlicht beides.
+pub const TOPIC_KOMPAKTBLOECKE: &str = "/myelith/kompaktbloecke/1";
 
 /// Alle Protokoll-Topics in kanonischer Reihenfolge.
-pub const ALL_TOPICS: [&str; 8] = [
+pub const ALL_TOPICS: [&str; 9] = [
     TOPIC_BLOCKS,
     TOPIC_TRANSACTIONS,
     TOPIC_POI_BUNDLES,
@@ -88,6 +101,7 @@ pub const ALL_TOPICS: [&str; 8] = [
     TOPIC_CONSENSUS,
     TOPIC_POD_FAILURES,
     TOPIC_ZEUGEN,
+    TOPIC_KOMPAKTBLOECKE,
 ];
 
 /// Die Nachrichtenklassen des Protokolls (ein Wert je Topic).
@@ -107,6 +121,8 @@ pub enum GossipTopic {
     PodFailures,
     /// Stücke der Zeugen, für zustandslose Knoten.
     Zeugen,
+    /// Bloecke mit den Kennungen ihrer Transaktionen, fuer volle Knoten.
+    Kompaktbloecke,
 }
 
 impl GossipTopic {
@@ -115,7 +131,7 @@ impl GossipTopic {
     /// Neben [`ALL_TOPICS`], das die **Namen** führt: Wer über Topics
     /// rechnet statt über Zeichenketten, braucht die Werte. Eine neue
     /// Variante fällt hier auf, weil der Test unten die Länge prüft.
-    pub const ALLE: [GossipTopic; 8] = [
+    pub const ALLE: [GossipTopic; 9] = [
         Self::Blocks,
         Self::Transactions,
         Self::PoiBundles,
@@ -124,6 +140,7 @@ impl GossipTopic {
         Self::Consensus,
         Self::PodFailures,
         Self::Zeugen,
+        Self::Kompaktbloecke,
     ];
 
     /// Der kanonische Topic-Name (Konsens-Feld).
@@ -137,6 +154,7 @@ impl GossipTopic {
             Self::Consensus => TOPIC_CONSENSUS,
             Self::PodFailures => TOPIC_POD_FAILURES,
             Self::Zeugen => TOPIC_ZEUGEN,
+            Self::Kompaktbloecke => TOPIC_KOMPAKTBLOECKE,
         }
     }
 
@@ -146,13 +164,30 @@ impl GossipTopic {
     /// auseinandergelaufen** (2026-09-01: `ALLE` hatte sieben,
     /// `all()` sechs). `all()` gibt deshalb `ALLE` zurück statt die
     /// Liste ein zweites Mal zu schreiben.
-    pub fn all() -> [GossipTopic; 8] {
+    pub fn all() -> [GossipTopic; 9] {
         Self::ALLE
     }
 
     /// Das zugehörige Gossipsub-Topic (Hash des Namens).
     pub fn topic(&self) -> IdentTopic {
         IdentTopic::new(self.name())
+    }
+
+    /// ⚑ **Ob das Topic ueber den Eilweg geht** (NETWORKING 4.1,
+    /// [`crate::config::EILWEG_PROTOKOLL`]): Bloecke in beiden Formen und
+    /// Konsensrunden. Alle verlieren ihren Wert, wenn sie spaet kommen, und
+    /// alle sind wenige Nachrichten je Slot.
+    ///
+    /// **Nicht die Zeugen**, obwohl sie zum Block gehoeren: Ein Zeuge ist bei
+    /// vollen Bloecken groesser als der Block selbst, und nur zustandslose
+    /// Knoten brauchen ihn. Auf dem Eilweg hielte er die Bloecke der vollen
+    /// Knoten auf.
+    ///
+    /// Die Zuordnung ist Teil des Drahtformats: Ein Knoten, der Bloecke auf
+    /// dem gewoehnlichen Weg erwartet, hoert die eines Knotens mit Eilweg
+    /// nicht.
+    pub fn eilig(&self) -> bool {
+        matches!(self, Self::Blocks | Self::Kompaktbloecke | Self::Consensus)
     }
 }
 
@@ -200,12 +235,14 @@ pub fn subscribe_all(swarm: &mut Swarm<MylBehaviour>) -> Result<(), GossipError>
 /// 2026-10-29).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rolle {
-    /// Hält den ganzen Zustand: alles ausser den Zeugen.
+    /// Haelt den ganzen Zustand: alles ausser den Zeugen, und Bloecke nur
+    /// kompakt (NETWORKING 4.1).
     Voll,
     /// Hält die grossen Sammlungen nicht: alles ausser den Transaktionen,
     /// dazu die Zeugen. ⚑ **Keine Transaktionen**, weil er ihre Nummern
     /// nicht prüfen kann: Er reichte sonst alte, gültig unterschriebene
-    /// Transaktionen weiter, die ein Angreifer kostenlos wiederholt.
+    /// Transaktionen weiter, die ein Angreifer kostenlos wiederholt. Bloecke
+    /// voll, denn ohne Mempool setzt er keinen Kompaktblock zusammen.
     Zustandslos,
 }
 
@@ -215,8 +252,8 @@ impl Rolle {
         GossipTopic::ALLE
             .into_iter()
             .filter(|t| match self {
-                Rolle::Voll => *t != GossipTopic::Zeugen,
-                Rolle::Zustandslos => *t != GossipTopic::Transactions,
+                Rolle::Voll => !matches!(t, GossipTopic::Zeugen | GossipTopic::Blocks),
+                Rolle::Zustandslos => !matches!(t, GossipTopic::Transactions | GossipTopic::Kompaktbloecke),
             })
             .collect()
     }
@@ -234,7 +271,7 @@ pub fn subscribe_rolle(swarm: &mut Swarm<MylBehaviour>, rolle: Rolle) -> Result<
 pub fn subscribe(swarm: &mut Swarm<MylBehaviour>, topic: GossipTopic) -> Result<(), GossipError> {
     swarm
         .behaviour_mut()
-        .gossipsub
+        .gossip_fuer(topic)
         .subscribe(&topic.topic())
         .map_err(|e| GossipError::SubscribeFailed(format!("{}: {}", topic.name(), e)))?;
     Ok(())
@@ -250,7 +287,7 @@ pub fn publish<T: BorshSerialize>(
     data: &T,
 ) -> Result<MessageId, GossipError> {
     let bytes = borsh::to_vec(data).map_err(|_| GossipError::SerializeFailed)?;
-    let id = swarm.behaviour_mut().gossipsub.publish(topic.topic(), bytes)?;
+    let id = swarm.behaviour_mut().gossip_fuer(topic).publish(topic.topic(), bytes)?;
     Ok(id)
 }
 
@@ -299,6 +336,7 @@ mod tests {
         assert_eq!(GossipTopic::Challenges.name(), "/myelith/challenges/1");
         assert_eq!(GossipTopic::LatencyAttests.name(), "/myelith/latency-attests/1");
         assert_eq!(GossipTopic::Consensus.name(), "/myelith/consensus/1");
+        assert_eq!(GossipTopic::Kompaktbloecke.name(), "/myelith/kompaktbloecke/1");
         assert_eq!(ALL_TOPICS.len(), GossipTopic::all().len());
     }
 
@@ -307,19 +345,74 @@ mod tests {
         let identity = NodeIdentity::generate();
         let mut swarm = build_swarm(&identity, &NetConfig::default()).expect("Swarm");
         subscribe_all(&mut swarm).expect("Subscribe");
-        let abonniert: Vec<String> = swarm
-            .behaviour()
-            .gossipsub
-            .topics()
-            .map(|t| t.to_string())
-            .collect();
+        let abonniert = |g: &gossipsub::Behaviour| -> Vec<String> { g.topics().map(|t| t.to_string()).collect() };
+        let gewoehnlich = abonniert(&swarm.behaviour().gossipsub);
+        let eilweg = abonniert(&swarm.behaviour().eilweg);
         for topic in GossipTopic::all() {
-            assert!(
-                abonniert.contains(&topic.name().to_string()),
-                "Topic {} muss abonniert sein",
-                topic.name()
-            );
+            // ⚑ Jedes Topic auf genau einem Weg (NETWORKING 4.1): Auf beiden
+            //   hiesse jede Nachricht doppelt ueber die Leitung.
+            let (soll, nicht) = if topic.eilig() { (&eilweg, &gewoehnlich) } else { (&gewoehnlich, &eilweg) };
+            let name = topic.name().to_string();
+            assert!(soll.contains(&name), "Topic {name} muss auf seinem Weg abonniert sein");
+            assert!(!nicht.contains(&name), "Topic {name} ist auf beiden Wegen abonniert");
         }
+    }
+
+    /// ⚑ **Bloecke und Konsensrunden gehen ueber den Eilweg, alles andere
+    /// nicht** (NETWORKING 4.1). Wer hier ein Topic verschiebt, aendert das
+    /// Drahtformat.
+    #[test]
+    fn der_eilweg_traegt_bloecke_und_konsensrunden() {
+        let eilig: Vec<GossipTopic> = GossipTopic::ALLE.into_iter().filter(|t| t.eilig()).collect();
+        assert_eq!(eilig, vec![GossipTopic::Blocks, GossipTopic::Consensus, GossipTopic::Kompaktbloecke]);
+        assert_ne!(crate::config::EILWEG_PROTOKOLL, "/meshsub/1.1.0");
+        assert!(crate::config::EILWEG_PROTOKOLL.starts_with("/myelith/"));
+    }
+
+    /// ⚑ **Der Eilweg traegt wirklich** (NETWORKING 4.1): Zwei Knoten
+    /// tauschen eine Konsensnachricht ueber die zweite Instanz aus, und der
+    /// gewoehnliche Weg sieht sie nicht. Ohne diese Probe koennte der eigene
+    /// Protokollname still an der Aushandlung scheitern.
+    #[tokio::test]
+    async fn zwei_nodes_tauschen_ueber_den_eilweg_aus() {
+        let identity_a = NodeIdentity::generate();
+        let identity_b = NodeIdentity::generate();
+        let mut swarm_a = build_swarm(&identity_a, &NetConfig::default()).expect("Swarm A");
+        swarm_a.listen_on("/ip4/127.0.0.1/tcp/0".parse().expect("Multiaddr")).expect("Listen");
+        let addr_a = wait_for_listen_addr(&mut swarm_a).await.with_p2p(identity_a.peer_id()).expect("p2p");
+        let config_b = NetConfig { bootstrap_peers: vec![addr_a.to_string()], ..Default::default() };
+        let mut swarm_b = build_swarm(&identity_b, &config_b).expect("Swarm B");
+        crate::discovery::bootstrap_from_config(&mut swarm_b, &config_b).expect("Bootstrap");
+        subscribe(&mut swarm_a, GossipTopic::Consensus).expect("Subscribe A");
+        subscribe(&mut swarm_b, GossipTopic::Consensus).expect("Subscribe B");
+        let nutzlast = vec![0x5au8; 200];
+        let mut publiziert = false;
+        let empfangen = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                tokio::select! {
+                    ev_a = swarm_a.next() => match ev_a {
+                        Some(SwarmEvent::Behaviour(crate::node::MylBehaviourEvent::Eilweg(gossipsub::Event::Message { message, .. }))) => {
+                            break message;
+                        }
+                        Some(SwarmEvent::Behaviour(crate::node::MylBehaviourEvent::Gossipsub(gossipsub::Event::Message { .. }))) => {
+                            panic!("eine Konsensnachricht kam über den gewöhnlichen Weg");
+                        }
+                        _ => {}
+                    },
+                    ev_b = swarm_b.next() => {
+                        let _ = ev_b;
+                        if !publiziert && swarm_b.is_connected(&identity_a.peer_id())
+                            && swarm_b.behaviour_mut().gossip_fuer(GossipTopic::Consensus).publish(GossipTopic::Consensus.topic(), nutzlast.clone()).is_ok() {
+                                publiziert = true;
+                            }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("über den Eilweg kam nichts an");
+        assert_eq!(empfangen.topic, GossipTopic::Consensus.topic().hash());
+        assert_eq!(empfangen.data, nutzlast);
     }
 
     /// Segment-Ids zu Zeugnissen, mit einer aus der Id abgeleiteten
@@ -435,6 +528,9 @@ mod tests {
         let los = Rolle::Zustandslos.topics();
         assert!(voll.contains(&GossipTopic::Transactions) && !voll.contains(&GossipTopic::Zeugen));
         assert!(los.contains(&GossipTopic::Zeugen) && !los.contains(&GossipTopic::Transactions));
-        assert!(voll.contains(&GossipTopic::Blocks) && los.contains(&GossipTopic::Blocks));
+        // ⚑ Bloecke: der volle Knoten kompakt, der zustandslose voll
+        //   (NETWORKING 4.1); keiner beide, sonst kaemen sie doppelt.
+        assert!(voll.contains(&GossipTopic::Kompaktbloecke) && !voll.contains(&GossipTopic::Blocks));
+        assert!(los.contains(&GossipTopic::Blocks) && !los.contains(&GossipTopic::Kompaktbloecke));
     }
 }

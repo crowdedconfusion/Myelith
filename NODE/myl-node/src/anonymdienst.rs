@@ -68,6 +68,9 @@ pub enum Abweisung {
     Voll,
     /// Der Einsatz des Gateways deckt die offenen Freigaben nicht.
     Ungedeckt,
+    /// ⛔️ Die Freigabe nennt nicht den Pod, der diese Sitzung rechnet
+    /// (Fund 746). Angehängt.
+    FremderPod,
 }
 
 /// Was bei einem Gateway offen freigegeben ist, ohne eine Anfrage.
@@ -86,31 +89,63 @@ impl Anonymdienst {
     /// ⚑ **Prüft einen neuen Auftrag** gegen den Zustand der Kette und merkt
     /// ihn sich. `gateway_schluessel`: die Schlüssel des Gateways aus der
     /// Kette, falls angemeldet; `deckung`: wie viele Credits sein Einsatz
-    /// deckt.
+    /// deckt; `kanonisch`: der Pod, der diese Sitzung in der Epoche der
+    /// Freigabe rechnet, aus der Kette (Fund 746).
     pub fn annehmen(
         &self,
         a: &Anonymauftrag,
         gateway_schluessel: Option<&myl_types::pq::Doppelschluessel>,
         deckung: u64,
         epoche: u64,
+        kanonisch: Option<myl_types::ids::PodId>,
     ) -> Result<(), Abweisung> {
         let z = &a.freigabe.zusage;
         let schluessel = gateway_schluessel.ok_or(Abweisung::GatewayUnbekannt)?;
-        if !a.freigabe.pruefen(schluessel) {
-            return Err(Abweisung::FreigabeFalsch);
-        }
+        // ⛔️ **Erst, was nichts kostet** (Durchsicht vom 2026-12-07). 📌 Hier
+        //    standen zuerst die beiden Unterschriften (eine Paarung, eine
+        //    ML-DSA-Prüfung) und die Kette von Glied null bis `index` (bis
+        //    65 536 Schritte SHA3), und erst danach Epoche, Nummer, Pod,
+        //    Anzahlung und Deckung. Jede Anfrage mit falscher Epoche oder zu
+        //    grossem Index kostete so die volle Prüfung, in der Schleife, die
+        //    die Kette führt.
         if z.epoche.0 > epoche || z.epoche.0.saturating_add(1) < epoche {
             return Err(Abweisung::Epoche);
         }
         if z.anfrage != a.auftrag.sitzung {
             return Err(Abweisung::Nummer);
         }
+        // ⛔️ Fund 746: Was hier gerechnet wird, muss dem Pod der Freigabe
+        //    gutgeschrieben werden können; die Kette belegt nur diesen.
+        if kanonisch != Some(z.pod) {
+            return Err(Abweisung::FremderPod);
+        }
+        let anzahlung = myl_types::freigabe::anzahlung(a.prompt_token);
+        if a.index < anzahlung {
+            return Err(Abweisung::Unbezahlt);
+        }
+        // ⚑ Der erste Index ist die Anzahlung und ein Stück Überhang; mehr
+        //   gibt kein ehrliches Gateway frei, und die Kette bis dorthin wird
+        //   von Glied null an geprüft.
+        if a.index > anzahlung.saturating_add(myl_types::kanal::ABRECHNUNG_SCHRITTE_HOECHSTENS) {
+            return Err(Abweisung::Glied);
+        }
+        {
+            let s = self.staende.lock().map_err(|_| Abweisung::Voll)?;
+            if s.len() >= ANFRAGEN_HOECHSTENS || s.contains_key(&(z.gateway, z.anfrage)) {
+                return Err(if s.len() >= ANFRAGEN_HOECHSTENS { Abweisung::Voll } else { Abweisung::Nummer });
+            }
+            if offen(&s, &z.gateway, z.anfrage).saturating_add(a.index) > deckung {
+                return Err(Abweisung::Ungedeckt);
+            }
+        }
+        if !a.freigabe.pruefen(schluessel) {
+            return Err(Abweisung::FreigabeFalsch);
+        }
         if !a.freigabe.glied_gilt(a.index, &a.glied) {
             return Err(Abweisung::Glied);
         }
-        if a.index < myl_types::freigabe::anzahlung(a.prompt_token) {
-            return Err(Abweisung::Unbezahlt);
-        }
+        // Noch einmal unter der Sperre: Zwischen der Vorprüfung und hier kann
+        // eine andere Aufgabe eingetragen haben.
         let mut s = self.staende.lock().map_err(|_| Abweisung::Voll)?;
         if s.len() >= ANFRAGEN_HOECHSTENS {
             return Err(Abweisung::Voll);
@@ -147,7 +182,26 @@ impl Anonymdienst {
         if st.fertig || (st.token_je_stueck.len() as u32) < w.nummer {
             return Err(Abweisung::Nummer);
         }
-        if w.index < st.index || !st.freigabe.glied_gilt(w.index, &w.glied) {
+        // ⛔️ **Vom zuletzt bekannten Glied aus, nicht von null** (Durchsicht
+        //    vom 2026-12-07). 📌 Jede Zahlung prüfte die Kette von Glied null
+        //    bis `index`: bei einer langen Antwort quadratisch, und eine
+        //    Zahlung mit falschem Glied am Ende der Kette kostete 65 536
+        //    Schritte. Jetzt wie die Abrechnung im Ledger: vom bekannten
+        //    Glied, höchstens `ABRECHNUNG_SCHRITTE_HOECHSTENS` weit; dieselbe
+        //    Zahlung noch einmal gilt, wenn sie dasselbe Glied trägt.
+        let glied_traegt = if w.index == st.index {
+            w.glied == st.glied
+        } else {
+            w.index > st.index
+                && myl_types::hashkette::pruefen(
+                    (st.index, &st.glied),
+                    (w.index, &w.glied),
+                    st.freigabe.zusage.laenge,
+                    myl_types::kanal::ABRECHNUNG_SCHRITTE_HOECHSTENS,
+                )
+                .is_ok()
+        };
+        if !glied_traegt {
             return Err(Abweisung::Glied);
         }
         if w.index < myl_types::freigabe::bis_vor_stueck(st.prompt_token, &st.token_je_stueck, w.nummer) {
@@ -242,17 +296,20 @@ mod tests {
         let kette = Hashkette::neu([9; 32], 1_000).expect("Kette");
         let d = Anonymdienst::default();
         // Anzahlung 10 (Prompt), 9 sind zu wenig.
-        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 9), Some(&schluessel), u64::MAX, 5), Err(Abweisung::Unbezahlt));
-        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), None, u64::MAX, 5), Err(Abweisung::GatewayUnbekannt));
-        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&schluessel), u64::MAX, 7), Err(Abweisung::Epoche));
+        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 9), Some(&schluessel), u64::MAX, 5, Some(PodId::new([1; 32]))), Err(Abweisung::Unbezahlt));
+        // ⛔️ Fund 746: ein anderer Pod rechnet diese Sitzung, oder die Kette kennt keinen.
+        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&schluessel), u64::MAX, 5, Some(PodId::new([2; 32]))), Err(Abweisung::FremderPod));
+        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&schluessel), u64::MAX, 5, None), Err(Abweisung::FremderPod));
+        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), None, u64::MAX, 5, Some(PodId::new([1; 32]))), Err(Abweisung::GatewayUnbekannt));
+        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&schluessel), u64::MAX, 7, Some(PodId::new([1; 32]))), Err(Abweisung::Epoche));
         let fremd = myl_types::pq::Schluesselbund::probe(4).doppelschluessel().expect("Schlüssel");
-        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&fremd), u64::MAX, 5), Err(Abweisung::FreigabeFalsch));
+        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&fremd), u64::MAX, 5, Some(PodId::new([1; 32]))), Err(Abweisung::FreigabeFalsch));
         // ⛔️ Konzept 8.5: Eine zweite Anfrage desselben Gateways mit 10
         //    offenen Credits passt nicht mehr unter eine Deckung von 15.
-        d.annehmen(&auftrag(&bund, &kette, 8, 10), Some(&schluessel), 15, 6).expect("angenommen");
-        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&schluessel), 15, 6), Err(Abweisung::Ungedeckt));
+        d.annehmen(&auftrag(&bund, &kette, 8, 10), Some(&schluessel), 15, 6, Some(PodId::new([1; 32]))).expect("angenommen");
+        assert_eq!(d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&schluessel), 15, 6, Some(PodId::new([1; 32]))), Err(Abweisung::Ungedeckt));
         d.verwerfen(&Address::aus_schluessel(&bund.kennschluessel().expect("Schlüssel")), 8);
-        d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&schluessel), 100, 6).expect("angenommen");
+        d.annehmen(&auftrag(&bund, &kette, 7, 10), Some(&schluessel), 100, 6, Some(PodId::new([1; 32]))).expect("angenommen");
         let gateway = Address::aus_schluessel(&bund.kennschluessel().expect("Schlüssel"));
         d.geliefert(&gateway, 7, &stueck(0, 16, false));
         // Stück 1 kostet vorher 10 + 15.
