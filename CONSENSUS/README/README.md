@@ -1,7 +1,7 @@
 # CONSENSUS: Abstimmung, Kette und Epochenplan (`myl-consensus`, `myl-ledger`, `myl-scheduler`)
 
-> **Version:** 0.108.0 (`myl-consensus` 0.61.2, `myl-scheduler` 0.20.0,
-> `myl-ledger` 0.76.0)
+> **Version:** 0.108.1 (`myl-consensus` 0.61.3, `myl-scheduler` 0.20.1,
+> `myl-ledger` 0.76.1)
 > **Datum:** 2026-12-09
 > **Status:** In Gebrauch im Knoten: BFT mit Gewicht nach Einsatz,
 > Rundenwechsel mit Sperre und Zertifikat, Beweis für Doppelsignaturen,
@@ -90,6 +90,10 @@ myl-consensus/tests/
 ```
 
 ## Changelog
+
+### v0.108.1 (2026-12-09): `serde` 1.0.230 (`myl-consensus` 0.61.3, `myl-ledger` 0.76.1, `myl-scheduler` 0.20.1)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.108.0 (2026-12-09): Der Stand der Preisbildung im Zustand (`myl-ledger` 0.76.0)
 

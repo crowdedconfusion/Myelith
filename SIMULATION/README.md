@@ -1,7 +1,7 @@
 # Protokollsimulation und Sicherheitsaudit
 
-> **Version:** `myl-simulation` 0.2.6
-> **Datum:** 2026-12-08
+> **Version:** `myl-simulation` 0.2.7
+> **Datum:** 2026-12-09
 > **Status:** Ein Szenario läuft (Segmentweg über alle Schichten) mit
 > Abdeckungsbericht. `latency_sim.py` und `security_sim.py` laufen seit
 > dem 2026-09-01 und **behaupten**, statt nur zu drucken.
@@ -45,6 +45,10 @@ Aufschaukeln über Layer in B.5.6, und B.8 seit dem Entfernen von
 `genesis_supply_sim.py`.
 
 ## Changelog
+
+### v0.2.7 (2026-12-09): `serde` 1.0.230 (`myl-simulation` 0.2.7)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.2.6 (2026-12-08): Nur noch die Komponenten, deren Nähte geprüft werden (`myl-simulation` 0.2.6)
 

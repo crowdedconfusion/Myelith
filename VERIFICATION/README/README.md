@@ -1,7 +1,7 @@
 # VERIFICATION: wer falsch rechnet, fällt auf (`myl-verifier`)
 
-> **Version:** 0.30.4
-> **Datum:** 2026-12-08
+> **Version:** 0.30.5
+> **Datum:** 2026-12-09
 > **Status:** In Gebrauch: Redundanzvergleich (Stufe 1), Bisektionsspiel
 > (Stufe 2) mit Prüfmodul, Schiedsrunde in der Kette und Bestrafung;
 > Nachrechnen als Prefill, Prüfung der Tokenwahl; Sicherheitssimulationen
@@ -129,6 +129,10 @@ gegen zwei eingebaute Fehler geeicht worden (Grenzverschiebung um eins,
 umgedrehter Vergleich); beide fliegen auf.
 
 ## Changelog
+
+### v0.30.5 (2026-12-09): `serde` 1.0.230 (`myl-verifier` 0.30.5)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.30.4 (2026-12-08): `sha2` aus dem Manifest (`myl-verifier` 0.30.4)
 

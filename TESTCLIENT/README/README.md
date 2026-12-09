@@ -1,6 +1,6 @@
 # TESTCLIENT: das Messgerät (`myl-testclient`, Programm `myl-test`)
 
-> **Version:** 0.86.1
+> **Version:** 0.86.2
 > **Datum:** 2026-12-09
 > **Status:** `myl-test` fährt Hardware-, Determinismus- und
 > Konformitätsläufe mit einem Protokoll, das zwischen Maschinen und
@@ -537,6 +537,10 @@ COMPUTE_PIPELINE Phase 1: erstmals über einen aufrufbaren Befehl statt
 über einen Integrationstest.
 
 ## Changelog
+
+### v0.86.2 (2026-12-09): `serde` 1.0.230 (`myl-testclient` 0.86.2)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.86.1 (2026-12-09): Ziehungen ohne Checker sind ein Befund (`myl-testclient` 0.86.1)
 

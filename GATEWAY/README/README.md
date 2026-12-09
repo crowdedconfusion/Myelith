@@ -1,7 +1,7 @@
 # GATEWAY: die Tür zum Netzmodell (`myl-gateway`)
 
-> **Version:** 0.21.1
-> **Datum:** 2026-12-08
+> **Version:** 0.21.2
+> **Datum:** 2026-12-09
 > **Status:** Die eigene Tür eines Knotens auf der Rückschleife
 > (Vorgabe `127.0.0.1:4160`): `/v1/models`, `/v1/completions` und
 > `/v1/chat/completions`. Zugang über eine Vollmacht aus einem
@@ -99,6 +99,10 @@ Sitzungen nicht denselben Wert bekommt und eine Bindung nicht
 übertragbar ist.
 
 ## Changelog
+
+### v0.21.2 (2026-12-09): `serde` 1.0.230 (`myl-gateway` 0.21.2)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.21.1 (2026-12-08): Eine Anzahlung ohne Stück wird nicht abgerechnet (`myl-gateway` 0.21.1)
 

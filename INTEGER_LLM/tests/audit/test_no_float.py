@@ -507,6 +507,9 @@ CONSENSUS_PATH = [
     ROOT / "TOKENOMICS" / "myl-tokenomics" / "src" / "trainingsabgabe.rs",
     ROOT / "TOKENOMICS" / "myl-tokenomics" / "src" / "exp_approx.rs",
     ROOT / "TOKENOMICS" / "myl-tokenomics" / "src" / "exp_lut_table.rs",
+    # ⚑ 2026-12-09: Der Credit-Preis aus Basis, Spitzenzuschlag und
+    # Untergrenze; jeder Knoten rechnet ihn am Epochenwechsel nach.
+    ROOT / "TOKENOMICS" / "myl-tokenomics" / "src" / "credit_preis.rs",
     ROOT / "VERIFICATION" / "myl-verifier" / "src" / "redundancy.rs",
     ROOT / "VERIFICATION" / "myl-verifier" / "src" / "checker.rs",
     # 2026-09-01: Der Nachrechner rechnet eine Spur nach und entscheidet

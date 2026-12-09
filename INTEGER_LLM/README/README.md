@@ -1,7 +1,7 @@
 # INTEGER_LLM: Inferenz ganz ohne Gleitkomma (`kernels`, `runtime`, `pipeline`, θ_v)
 
-> **Version:** 0.156.1 (θ_v 0.22.0; kernels 0.94.0, runtime 0.108.0, pipeline 0.16.0)
-> **Datum:** 2026-12-08
+> **Version:** 0.156.2 (θ_v 0.22.0; kernels 0.94.1, runtime 0.108.1, pipeline 0.16.1)
+> **Datum:** 2026-12-09
 > **Status:** Rechnet die Modelle des Katalogs bitgleich auf der CPU
 > (`reference`, `cpu-simd` mit NEON und AVX2), auf Apple-Grafik (`metal`)
 > und, nach bestandener Selbstprüfung, auf Karten von NVIDIA und AMD. Das
@@ -671,6 +671,11 @@ aber die numerische Validierung erfolgt ausschließlich auf GPU-Hardware
   volle Paritätstests nur auf GPU-Runnern (nightly oder PR-basiert)
 
 ## Changelog
+
+### v0.156.2 (2026-12-09): `serde` 1.0.230 (`integer-llm-kernels` 0.94.1, `integer-llm-pipeline` 0.16.1, `integer-llm-runtime` 0.108.1)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
+- Das Gleitkomma-Audit listet `myl-tokenomics/src/credit_preis.rs` im Konsenspfad; ohne den Eintrag brach die Vollständigkeitsprüfung.
 
 ### v0.156.1 (2026-12-08): Die VRF fällt aus der Gleitkommaprobe
 

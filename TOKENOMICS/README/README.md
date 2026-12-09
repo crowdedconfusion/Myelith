@@ -1,6 +1,6 @@
 # TOKENOMICS: wie MYL entstehen und vergehen (`myl-tokenomics`)
 
-> **Version:** 0.30.0
+> **Version:** 0.30.1
 > **Datum:** 2026-12-09
 > **Status:** In Gebrauch in der Kette: Prägung nach geprüfter Arbeit mit
 > Anlaufplan und Subvention, Burn gegen Inferenz-Credits mit Deckel,
@@ -93,6 +93,10 @@ volle Gutschrift bekommen. Eine Funktion, die immer null liefert,
 verletzt keine Obergrenze.
 
 ## Changelog
+
+### v0.30.1 (2026-12-09): `serde` 1.0.230 (`myl-tokenomics` 0.30.1)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.30.0 (2026-12-09): Credit-Preis aus Basis, Spitzenzuschlag und Kostenuntergrenze (`myl-tokenomics` 0.30.0)
 

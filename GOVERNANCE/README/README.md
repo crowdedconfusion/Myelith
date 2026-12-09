@@ -1,6 +1,6 @@
 # GOVERNANCE: wer was ändern darf (`myl-governance`)
 
-> **Version:** 0.22.1
+> **Version:** 0.22.2
 > **Datum:** 2026-12-09
 > **Status:** Parameter-Registry mit Rang (änderbar oder Verfassungsrang,
 > technisch durchgesetzt), Invarianten zwischen Parametern,
@@ -127,6 +127,10 @@ richtige Fassung vorhanden und lief nicht.
 Er hat sich beim ersten Lauf bezahlt gemacht, siehe Fund 50.
 
 ## Changelog
+
+### v0.22.2 (2026-12-09): `serde` 1.0.230 (`myl-governance` 0.22.2)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.22.1 (2026-12-09): Verweis auf das Auslastungsziel nachgezogen (`myl-governance` 0.22.1)
 

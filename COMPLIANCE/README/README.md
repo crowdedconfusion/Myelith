@@ -1,7 +1,7 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.12.0
-> **Datum:** 2026-12-08
+> **Version:** 0.12.1
+> **Datum:** 2026-12-09
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
 > der [Selbsteinschätzung](../de/Selbsteinschaetzung.md). Offen: ein
@@ -46,6 +46,10 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.12.1 (2026-12-09): Lizenzlisten mit `serde` 1.0.230
+
+- `NOTICES.md` und `DRITTLIZENZEN.txt` neu erzeugt: `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229 (auf crates.io zurückgezogen).
 
 ### v0.12.0 (2026-12-08): Kryptoinventar als Probe
 

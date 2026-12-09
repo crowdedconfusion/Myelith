@@ -1,7 +1,7 @@
 # AGENT_LAYER: vom Modell zum Agenten (`myl-agent`, `myl-local-agent`, `book2skill`)
 
-> **Version:** 0.74.3 (`myl-agent` 0.10.0, `myl-local-agent` 0.58.2, `book2skill` 0.7.0)
-> **Datum:** 2026-12-08
+> **Version:** 0.74.4 (`myl-agent` 0.10.1, `myl-local-agent` 0.58.3, `book2skill` 0.7.0)
+> **Datum:** 2026-12-09
 > **Status:** Der Agent auf dem eigenen Rechner läuft: Werkzeuge,
 > Werkzeugkisten, Skills, Loop, Notaus, Gedächtnis, und Befehle wie
 > Schreibzugriffe unter der Sandbox des Betriebssystems. Für das Netz
@@ -81,6 +81,10 @@ umbenannt, weil er in jedem `use` steht.
   was die Ausgabe eines Schritts einer geltenden Kette ist.
 
 ## Changelog
+
+### v0.74.4 (2026-12-09): `serde` 1.0.230 (`myl-local-agent` 0.58.3, `myl-agent` 0.10.1)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.74.3 (2026-12-08): `serde_json` 1.0.157 (`myl-local-agent` 0.58.2)
 

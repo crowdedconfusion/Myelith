@@ -1,6 +1,6 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.165.0
+> **Version:** 0.165.1
 > **Datum:** 2026-12-09
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
@@ -360,6 +360,10 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.165.1 (2026-12-09): `serde` 1.0.230 (`myl-node` 0.165.1)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.165.0 (2026-12-09): Checker auch in einer einzigen Zwillingsgruppe (`myl-node` 0.165.0)
 

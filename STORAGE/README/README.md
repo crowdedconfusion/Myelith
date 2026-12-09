@@ -1,7 +1,7 @@
 # STORAGE: was das Netz hält und wer dafür bezahlt wird (`myl-store`)
 
-> **Version:** 0.7.3
-> **Datum:** 2026-12-08
+> **Version:** 0.7.4
+> **Datum:** 2026-12-09
 > **Status:** Gegenstandsformat, Verfügbarkeitsnachweis, Speicherentgelt,
 > Speicherorte mit Kapazitätszusage und die Teilablage eines Artefakts
 > stehen; Speicherorte und Zusage nutzt `myl mining`. **Offen:** ob ein
@@ -111,6 +111,10 @@ Verfügbarkeitsnachweis samt Quittung und das Speicherentgelt.
 Mindestreplikation, die Bewertung einer Quittung und der Abruf.
 
 ## Changelog
+
+### v0.7.4 (2026-12-09): `serde` 1.0.230 (`myl-store` 0.7.4)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.7.3 (2026-12-08): `serde_json` 1.0.157 (`myl-store` 0.7.3)
 

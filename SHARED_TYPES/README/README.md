@@ -1,6 +1,6 @@
 # SHARED_TYPES: die gemeinsamen Typen (`myl-types`)
 
-> **Version:** 0.92.0
+> **Version:** 0.92.1
 > **Datum:** 2026-12-09
 > **Status:** In Gebrauch bei jeder Kiste des Protokolls: Hash,
 > Merkle-Baum, BLS12-381
@@ -48,6 +48,10 @@ SHARED_TYPES/
 ```
 
 ## Changelog
+
+### v0.92.1 (2026-12-09): `serde` 1.0.230 (`myl-types` 0.92.1)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.92.0 (2026-12-09): Die Kosten je Credit in der Kapazitätszusage (`myl-types` 0.92.0)
 

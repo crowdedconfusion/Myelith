@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.94.0"
+version = "0.94.1"
 dependencies = [
  "itertools 0.13.0",
  "objc2",
@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-runtime"
-version = "0.108.0"
+version = "0.108.1"
 dependencies = [
  "integer-llm-kernels",
  "libc",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "myl-agent"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "borsh",
  "myl-types",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "myl-client"
-version = "0.152.0"
+version = "0.152.1"
 dependencies = [
  "aes",
  "borsh",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "myl-consensus"
-version = "0.61.2"
+version = "0.61.3"
 dependencies = [
  "borsh",
  "myl-ledger",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "myl-console"
-version = "0.72.3"
+version = "0.72.4"
 dependencies = [
  "crossterm",
  "libc",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "myl-dispatcher"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "libc",
  "serde",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "myl-freigabe"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "myl-ledger"
-version = "0.76.0"
+version = "0.76.1"
 dependencies = [
  "borsh",
  "myl-types",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "myl-local-agent"
-version = "0.58.2"
+version = "0.58.3"
 dependencies = [
  "libc",
  "myl-agent",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "myl-module"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "hex",
  "myl-freigabe",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "myl-senses"
-version = "0.47.2"
+version = "0.47.3"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "myl-siegel"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "borsh",
  "chacha20poly1305",
@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "myl-store"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "borsh",
  "myl-types",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.92.0"
+version = "0.92.1"
 dependencies = [
  "blst",
  "borsh",
@@ -1689,9 +1689,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -1699,18 +1699,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",

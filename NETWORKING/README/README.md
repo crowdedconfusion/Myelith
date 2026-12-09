@@ -1,7 +1,7 @@
 # NETWORKING: das Netz zwischen den Knoten (`myl-net`, `myl-siegel`)
 
-> **Version:** 0.38.0 (`myl-net` 0.33.2, `myl-siegel` 0.9.0)
-> **Datum:** 2026-12-08
+> **Version:** 0.38.1 (`myl-net` 0.33.3, `myl-siegel` 0.9.1)
+> **Datum:** 2026-12-09
 > **Status:** In Gebrauch im Knoten: Gegenstellen finden (Einstiegsliste,
 > Kademlia, mDNS, Adressen mit Namen), Gossip, das nur Geprüftes
 > weitergibt, ein Anfragekanal, Latenzmessung mit Attesten,
@@ -108,6 +108,10 @@ NETWORKING/
 ```
 
 ## Changelog
+
+### v0.38.1 (2026-12-09): `serde` 1.0.230 (`myl-net` 0.33.3, `myl-siegel` 0.9.1)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.38.0 (2026-12-08): Die unterschriebene Absage eines Einstiegs (`myl-siegel` 0.9.0, `myl-net` 0.33.2)
 

@@ -1,7 +1,7 @@
 # COMPUTE_PIPELINE: das Rechnen im Netz (`myl-pod`, `myl-dispatcher`)
 
-> **Version:** 0.86.2 (`myl-pod` 0.77.2, `myl-dispatcher` 0.11.3)
-> **Datum:** 2026-12-08
+> **Version:** 0.86.3 (`myl-pod` 0.77.3, `myl-dispatcher` 0.11.4)
+> **Datum:** 2026-12-09
 > **Status:** In Gebrauch: der Shard (`myl-shard`) rechnet seinen
 > Ebenenbereich, ein Koordinator schickt mehrere Sitzungen zugleich durch
 > die Pipeline, der KV-Cache bleibt bei seiner Sitzung, Ausfälle werden aus
@@ -104,6 +104,10 @@ COMPUTE_PIPELINE/
 ```
 
 ## Changelog
+
+### v0.86.3 (2026-12-09): `serde` 1.0.230 (`myl-dispatcher` 0.11.4, `myl-pod` 0.77.3)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.86.2 (2026-12-08): Der Rand vor dem Wechsel in SHARED_TYPES (`myl-pod` 0.77.2)
 

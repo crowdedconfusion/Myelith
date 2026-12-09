@@ -1,6 +1,6 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.259.0 (`myl-client` 0.152.0, `myl-oberflaeche` 0.95.3, `myl-console` 0.72.3, `myl-senses` 0.47.2, `myl-module` 0.7.1, `myl-scan` 0.5.1, `myl-freigabe` 0.2.1)
+> **Version:** 0.259.1 (`myl-client` 0.152.1, `myl-oberflaeche` 0.95.4, `myl-console` 0.72.4, `myl-senses` 0.47.3, `myl-module` 0.7.2, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
 > **Datum:** 2026-12-09
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
@@ -210,6 +210,10 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.259.1 (2026-12-09): `serde` 1.0.230 (`myl-client` 0.152.1, `myl-console` 0.72.4, `myl-freigabe` 0.2.2, `myl-module` 0.7.2, `myl-oberflaeche` 0.95.4, `myl-scan` 0.5.2, `myl-senses` 0.47.3)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.259.0 (2026-12-09): `myl getrennt` prüft die Deckung des Gateways vorher (`myl-client` 0.152.0)
 

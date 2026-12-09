@@ -1,7 +1,7 @@
 # TRAINING: das Netzmodell fortschreiben (`myl-train`)
 
-> **Version:** 0.4.8 (`myl-train` 0.3.2)
-> **Datum:** 2026-12-08
+> **Version:** 0.4.9 (`myl-train` 0.3.3)
+> **Datum:** 2026-12-09
 > **Status:** Gebaut sind Datenprovenienz (Merkle-verankerte Korpora,
 > Beweise je Segment, Zuweisung über VRF), der Wachstumsoperator mit
 > Bitbudget und Tiefenwachstum und die Buchkette (aus einem Buch wird
@@ -94,6 +94,10 @@ von dieser Komponente kommt:
 Entsteht mit der Implementierung.
 
 ## Changelog
+
+### v0.4.9 (2026-12-09): `serde` 1.0.230 (`myl-train` 0.3.3)
+
+- `serde`, `serde_core` und `serde_derive` 1.0.230 statt 1.0.229: 1.0.229 ist auf crates.io zurückgezogen, und `cargo-deny` lehnt eine zurückgezogene Fassung ab. Nur die Sperrdatei, kein Code.
 
 ### v0.4.8 (2026-12-08): Ein Verweis auf die VRF berichtigt (`myl-train` 0.3.2)
 
