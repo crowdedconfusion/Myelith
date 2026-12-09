@@ -81,6 +81,73 @@ pub struct Anfrageinhalt {
 /// Höchstens so viele Token trägt ein Präfix ([`Anfrageinhalt::praefix`]).
 pub const PRAEFIX_HOECHSTENS: usize = 16_384;
 
+/// ⚑ **Der Rand vor dem Wechsel, in dem das Bündel eingereicht wird**
+/// (2026-11-18): mindestens ein Dreißigstel der Epoche und
+/// mindestens [`EINREICHEN_RAND_MS`] nach der gemessenen Blockzeit, höchstens
+/// ein Sechstel ([`einreichen_ab`]).
+///
+/// 📌 Bis hierher galt fest das letzte Sechstel: Was danach gerechnet
+/// wurde, stand in keinem Bündel, bis zu einem Sechstel der Arbeit ohne
+/// Vergütung. Der Rand war nicht für den Weg in den Block nötig, sondern weil
+/// das Einreichen auf laufende Sitzungen wartete (seit Fund 713 nicht mehr).
+/// Gemessen im gezielten Auftragslauf vom 2026-11-17 unter Last 22 (acht
+/// Shards des 35B auf einer Maschine, Runden liefen): Unterschreiben und
+/// Abgeben in 0,4 bis 4,2 s, das Bündel 1 bis 3 Blöcke danach in der Kette.
+pub const EINREICHEN_RAND_DREISSIGSTEL: u64 = 1;
+
+/// Die zeitliche Untergrenze des Rands: 30 s, rund das Siebenfache des
+/// Längsten, was Unterschreiben und Abgeben unter Last brauchten. Sie zählt
+/// bei schnellem Blocktakt (60 ms im Podlauf: ein Dreißigstel wären 3,6 s).
+pub const EINREICHEN_RAND_MS: u64 = 30_000;
+
+/// **Ab welcher Stelle der Epoche das Bündel fällig ist**, bei `laenge`
+/// Blöcken je Epoche und `ms_je_block` gemessener Blockzeit. Ohne Messung
+/// das letzte Sechstel, wie bisher.
+pub fn einreichen_ab(laenge: u64, ms_je_block: Option<u64>) -> u64 {
+    let sechstel = laenge / 6;
+    let rand = match ms_je_block {
+        None => sechstel,
+        Some(ms) => {
+            let zeit = EINREICHEN_RAND_MS.div_ceil(ms.max(1));
+            (laenge * EINREICHEN_RAND_DREISSIGSTEL / 30).max(zeit).min(sechstel)
+        }
+    };
+    laenge.saturating_sub(rand.max(1))
+}
+
+/// ⚑ **Der Annahmeschluss** (Festlegung des Projektinhabers vom 2026-12-08,
+/// COMPUTE_PIPELINE D5 Teil 3): Ab dieser Stelle der Epoche nimmt der
+/// Einstieg keinen neuen anonymen Auftrag mehr an; er kommt in der nächsten
+/// Epoche an deren Pod. Fest [`ANNAHME_ABSTAND_MS`] vor dem Buchschluss
+/// ([`einreichen_ab`]), über die Blockzeit des Netzes in Blöcke gerechnet.
+///
+/// 📌 Nach einer Übernahme durch die Reserve rechnete ein Pod 73 statt 32 s
+/// und schloss erst nach dem Buchschluss ab; die Arbeit kam in kein Bündel,
+/// und der Zwilling blieb unbezahlt (Podlauf der Nacht zum 2026-12-08).
+/// Verworfen: eine Frist je Auftrag aus einer lokalen Messung (schwankt mit
+/// der Last und dem Takt des Laufs).
+///
+/// Der nächste Pod nimmt nicht früher an: Er rechnet nur in der Epoche
+/// seiner Zusage, und die gibt es vor dem Wechsel nicht. Der Nutzer wartet
+/// die Zeit bis zum Wechsel.
+///
+/// ⚠️ **Höchstens ein Sechstel der Epoche** (2026-12-09), wie der Rand des
+/// Buchschlusses. 📌 Bei 200 ms je Block sind 120 s die ganze Epoche von 600
+/// Blöcken; im Vorlauf nahm der Einstieg darum keinen einzigen Auftrag an (179
+/// abgewiesen, 0 von 8 beantwortet). Bei 6 s je Block greift die Grenze nicht
+/// (20 von 100 Blöcken). Ohne Takt (`ms_je_block` null) nimmt er nie an.
+pub fn annahmeschluss(laenge: u64, ms_je_block: u64) -> u64 {
+    if ms_je_block == 0 {
+        return 0;
+    }
+    let abstand = ANNAHME_ABSTAND_MS.div_ceil(ms_je_block).min(laenge / 6);
+    einreichen_ab(laenge, Some(ms_je_block)).saturating_sub(abstand)
+}
+
+/// Der Abstand des Annahmeschlusses vor dem Buchschluss: 120 s, gut das
+/// Doppelte einer Antwort im geschwächten Pod (73 s gemessen).
+pub const ANNAHME_ABSTAND_MS: u64 = 120_000;
+
 /// ⚑ **Ein anonymer Auftrag vom Gateway an den Knoten eines Pods**: der
 /// Auftrag (Prompt im Einweg-Umschlag), die offen angegebenen Prompt-Token,
 /// die unterschriebene Freigabe und das Glied für die Anzahlung.
@@ -241,6 +308,27 @@ impl Freigabe {
 
 #[cfg(test)]
 mod tests {
+
+    /// ⚑ **F11: der Annahmeschluss** liegt 120 s vor dem Buchschluss: bei
+    /// 6 s je Block 20 Blöcke vor dem Rand von 20, also an Stelle 560 von 600;
+    /// im Testtakt (600 ms und 200 ms) höchstens ein Sechstel davor.
+    #[test]
+    fn der_annahmeschluss_liegt_120_s_vor_dem_buchschluss() {
+        assert_eq!(super::einreichen_ab(600, Some(6_000)), 580);
+        assert_eq!(super::annahmeschluss(600, 6_000), 560);
+        assert_eq!(super::einreichen_ab(600, Some(600)), 550);
+        assert_eq!(super::annahmeschluss(600, 600), 450, "ein Sechstel statt 200 Blöcke");
+        assert_eq!(super::einreichen_ab(600, Some(200)), 500);
+        assert_eq!(super::annahmeschluss(600, 200), 400, "nicht die ganze Epoche");
+        assert_eq!(super::annahmeschluss(600, 0), 0, "ohne Takt nie offen statt immer");
+        assert_eq!(super::annahmeschluss(1, 6_000), 0);
+        for ms in [100u64, 200, 600, 2_000, 6_000, 60_000] {
+            let schluss = super::annahmeschluss(600, ms);
+            let rest = super::einreichen_ab(600, Some(ms)) - schluss;
+            assert!(rest * ms >= super::ANNAHME_ABSTAND_MS || rest == 100, "{ms} ms");
+            assert!(schluss >= 300 || schluss == 0, "{ms} ms: mindestens die halbe Epoche offen");
+        }
+    }
     use super::*;
     use crate::hashkette::Hashkette;
 

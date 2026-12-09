@@ -241,7 +241,7 @@ fn transaktionen_tragen_nur_mit_beiden_beinen() {
     assert!(tx.clone().pruefe(&netz).is_ok());
     let sig = |t: &Transaktion| match &t.zeuge {
         TxZeuge::Voll { signatur_pq, .. } => signatur_pq.clone(),
-        TxZeuge::Gekuerzt(_) => panic!("voll"),
+        _ => panic!("voll"),
     };
     let mit_pq = |t: &Transaktion, s: MlDsaSignatur| {
         let mut t = t.clone();

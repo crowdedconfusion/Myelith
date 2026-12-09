@@ -1,6 +1,6 @@
 # INTEGER_LLM: Inferenz ganz ohne Gleitkomma (`kernels`, `runtime`, `pipeline`, θ_v)
 
-> **Version:** 0.155.1 (θ_v 0.22.0; kernels 0.93.1, runtime 0.108.0, pipeline 0.15.7)
+> **Version:** 0.156.1 (θ_v 0.22.0; kernels 0.94.0, runtime 0.108.0, pipeline 0.16.0)
 > **Datum:** 2026-12-08
 > **Status:** Rechnet die Modelle des Katalogs bitgleich auf der CPU
 > (`reference`, `cpu-simd` mit NEON und AVX2), auf Apple-Grafik (`metal`)
@@ -671,6 +671,18 @@ aber die numerische Validierung erfolgt ausschließlich auf GPU-Hardware
   volle Paritätstests nur auf GPU-Runnern (nightly oder PR-basiert)
 
 ## Changelog
+
+### v0.156.1 (2026-12-08): Die VRF fällt aus der Gleitkommaprobe
+
+- `tests/audit/test_no_float.py`: die beiden Pfade der entfernten VRF (SHARED_TYPES 0.90.0, CONSENSUS 0.106.0) aus der Liste der geprüften Dateien genommen.
+
+### v0.156.0 (2026-12-08): Toter Code und zwei Platzhaltertests entfernt, zwei Proben in die CI (kernels 0.94.0, pipeline 0.16.0)
+
+- **kernels:** `prng::seed_from_ids`, `BackendCertification`, `fadenpool::RUNDEN` und `runde_zaehlen` ohne Aufrufer entfernt.
+- **pipeline:** `Coordinator::start_pipeline`, `Node::send_downstream` (Kompatibilitätsweg), `Stage::is_final_stage` und `is_first_stage` ohne Aufrufer entfernt.
+- `tests/boundary/test_stage_boundaries.py` und `tests/cross_hardware/test_cross_node.py` entfernt: Platzhalter vom 2026-08-11, liefen nirgends; der erste prüfte nur `struct.pack`, der zweite baute Rückwege (`cuda`, `rocm`), die es auf keiner Prüfmaschine gibt. Die Gleichheit der Rechenwege prüft die Konformitätsprobe (`conformance/run.sh`).
+- `tests/test_rope_yarn.py` (ohne Fremdbibliotheken) und `tests/test_ternaer_gptq.py` (torch) liefen nirgends, sind grün und laufen jetzt in der CI.
+- ⚑ Die Diagnoseskripte (`tests/diag/`) und die Messprogramme ohne Verweis (`runtime/src/bin/*probe*`, `runtime/examples/`) bleiben: Instrumente zu dokumentierten Funden, Begründung in `tests/diag/README.md`.
 
 ### v0.155.1 (2026-12-08): Die Gleitkomma-Prüfung kennt die getrennte Kenntnis
 

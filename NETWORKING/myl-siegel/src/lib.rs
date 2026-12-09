@@ -127,6 +127,7 @@
 #![deny(unsafe_code)]
 
 /// Der anonyme Einweg-Umschlag (Konzept getrennte Kenntnis, Stufe G1).
+pub mod absage;
 pub mod einweg;
 
 use std::collections::BTreeMap;

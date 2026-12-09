@@ -1,7 +1,7 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.161.0
-> **Datum:** 2026-12-08
+> **Version:** 0.165.0
+> **Datum:** 2026-12-09
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
 > sobald der Startsatz seiner Validatoren im Release steht.
@@ -360,6 +360,50 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.165.0 (2026-12-09): Checker auch in einer einzigen Zwillingsgruppe (`myl-node` 0.165.0)
+
+- ⛔️ **Ohne zweite Gruppe prüft die Reserve der übrigen Pods.** Zwölf Miner füllen zwei Pods zu je vier Positionen und zwei in Reserve; dann gab es weder Miner ohne Pod noch eine andere Gruppe, und `pruefkandidaten` lieferte für keinen Pod einen Ersatz. Keine Ziehung und kein Differenzbeweis bekam einen Checker, also keine Schiedsrunde und keine Rückbuchung an den ehrlichen Zwilling; im Netzlauf mit Fälscher ab der zweiten Epoche. Wer Mitglied des gezogenen Pods ist, prüft weiterhin nie. Probe `ohne_zweite_gruppe_pruefen_die_reserven_des_anderen_pods`.
+
+### v0.164.0 (2026-12-09): Credit-Preis nach der neuen Regel, Kosten der Miner (`myl-node` 0.164.0)
+
+- ⚑ **Am Epochenwechsel `credit_preis_schritt`** (TOKENOMICS 0.30.0) statt `credit_preis_naechster`: Basis höchstens ·2 je Tag, Spitzenzuschlag höchstens ·2, nie unter dem gewichteten Median der Kosten (`kosten_median_fein`: Zusagen, die in der abgelaufenen Epoche galten, gewichtet mit Ebenen je Sekunde für das Modell des Netzes). Die alte Regel und `CREDIT_PREIS_KAPPA` sind entfernt.
+- ⚑ **`--kosten <betrag>`**: die eigenen Kosten je Credit in die Zusage; geändert, sagt der Knoten neu zu.
+- Die Zeile `aufnahme` trägt `preis_untergrenze` und `preis_zuschlag_milli`.
+- Vier Proben auf die neue Regel umgestellt; `die_gekauften_credits_heben_den_preis` misst jetzt den abgerechneten Preis: Nach drei leeren Epochen hebt eine volle die geglättete Basis noch nicht, doppelte Nachfrage hebt den Preis über den Zuschlag sofort.
+
+### v0.163.0 (2026-12-09): Einsatzsperre, Deckung des Gateways, Erzeugerschlüssel nur zum Lernen, Speicherprobe (`myl-node` 0.163.0)
+
+- ⛔️ **Ohne Einsatz kein Pod** (CONSENSUS 0.107.0): `einsatzsperren_setzen` mit dem Mindesteinsatz des Stimmsatzes, **ganz am Ende des Epochenwechsels**. 📌 Weiter vorn ersetzte die Sperre der neuen Epoche die der alten, bevor Abschluss und Prägung der alten sie lasen; die Probe `die_probekette_praegt_je_epoche_ins_auszahlungskonto` fand es. Die Proben mit Pods hinterlegen jetzt Einsatz (`kette::probeeinsatz`).
+- ⚑ **`--deckung <credits>`** (F14): Ein Gateway hält so viel Einsatz, dass er beim laufenden Credit-Preis so viele Credits deckt, und zieht mit dem Preis nach, so weit das Guthaben reicht (`gateway_deckung_knapp` sonst). 📌 Im Nachtlauf `nacht-n2` fiel die Deckung bei festen 2 MYL von 20 000 auf 624 Credits.
+- ⚑ **Die Kontoauskunft nennt die freie Deckung** (`deckung_frei`, SHARED_TYPES 0.91.0).
+- 📌 **Den ML-DSA-Schlüssel des Erzeugers nur, solange der Zustand keinen Satz trägt:** Danach prüft jeder Knoten gegen den Satz im Zustand. Im Testnetz trug sonst jeder Block 2 592 Byte mehr, ein Drittel eines leeren, und maß einen anderen Speicher als das Hauptnetz.
+- ⚑ **Speicherprobe** (`examples/speicherprobe.rs`): eine Probekette im Prozess mit echten Unterschriften, gemessen ungekürzt und gekürzt. Leerer Block 4 918 Byte, gekürzt 114; je Überweisung 4 813, gekürzt 122.
+- `Konsensschluessel::des_probekontos` für Proben, in denen ein Miner zugleich Erzeuger ist.
+
+### v0.162.2 (2026-12-09): Schlüssel aus der ersten Transaktion am Nonce-Boden (`myl-node` 0.162.2)
+
+- ⛔️ Die Schlüssel kommen mit `Transaktion::ist_erste_des_kontos` ins Konto (CONSENSUS 0.106.2), nicht mit Nonce 0. 📌 Ein Konto beginnt beim Nonce-Boden `Epoche · 2³²`; mit der Regel aus v0.162.1 hätte jedes Konto, das nach Epoche 0 entstand, nie seine Schlüssel abgelegt.
+
+### v0.162.1 (2026-12-08): Schlüssel nur aus der ersten Transaktion (`myl-node` 0.162.1)
+
+- ⛔️ **Die Schlüssel kommen nur mit Nonce 0 ins Konto** (CONSENSUS 9.4): Die Nummern gehen lückenlos, also ist es dieselbe erste Transaktion wie bisher, und genau deren gekürzte Form behält die Schlüssel (CONSENSUS 0.106.1). 📌 Gefunden im vollen Durchgang: Eine gekürzte Datei rechnete zu einer anderen Wurzel nach (`eine_gekuerzte_datei_rechnet_zum_selben_stand_nach`).
+- Probe `gekuerzte_laeufe_werden_gruppensaetze`: Die Probenblöcke tragen die Höhe als Nonce, nicht 0, wie in einer echten Kette.
+
+### v0.162.0 (2026-12-08): Schlüssel im Konto, Absage, Annahmeschluss, Stimmsatz in Stücken (`myl-node` 0.162.0)
+
+Festlegungen des Projektinhabers vom 2026-12-08 (PQ-Härtung):
+
+- ⚑ **CONSENSUS 9.4, der Schlüssel im Konto:**
+  - Beim Anwenden prüft die Kette alle Transaktionen eines Blocks gegen die Schlüssel, die die Konten zu Beginn des Blocks tragen (`pruefe_alle_ausser_mit`), und legt die Schlüssel mit der ersten vollen Transaktion eines Kontos ab.
+  - Mempool und Relais lösen die Schlüssel vor der Stapelprüfung aus dem Zustand auf (die Prüfung läuft in einer eigenen Aufgabe ohne Zustand). Eine bekannte Transaktion, deren Schlüssel der Knoten nicht kennt (zustandslos oder noch nicht so weit), wird ignoriert, nicht bestraft.
+  - Der zustandslose Folger liest die Schlüssel aus dem Zeugen des Blocks.
+  - `Kontostand::schluessel_im_konto` in der Relaisantwort.
+  - Proben: `die_schluessel_kommen_mit_der_ersten_vollen_ins_konto`, `der_zustandslose_folger_kennt_die_schluessel_aus_dem_zeugen`.
+- ⚑ **GATEWAY G.1, die unterschriebene Absage:** Ein Knoten ohne Ankündigung antwortet auf `PodAnkuendigung` mit `Nachlieferung::EinstiegAbgesagt` (angehängt), unterschrieben mit beiden Konsensschlüsseln, je Höhe einmal. Das Gateway reicht sie unverändert an alle Wartenden weiter und merkt sie nicht; der Relaisweg macht daraus `Gatewayantwort::Abgesagt`. Probe `eine_absage_geht_an_alle_und_wird_nicht_gemerkt`.
+- ⚑ **COMPUTE_PIPELINE D5 Teil 3, der Annahmeschluss:** Der Einstieg nimmt ab `annahmeschluss` (120 s vor dem Buchschluss, über die Blockzeit des Netzes) keinen neuen anonymen Auftrag mehr an (`anonym_abgewiesen`, Grund `Annahmeschluss`). Der Klient wiederholt den Beginn bis zum Wechsel und fragt dann den Pod der neuen Epoche; früher nimmt der nicht an, denn er rechnet nur in der Epoche seiner Zusage.
+- ⚑ **CONSENSUS 9.1, Belegfolge und Zertifikat in Stücken** (`teilweise.rs`): Passt die Antwort auf `WechselbelegeKompakt`, `LeichterAnker` oder `VollerAnker` nicht in eine (4 MiB), kommt statt ihrer das erste Stück (`Nachlieferung::Teilweise`, angehängt), mit Länge und Abdruck des Ganzen; der Fragende erbittet die übrigen (`Nachforderung::Teilweise`, gedrosselt wie Belege), setzt zusammen, prüft den Abdruck und behandelt das Ganze wie eine gewöhnliche Antwort. Die Gegenstelle hält eine kodierte Antwort 120 s fest (höchstens vier). ⛔️ Gedeckelt: 64 MiB, eine Sammlung zugleich, nur diese drei Fragen, und das Ganze muss die Antwort auf genau die gestellte sein. Proben: `zerlegt_und_zusammengesetzt_ist_es_dasselbe`, `was_nicht_passt_verwirft`, `ein_satz_von_zweitausend_kommt_in_stuecken_an`. ⚠️ Über das Netz nicht gelaufen: Das geschlossene Testnetz hat 14 Knoten.
+- Toter Code entfernt: `Konsensschluessel::signiere_pq` und `erzeugerunterschrift` (es bleibt `erzeugerunterschrift_mit`), `Rechenweg::kann_ankuendigen`, `Ortsanschluss::frage_fuer_die_tuer`, `SPURABLAGEN_HOECHSTENS`.
 
 ### v0.161.0 (2026-12-08): Kompaktblöcke, zusammengesetzt aus dem Mempool (`myl-node` 0.161.0)
 

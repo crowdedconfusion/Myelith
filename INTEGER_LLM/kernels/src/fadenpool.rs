@@ -503,14 +503,6 @@ pub fn faeden() -> usize {
     pool().groesse
 }
 
-/// Wie oft der Pool bisher geweckt wurde; nur für Messungen.
-pub static RUNDEN: AtomicUsize = AtomicUsize::new(0);
-
-/// Zählt eine Runde mit, für `bench`-Auswertungen.
-pub fn runde_zaehlen() {
-    RUNDEN.fetch_add(1, Ordering::Relaxed);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

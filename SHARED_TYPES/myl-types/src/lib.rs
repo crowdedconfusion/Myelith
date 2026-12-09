@@ -9,9 +9,6 @@
 //! - **Hash:** SHA-256 — ein Hash für das gesamte Protokoll
 //!   (konsistent mit den θ_v-/Artefakt-Hashes in INTEGER_LLM).
 //!   Quanten-Einordnung: Grover-resistent (~128 bit), unkritisch.
-//! - **VRF:** ECVRF (RFC 9381) über curve25519, mit dokumentiertem
-//!   Post-Quantum-Migrationspfad (Algorithms-Versionsfeld in `VrfOutput`).
-//!   Quanten-Einordnung: Shor-anfällig, Migrationspunkt.
 //! - **Signaturen:** BLS12-381 (Anhang A.1). Quanten-Einordnung:
 //!   Shor-anfällig, Migrationspunkt.
 //! - **Serialisierung:** Borsh — deterministisch und kanonisch, weil
@@ -56,7 +53,6 @@ pub mod trainingssegment;
 pub mod treasury;
 pub mod uebergang;
 pub mod vollmacht;
-pub mod vrf;
 pub mod quittung;
 pub mod zusage;
 pub mod podmodell;
@@ -108,4 +104,3 @@ pub use sitzung::{
     pruefe, Agentenbefund, Befund, Grenzen, KontraktFehler, Sitzungskontrakt, Sitzungszustand,
     Vorhaben, Waehrung, Zeugenstufe, DST_SITZUNGSKONTRAKT, MAX_EMPFAENGER, MAX_ZEUGENSTUFEN, Anfragebindung, DST_ANFRAGE,};
 pub use uebergang::{Rolle, TransitionSig, DST_SHARD_TRANSITION};
-pub use vrf::{VrfError, VrfOutput, VrfProof, VrfPublicKey, VrfSecretKey};

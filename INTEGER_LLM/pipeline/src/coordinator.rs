@@ -83,15 +83,4 @@ impl Coordinator {
         Ok(())
     }
     
-    /// Sendet Start-Signal an alle Nodes.
-    pub fn start_pipeline(&mut self) -> Result<(), String> {
-        for (node_id, conn) in &mut self.nodes {
-            if let Some(ref mut stream) = conn.stream {
-                stream.write_all(b"START")
-                    .map_err(|e| format!("Failed to start {}: {}", node_id, e))?;
-            }
-        }
-        println!("[coordinator] Pipeline gestartet.");
-        Ok(())
-    }
 }

@@ -10,7 +10,6 @@ use myl_types::core_types::{InferenceCredit, PoIBundle, Segment};
 use myl_types::hash::Hash;
 use myl_types::ids::{Address, EpochId, MerkleRoot, MinerId, PodId, SegmentId};
 use myl_types::merkle::MerkleProof;
-use myl_types::vrf::{VrfOutput, VrfProof, VrfPublicKey};
 
 /// Einfacher deterministischer PRNG (SplitMix64) für reproduzierbare Tests.
 struct Rng {
@@ -88,25 +87,6 @@ fn fuzz_all_deserialization_paths() {
         }
     }
     println!("  ✓ MerkleProof ({} iterations)", iterations);
-
-    // VRF-Typen
-    for _ in 0..iterations {
-        for &size in &sizes {
-            assert!(
-                fuzz_type::<VrfPublicKey>(&mut rng, size),
-                "VrfPublicKey: Panic bei Deserialisierung"
-            );
-            assert!(
-                fuzz_type::<VrfProof>(&mut rng, size),
-                "VrfProof: Panic bei Deserialisierung"
-            );
-            assert!(
-                fuzz_type::<VrfOutput>(&mut rng, size),
-                "VrfOutput: Panic bei Deserialisierung"
-            );
-        }
-    }
-    println!("  ✓ VRF types ({} iterations)", iterations);
 
     // BLS-Typen
     for _ in 0..iterations {

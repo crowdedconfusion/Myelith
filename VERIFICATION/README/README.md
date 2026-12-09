@@ -1,6 +1,6 @@
 # VERIFICATION: wer falsch rechnet, fällt auf (`myl-verifier`)
 
-> **Version:** 0.30.3
+> **Version:** 0.30.4
 > **Datum:** 2026-12-08
 > **Status:** In Gebrauch: Redundanzvergleich (Stufe 1), Bisektionsspiel
 > (Stufe 2) mit Prüfmodul, Schiedsrunde in der Kette und Bestrafung;
@@ -129,6 +129,10 @@ gegen zwei eingebaute Fehler geeicht worden (Grenzverschiebung um eins,
 umgedrehter Vergleich); beide fliegen auf.
 
 ## Changelog
+
+### v0.30.4 (2026-12-08): `sha2` aus dem Manifest (`myl-verifier` 0.30.4)
+
+- Unbenutzt; Hashes kommen aus `myl_types::hash`.
 
 ### v0.30.3 (2026-12-08): `serde_json` 1.0.157 (`myl-verifier` 0.30.3)
 

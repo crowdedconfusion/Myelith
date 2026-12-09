@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 
 use myl_consensus::block::{Anweisung, Transaktion};
-use myl_node::kette::{probeanmeldung, probekonto, probeschluessel, Kette};
+use myl_node::kette::{probeanmeldung, probeeinsatz, probekonto, probeschluessel, Kette};
 use myl_types::ids::{EpochId, MinerId};
 use myl_types::zusage::{Kapazitaetszusage, Modellzusage};
 
@@ -57,6 +57,8 @@ fn kette_mit(zusagen: &[Probezusage]) -> Kette {
     for (w, &(e, t, g)) in zusagen.iter().enumerate() {
         k.aufnehmen(probeanmeldung(w as u8));
         k.aufnehmen(zusage(w as u8, e, t, g));
+        // Ohne Einsatz kein Pod (Einsatzsperre, 2026-12-09).
+        k.aufnehmen(probeeinsatz(w as u8, 2));
     }
     k.baue_block();
     while k.zustand().epoch.0 < 2 {
@@ -112,7 +114,7 @@ fn eine_ueberzusage_wird_gemeldet_und_gesperrt() {
     let meldung = meldung.expect("drei von fünf über der Frist");
     let einreicher = (0..6u8).find(|w| kennung(*w) == meldung.zeugnisse[0].zeuge).expect("Zeuge");
     k.aufnehmen(
-        Transaktion::signiere(&Kette::startwert(), &probeschluessel(einreicher), 2, Anweisung::FristverstossEinreichen { meldung })
+        Transaktion::signiere(&Kette::startwert(), &probeschluessel(einreicher), 3, Anweisung::FristverstossEinreichen { meldung })
             .expect("signieren"),
     );
     k.baue_block();
@@ -147,6 +149,7 @@ fn gleichstand_ergibt_auf_zwei_knoten_dieselben_grenzen() {
     for w in 0..6u8 {
         erzeuger.aufnehmen(probeanmeldung(w));
         erzeuger.aufnehmen(zusage(w, 48, 300, None));
+        erzeuger.aufnehmen(probeeinsatz(w, 2));
     }
     while erzeuger.zustand().epoch.0 < 2 {
         let b = erzeuger.baue_block();

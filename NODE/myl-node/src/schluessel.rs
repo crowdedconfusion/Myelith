@@ -56,7 +56,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use myl_types::bls::{BlsProofOfPossession, BlsPublicKey, BlsSecretKey, BlsSignature};
-use myl_types::pq::{Doppelschluessel, Kennschluessel, MlDsaGeheimnis, MlDsaSchluessel, MlDsaSignatur, Schluesselbund};
+use myl_types::pq::{Doppelschluessel, Kennschluessel, MlDsaGeheimnis, MlDsaSchluessel, Schluesselbund};
 use myl_types::hash::Hash;
 use myl_types::ids::MinerId;
 
@@ -270,6 +270,15 @@ impl Konsensschluessel {
         Self::aus_ikm(ikm.as_ref(), Herkunft::NeuErzeugt)
     }
 
+    /// Der Schlüssel eines Probekontos als Konsensschlüssel, für Proben, in
+    /// denen ein Miner zugleich Erzeuger ist (2026-12-09): derselbe wie
+    /// [`crate::kette::probeschluessel`]. Nur für die Probekette; jeder kennt
+    /// ihn.
+    pub fn des_probekontos(nummer: u8) -> Self {
+        let saat = Hash::sha256(format!("myelith-probekonto-{}", nummer % crate::kette::PROBEKONTEN).as_bytes());
+        Self::aus_ikm(saat.as_bytes(), Herkunft::Probelauf).expect("32 Byte Startwert sind für key_gen immer gültig")
+    }
+
     /// Ein Schlüssel für den Probelauf, aus einem Teilnehmernamen.
     ///
     /// **Wer den Namen kennt, kennt den Schlüssel.** Ein eigener Aufruf
@@ -434,6 +443,14 @@ impl Konsensschluessel {
         borsh::to_vec(&a).map_err(|_| SchluesselFehler::Bls("kodieren"))
     }
 
+    /// ⚑ **„Kein Einstieg in Epoche e“, unterschrieben** (GATEWAY G.1):
+    /// für einen Knoten ohne Ankündigung, mit Epoche und Höhe in der
+    /// Unterschrift.
+    pub fn einstiegsabsage(&self, epoche: myl_types::ids::EpochId, hoehe: u64) -> Result<Vec<u8>, SchluesselFehler> {
+        let a = myl_siegel::absage::Einstiegsabsage::neu(&self.geheim, epoche, hoehe).map_err(|_| SchluesselFehler::Bls("absagen"))?;
+        borsh::to_vec(&a).map_err(|_| SchluesselFehler::Bls("kodieren"))
+    }
+
     pub fn epochenankuendigung(
         &self,
         epochenschluessel: &myl_siegel::Epochenschluessel,
@@ -450,20 +467,8 @@ impl Konsensschluessel {
             .map_err(|_| SchluesselFehler::Bls("sign"))
     }
 
-    /// ⚑ **Unterschreibt mit ML-DSA-87** im Kontext `kontext`
-    /// (`myl_types::pq::kontext`), deterministisch (2026-12-04).
-    pub fn signiere_pq(&self, kontext: &'static [u8], botschaft: &[u8]) -> MlDsaSignatur {
-        self.geheim.pq.signiere(kontext, botschaft)
-    }
-
     /// ⚑ **Die Unterschrift des Erzeugers unter `nachricht`, mit beiden
-    /// Schlüsseln** (E8a C2).
-    pub fn erzeugerunterschrift(&self, nachricht: &[u8]) -> Result<myl_consensus::block::Erzeugerunterschrift, SchluesselFehler> {
-        self.erzeugerunterschrift_mit(nachricht, false)
-    }
-
-    /// Wie [`Self::erzeugerunterschrift`]; mit `schluessel_mit` führt sie
-    /// den ganzen ML-DSA-Schlüssel mit (ein Netz, das seinen Erzeuger lernt,
+    /// Schlüsseln** (E8a C2); mit `schluessel_mit` führt sie den ganzen ML-DSA-Schlüssel mit (ein Netz, das seinen Erzeuger lernt,
     /// 2026-12-04, 9.2).
     pub fn erzeugerunterschrift_mit(
         &self,

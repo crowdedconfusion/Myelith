@@ -410,6 +410,10 @@ pub enum Nachforderung {
     /// Fragenden fehlen. Gefragt wird, wer den Kompaktblock weiterreichte;
     /// er hat ihn zusammengesetzt und haelt ihn. Angehaengt.
     KompaktTeile { block: myl_types::Hash, stellen: Vec<u32> },
+    /// ⚑ **Eine zu grosse Antwort in Stücken** (CONSENSUS 9.1,
+    /// [`crate::teilweise`]): das Stück ab Byte `von` der ganzen Antwort auf
+    /// `frage`. Angehängt.
+    Teilweise { frage: crate::teilweise::Teilfrage, von: u32 },
 }
 
 /// So viele Einträge eines [`Nachforderung::Wegweiser`] sieht eine
@@ -772,6 +776,16 @@ pub enum Nachlieferung {
     /// an den erbetenen Stellen, soweit bekannt und soweit sie in eine
     /// Antwort passen; leer, wenn der Block nicht bekannt ist. Angehaengt.
     KompaktTeile { block: myl_types::Hash, txs: Vec<(u32, myl_consensus::block::Transaktion)> },
+    /// ⚑ **Die Antwort auf [`Nachforderung::PodAnkuendigung`] ohne
+    /// Ankündigung** (GATEWAY G.1, 2026-12-08): eine
+    /// `myl_siegel::absage::Einstiegsabsage` (Borsh), unterschrieben mit
+    /// beiden Konsensschlüsseln; geprüft wird beim Nutzer. Angehängt.
+    EinstiegAbgesagt { absage: Vec<u8> },
+    /// ⚑ **Ein Stück einer zu grossen Antwort** (CONSENSUS 9.1): Frage,
+    /// Länge und Abdruck der ganzen Antwort (Borsh einer `Nachlieferung`)
+    /// und die Bytes ab `von`. Kommt auch statt der gewöhnlichen Antwort auf
+    /// Belege und Anker, wenn die nicht in eine passt. Angehängt.
+    Teilweise { frage: crate::teilweise::Teilfrage, gesamt: u32, abdruck: myl_types::Hash, von: u32, daten: Vec<u8> },
 }
 
 /// ⚑ **Der nächste Bereich beim Nachholen von mehreren Quellen** (2026-10-22).

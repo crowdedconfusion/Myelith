@@ -13,16 +13,6 @@ pub fn splitmix64(state: u64) -> (u64, u64) {
     (state, z & MASK64)
 }
 
-/// Seed-Ableitung aus segment_id und block_hash.
-#[inline]
-pub fn seed_from_ids(segment_id: u64, block_hash: u64) -> u64 {
-    let mut state = 0u64;
-    state ^= segment_id;
-    state = state.wrapping_mul(0x9E3779B97F4A7C15);
-    state ^= block_hash;
-    state
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

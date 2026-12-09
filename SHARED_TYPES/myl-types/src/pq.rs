@@ -1,74 +1,37 @@
-//! Der Schalter für den Wechsel des Signaturverfahrens.
+//! Die quantensichere Seite der Signaturen: Verfahren, Schlüssel und
+//! ML-DSA-87 (FIPS 204).
 //!
-//! ## Warum es diese Datei gibt, bevor es ein zweites Verfahren gibt
+//! ## ⚑ Beide Verfahren, fest (UND)
 //!
-//! Shors Algorithmus bricht BLS12-381, und ein aggregierbares
-//! Post-Quantum-Signaturverfahren ist nicht standardisiert. Der Wechsel
-//! steht deshalb nicht an. **Die Vorbereitung dafür schon**, und zwar
-//! aus einem Grund, der nichts mit Quantenrechnern zu tun hat:
+//! Seit 2026-12-04 trägt jede Prüfpunktstimme, Erzeugerunterschrift,
+//! Transaktion und Ankündigung BLS12-381 **und** ML-DSA-87, und nur
+//! wenn beide gelten, zählt sie. Eine Fälschung muss Pairing und Gitter
+//! zugleich brechen. Anlass war die Warnung von NSA, CISA und ONCD vom
+//! 2026-12-02, deren Inventar pairing-basierte Kryptografie ausdrücklich
+//! nennt; ML-DSA-87, weil CNSA 2.0 die höchste Stufe verlangt.
 //!
-//! ⚑ **Ein Schalter funktioniert nur, wenn alle Validatoren ihren neuen
-//! Schlüssel vorher veröffentlicht haben.** Solange der Validator-Satz
-//! kein Feld dafür hat, kann niemand anfangen. Das Feld vor dem
-//! Genesis-Block einzuziehen ist eine Zeile; danach ist es eine
-//! Kettenmigration. Dieselbe Klasse wie Fund 77: eine Lücke im
-//! Konsensformat, deren Behebung mit jedem Betriebstag teurer wird,
-//! ohne dass jemand etwas falsch macht.
+//! ## ⚑ Kein Schalter (Festlegung vom 2026-12-08)
 //!
-//! ## Was hier steht und was nicht
-//!
-//! **Hier steht das Format und der Schalter.** Nicht hier steht die
-//! Prüfung einer Post-Quantum-Signatur: Welches Verfahren es einmal
-//! wird, ist offen, und ein Verfahren einzubauen, das später gegen ein
-//! anderes getauscht wird, wäre Arbeit gegen die eigene Annahme. Die
-//! Prüfung schlägt deshalb **fehl**, statt zu behaupten, sie gälte.
-//!
-//! ## ⚑ Drei Stufen, nicht zwei
-//!
-//! Der naheliegende Entwurf hat einen Schalter mit zwei Stellungen, und
-//! er ist falsch. Ein Sprung von „nur klassisch" auf „nur
-//! quantensicher" macht **jeden Validator ungültig**, der seinen
-//! zweiten Schlüssel noch nicht veröffentlicht hat, und hält damit die
-//! Kette an. Es braucht ein Fenster, in dem beide gelten:
-//!
-//! ```text
-//! NurKlassisch  →  Beide  →  NurQuantensicher
-//! ```
-//!
-//! **Und die Folge ist einbahnig.** Ein Rückschritt von `Beide` auf
-//! `NurKlassisch` wäre harmlos; einer von `NurQuantensicher` zurück
-//! öffnet das gebrochene Verfahren wieder, und genau dann, wenn jemand
-//! es gebrochen hat. Die Governance-Invariante lässt deshalb nur
-//! Schritte nach vorn und nur einen auf einmal.
-//!
-//! ⚑ **`Beide` heißt: beide Signaturen sind Pflicht** (UND, seit
-//! 2026-12-04). Bis dahin hieß es „jede der beiden gilt“ (ODER), und
-//! dieser Kommentar nannte es selbst die verwundbarste Stellung: Wer BLS
-//! gebrochen hat, hätte darin gefälscht. Anlass der Änderung war die
-//! Warnung von NSA, CISA und ONCD vom 2026-12-02, deren Inventar
-//! pairing-basierte Kryptografie ausdrücklich nennt; mit einem Bruch in
-//! Monaten statt Jahren ist ein ODER-Fenster offen. Unter UND ist `Beide`
-//! die **stärkste** Stellung (eine Fälschung muss Pairing und Gitter
-//! zugleich brechen), und `NurQuantensicher` spart nur noch die
-//! BLS-Signatur ein.
-//!
-//! Die Folge für die Bedingung: Schon der Schritt nach `Beide` verlangt,
-//! dass **alle** Validatoren einen quantensicheren Schlüssel
-//! veröffentlicht haben, denn wer keinen hat, kann ab dann nicht mehr
-//! gültig stimmen. Die Bedingung prüft der Konsens, nicht die Registry,
-//! denn nur er kennt den Validator-Satz.
+//! Bis zum 2026-12-08 stand hier eine `Signaturstufe` mit drei
+//! Stellungen und einer Übergangsregel für die Governance, nirgends an
+//! die Prüfung gebunden. Sie ist entfernt: Unter UND ist der Bruch eines
+//! Beins kein Notfall (das andere hält), und eine Fassung, die ein
+//! gebrochenes Bein abschaltet, ist schneller gebaut als eine Abstimmung
+//! durchläuft. Ein Schalter, der nur im Code steht, täuschte
+//! Wendigkeit vor.
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
 /// Welches Signaturverfahren eine Nachricht trägt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Signaturverfahren {
-    /// BLS12-381 mit Proof-of-Possession. Das heutige Verfahren, und das
-    /// einzige aggregierbare.
+    /// BLS12-381 mit Proof-of-Possession. Das einzige aggregierbare.
     Bls12_381,
-    /// ML-DSA-87 (FIPS 204, Kategorie 5). **Format vorgesehen, Prüfung im
-    /// Konsens nicht gebaut** (offene Entscheidung über die Kosten, siehe
-    /// [`Signaturverfahren::signatur_len`]). Bis 2026-12-04 stand hier
+    /// ML-DSA-87 (FIPS 204, Kategorie 5). Seit 2026-12-04 prüft der Konsens
+    /// jede Stimme, Erzeugerunterschrift und Transaktion mit BLS **und**
+    /// ML-DSA-87, fest; einen Schalter dafür gibt es nicht (Festlegung
+    /// vom 2026-12-08: ein Bruch eines Beins ist unter UND kein Notfall,
+    /// eine neue Fassung ist schneller als eine Abstimmung). Bis 2026-12-04 stand hier
     /// ML-DSA-65; die höchste Stufe, weil CNSA 2.0 sie verlangt und die
     /// Gitterverfahren gerade gezielt angegriffen werden (Stellungnahme des
     /// CIRG vom 2026-11-30: „choose the highest security level each
@@ -134,13 +97,6 @@ pub enum PqFehler {
         erwartet: usize,
         bekommen: usize,
     },
-    /// Das Verfahren ist in der geltenden Stufe nicht zugelassen.
-    VerfahrenNichtZugelassen {
-        verfahren: Signaturverfahren,
-        stufe: Signaturstufe,
-    },
-    /// Für dieses Verfahren gibt es noch keine Prüfung.
-    PruefungNichtGebaut { verfahren: Signaturverfahren },
 }
 
 impl std::fmt::Display for PqFehler {
@@ -154,16 +110,6 @@ impl std::fmt::Display for PqFehler {
                 f,
                 "{:?} erwartet {} Byte, bekommen {}",
                 verfahren, erwartet, bekommen
-            ),
-            Self::VerfahrenNichtZugelassen { verfahren, stufe } => write!(
-                f,
-                "{:?} ist in Stufe {:?} nicht zugelassen",
-                verfahren, stufe
-            ),
-            Self::PruefungNichtGebaut { verfahren } => write!(
-                f,
-                "für {:?} gibt es noch keine Prüfung; das Format steht, das Verfahren nicht",
-                verfahren
             ),
         }
     }
@@ -228,74 +174,6 @@ impl PqSignature {
     }
 }
 
-/// Welche Verfahren gerade gelten.
-///
-/// Die Reihenfolge der Varianten **ist** die zulässige Reihenfolge des
-/// Übergangs; `as u64` gibt den Wert, der in der Governance-Registry
-/// steht.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize)]
-pub enum Signaturstufe {
-    /// Nur BLS12-381. Der heutige Zustand.
-    NurKlassisch,
-    /// Beide sind Pflicht (UND): jede Stimme trägt BLS **und** das
-    /// quantensichere Verfahren, und nur wenn beide gelten, zählt sie.
-    /// Erst zulässig, wenn **alle** Validatoren einen quantensicheren
-    /// Schlüssel veröffentlicht haben.
-    Beide,
-    /// Nur das quantensichere Verfahren; BLS wird nicht mehr verlangt.
-    NurQuantensicher,
-}
-
-impl Signaturstufe {
-    /// Aus der Zahl in der Registry.
-    pub fn aus_zahl(n: u64) -> Option<Self> {
-        match n {
-            0 => Some(Self::NurKlassisch),
-            1 => Some(Self::Beide),
-            2 => Some(Self::NurQuantensicher),
-            _ => None,
-        }
-    }
-
-    /// Die Zahl für die Registry.
-    pub fn zahl(&self) -> u64 {
-        match self {
-            Self::NurKlassisch => 0,
-            Self::Beide => 1,
-            Self::NurQuantensicher => 2,
-        }
-    }
-
-    /// ⚑ **Welche Verfahren eine Stimme tragen muss, alle zugleich.**
-    ///
-    /// Eine Prüfung einer Stimme prüft **jedes** genannte Verfahren und
-    /// lässt sie nur zu, wenn jedes gilt. Ein Verfahren, das nicht genannt
-    /// ist, macht nichts gültig, auch wenn seine Signatur dabei liegt.
-    pub fn verlangt(&self) -> &'static [Signaturverfahren] {
-        match self {
-            Self::NurKlassisch => &[Signaturverfahren::Bls12_381],
-            Self::Beide => &[Signaturverfahren::Bls12_381, Signaturverfahren::MlDsa87],
-            Self::NurQuantensicher => &[Signaturverfahren::MlDsa87],
-        }
-    }
-
-    /// ⚑ **Die Kernregel des Schalters: ein Schritt nach vorn, sonst
-    /// nichts.**
-    ///
-    /// - **Kein Sprung.** `NurKlassisch` direkt auf `NurQuantensicher`
-    ///   macht jeden Validator ungültig, der noch keinen zweiten
-    ///   Schlüssel hat, und hält die Kette an.
-    /// - **Kein Rückschritt.** Von `NurQuantensicher` zurück öffnet das
-    ///   gebrochene Verfahren wieder, und zwar genau dann, wenn jemand
-    ///   es gebrochen hat. Der Rückweg wäre der Angriff.
-    /// - **Kein Stillstand als Änderung.** Gleich auf gleich ist keine
-    ///   Änderung und wird als solche zurückgewiesen, damit ein
-    ///   wirkungsloser Vorschlag nicht als Übergang durchgeht.
-    pub fn uebergang_erlaubt(von: Self, nach: Self) -> bool {
-        nach.zahl() == von.zahl() + 1
-    }
-}
-
 // ---------------------------------------------------------------------------
 // ML-DSA-87: Schluessel, Signatur, Pruefung (2026-12-04)
 // ---------------------------------------------------------------------------
@@ -317,12 +195,12 @@ pub mod kontext {
     pub const SAAT: &[u8] = b"myelith-saat";
     /// Zusage einer Freigabekette durch ein Gateway (getrennte Kenntnis, G3).
     pub const FREIGABE: &[u8] = b"myelith-freigabe";
-    /// Eröffnung eines Kanals zu einem Gateway (getrennte Kenntnis, G4).
-    pub const KANAL: &[u8] = b"myelith-kanal";
     /// ⚑ Die Kapsel eines Sitzungskanals samt Abschrift (2026-12-07, S1):
     /// unterschrieben mit dem Prüfschlüssel der Epoche, den die Ankündigung
     /// verbürgt.
     pub const KAPSEL: &[u8] = b"myelith-kapsel";
+    /// ⚑ Die Absage eines Einstiegs ohne Ortsdienst (2026-12-08, GATEWAY G.1).
+    pub const ABSAGE: &[u8] = b"myelith-absage";
 }
 
 /// Laenge eines oeffentlichen ML-DSA-87-Schluessels (FIPS 204).
@@ -911,84 +789,12 @@ mod tests {
         assert!(a.oeffentlich().gilt(b"myelith-probe", b"botschaft", &sig), "nach dem Verdraengen");
     }
 
-    /// ⚑ **Die Kernregel des Schalters, über alle neun Paare.**
-    ///
-    /// Nicht drei Beispiele, sondern die volle Tabelle: Genau zwei
-    /// Übergänge sind erlaubt, die anderen sieben nicht. Ein Test über
-    /// Beispiele ließe offen, ob der Rückweg wirklich zu ist.
-    #[test]
-    fn nur_ein_schritt_nach_vorn_ist_erlaubt() {
-        use Signaturstufe::*;
-        let alle = [NurKlassisch, Beide, NurQuantensicher];
-        let mut erlaubt = Vec::new();
-        for von in alle {
-            for nach in alle {
-                if Signaturstufe::uebergang_erlaubt(von, nach) {
-                    erlaubt.push((von, nach));
-                }
-            }
-        }
-        assert_eq!(
-            erlaubt,
-            vec![(NurKlassisch, Beide), (Beide, NurQuantensicher)],
-            "die erlaubten Uebergaenge stimmen nicht"
-        );
-    }
-
-    /// Der Sprung über das Fenster hinweg ist gesperrt, und das ist der
-    /// Fall, der die Kette anhalten würde.
-    #[test]
-    fn der_sprung_ueber_das_fenster_ist_gesperrt() {
-        assert!(!Signaturstufe::uebergang_erlaubt(
-            Signaturstufe::NurKlassisch,
-            Signaturstufe::NurQuantensicher
-        ));
-    }
-
-    /// Der Rückweg ist gesperrt, und er wäre der Angriff: Wer das
-    /// klassische Verfahren gebrochen hat, will genau ihn.
-    #[test]
-    fn der_rueckweg_ist_gesperrt() {
-        assert!(!Signaturstufe::uebergang_erlaubt(
-            Signaturstufe::NurQuantensicher,
-            Signaturstufe::Beide
-        ));
-        assert!(!Signaturstufe::uebergang_erlaubt(
-            Signaturstufe::Beide,
-            Signaturstufe::NurKlassisch
-        ));
-    }
-
-    /// Welche Stufe welche Verfahren verlangt, vollständig. ⚑ `Beide`
-    /// verlangt beide (UND), nicht eines von beiden.
-    #[test]
-    fn jede_stufe_verlangt_genau_das_was_sie_soll() {
-        use Signaturstufe::*;
-        use Signaturverfahren::*;
-        assert_eq!(NurKlassisch.verlangt(), &[Bls12_381]);
-        assert_eq!(Beide.verlangt(), &[Bls12_381, MlDsa87]);
-        assert_eq!(NurQuantensicher.verlangt(), &[MlDsa87]);
-    }
-
     /// Die Längen sind die von FIPS 204 für ML-DSA-87.
     #[test]
     fn ml_dsa_87_laengen_wie_fips_204() {
         assert_eq!(Signaturverfahren::MlDsa87.pubkey_len(), 2592);
         assert_eq!(Signaturverfahren::MlDsa87.signatur_len(), 4627);
         assert!(Signaturverfahren::MlDsa87.ist_quantensicher() && !Signaturverfahren::MlDsa87.aggregierbar());
-    }
-
-    /// Die Zahl in der Registry und die Stufe gehören zusammen, in
-    /// beide Richtungen. Ohne den Rundgang könnte die Registry eine
-    /// Stufe führen, die niemand lesen kann.
-    #[test]
-    fn zahl_und_stufe_passen_in_beide_richtungen() {
-        use Signaturstufe::*;
-        for s in [NurKlassisch, Beide, NurQuantensicher] {
-            assert_eq!(Signaturstufe::aus_zahl(s.zahl()), Some(s));
-        }
-        assert_eq!(Signaturstufe::aus_zahl(3), None, "3 ist keine Stufe");
-        assert_eq!(Signaturstufe::aus_zahl(u64::MAX), None);
     }
 
     /// Ein Schlüssel oder eine Signatur falscher Länge wird beim Anlegen

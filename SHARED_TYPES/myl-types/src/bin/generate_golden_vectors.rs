@@ -1,13 +1,12 @@
 //! Golden Vector Generator für SHARED_TYPES Phase 2.1
 //!
-//! Erzeugt deterministische Testvektoren für Hash, Merkle, VRF und BLS.
+//! Erzeugt deterministische Testvektoren für Hash, Merkle und BLS.
 //! Diese Vektoren dienen als Referenz für Drittimplementierungen und
 //! werden im `conformance/`-Verzeichnis eingefroren.
 
 use myl_types::bls::{aggregate_signatures, BlsSecretKey};
 use myl_types::hash::Hash;
 use myl_types::merkle::{MerkleProof, MerkleTree};
-use myl_types::vrf::VrfSecretKey;
 use std::fs;
 use std::path::Path;
 
@@ -17,7 +16,6 @@ fn main() {
 
     generate_hash_vectors(output_dir);
     generate_merkle_vectors(output_dir);
-    generate_vrf_vectors(output_dir);
     generate_bls_vectors(output_dir);
 
     println!("Golden vectors generated in {:?}", output_dir);
@@ -151,41 +149,6 @@ fn merkle_vector_json(
         leaf_index,
         siblings_json.join(",")
     )
-}
-
-fn generate_vrf_vectors(output_dir: &Path) {
-    let mut vectors = Vec::new();
-
-    // Fester Seed für reproduzierbare Schlüssel
-    let seed = [42u8; 32];
-    let sk = VrfSecretKey::from_seed(seed);
-    let pk = sk.public_key();
-
-    // Verschiedene Alpha-Strings
-    let alphas = vec![
-        "epoch-1",
-        "epoch-2",
-        "control-segment-0",
-        "training-data-batch-100",
-        "",
-    ];
-
-    for alpha in alphas {
-        let (proof, output) = sk.prove(alpha.as_bytes()).expect("VRF prove");
-
-        vectors.push(format!(
-            r#"{{"name":"vrf_{}","alpha":"{}","public_key":"{}","proof":"{}","output":"{}"}}"#,
-            alpha.replace("-", "_").replace(" ", "_"),
-            alpha,
-            hex::encode(pk.0),
-            hex::encode(proof.0),
-            hex::encode(output.beta)
-        ));
-    }
-
-    let content = format!("[{}]", vectors.join(",\n"));
-    fs::write(output_dir.join("vrf.json"), content).expect("write vrf vectors");
-    println!("  ✓ vrf.json ({} vectors)", vectors.len());
 }
 
 fn generate_bls_vectors(output_dir: &Path) {

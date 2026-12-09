@@ -325,7 +325,6 @@ CONSENSUS_PATH = [
     ROOT / "SHARED_TYPES" / "myl-types" / "src" / "challenge.rs",
     ROOT / "SHARED_TYPES" / "myl-types" / "src" / "seed_rng.rs",
     ROOT / "SHARED_TYPES" / "myl-types" / "src" / "bls.rs",
-    ROOT / "SHARED_TYPES" / "myl-types" / "src" / "vrf.rs",
     ROOT / "SHARED_TYPES" / "myl-types" / "src" / "latency_attest.rs",
     ROOT / "SHARED_TYPES" / "myl-types" / "src" / "node_metadata.rs",
     # 2026-08-28 nachgetragen, und drei auf einmal: `erasure.rs` und
@@ -480,7 +479,6 @@ CONSENSUS_PATH = [
     ROOT / "SHARED_TYPES" / "myl-types" / "src" / "hashkette.rs",
     ROOT / "SHARED_TYPES" / "myl-types" / "src" / "kanal.rs",
     ROOT / "SHARED_TYPES" / "myl-types" / "src" / "freigabe.rs",
-    ROOT / "CONSENSUS" / "myl-scheduler" / "src" / "vrf_seed.rs",
     ROOT / "CONSENSUS" / "myl-scheduler" / "src" / "miner_filter.rs",
     ROOT / "CONSENSUS" / "myl-scheduler" / "src" / "shard_assignment.rs",
     ROOT / "CONSENSUS" / "myl-scheduler" / "src" / "redundancy.rs",

@@ -162,6 +162,7 @@ jobs:
           python3 tests/test_rmsnorm.py
           python3 tests/test_rope.py
           python3 tests/test_rope_nachziehen.py
+          python3 tests/test_rope_yarn.py
 
       # Lizenzen der Netzmodelle, Modellkarte, Ausschlusskatalog und der
       # Aufnahmeantrag in beiden Richtungen: Der vollstaendige kommt durch,
@@ -180,6 +181,16 @@ jobs:
               echo "FEHLER: die leere Vorlage darf nicht als vollstaendig gelten"
               exit 1
             } || echo "ok: die leere Vorlage faellt durch, wie sie soll"
+
+      # Jede Stelle mit Kurven oder Pairings steht im Kryptoinventar, mit
+      # Zweck, quantensicherer Stuetze und Kennzeichen; eine neue Stelle ohne
+      # Eintrag und ein Eintrag ohne Stelle sind rot. Der Selbsttest zeigt,
+      # dass jede Regel beisst.
+      - name: "COMPLIANCE: Kryptoinventar"
+        run: |
+          set -e
+          python3 COMPLIANCE/werkzeuge/kryptoinventar.py --selbsttest
+          python3 COMPLIANCE/werkzeuge/kryptoinventar.py
 
       # Die Regeln der Sicherheitskopie an einem kleinen Baum: Auswahl,
       # Verknuepfungen, fehlende Artefakte, tar und zip mit Pruefsummen.
@@ -576,6 +587,7 @@ jobs:
           python3 tests/test_export_workflow.py
           python3 tests/test_moe_entschmelzen.py
           python3 tests/test_gammaentzerrung.py
+          python3 tests/test_ternaer_gptq.py
 
   # ── Whitepaper-Simulationen (Anhang B.9) ───────────────────────────
   #

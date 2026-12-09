@@ -277,9 +277,13 @@ impl Gatewaydienst {
             }
             return Some(marken.into_iter().map(|m| (m, l.clone())).collect());
         }
-        if matches!(l, Nachlieferung::Nichts) {
+        // ⚑ G.1: Eine Absage geht wie Schweigen an alle Wartenden, aber
+        //   unverändert: Das Gateway kann sie weder fälschen noch prüfen muss
+        //   es sie; das tut der Nutzer. Gemerkt wird sie nicht (die Höhe darin
+        //   veraltet).
+        if matches!(l, Nachlieferung::Nichts | Nachlieferung::EinstiegAbgesagt { .. }) {
             let (_, marken, _) = self.wartet_auf_ankuendigung.remove(von)?;
-            return Some(marken.into_iter().map(|m| (m, Nachlieferung::Nichts)).collect());
+            return Some(marken.into_iter().map(|m| (m, l.clone())).collect());
         }
         let anfrage = match l {
             Nachlieferung::Stueck(s) => s.anfrage,
@@ -524,6 +528,22 @@ mod tests {
         assert_eq!(alle.iter().map(|(m, _)| *m).collect::<Vec<_>>(), vec![1, 2]);
         assert!(matches!(d.ankuendigung(&z, 3, miner), Schritt::Antwort(Nachlieferung::PodAnkuendigung { .. })), "aus dem Speicher");
         assert!(matches!(d.ankuendigung(&z, 4, MinerId::new([9; 32])), Schritt::Antwort(Nachlieferung::Nichts)));
+    }
+
+    /// ⚑ **G.1: Eine Absage geht unverändert an alle Wartenden** und wird
+    /// nicht gemerkt: Die nächste Frage geht wieder an den Knoten.
+    #[test]
+    fn eine_absage_geht_an_alle_und_wird_nicht_gemerkt() {
+        let (mut d, z, _, _, miner, peer) = aufbau();
+        assert!(matches!(d.ankuendigung(&z, 1, miner), Schritt::AnPod { .. }));
+        assert!(matches!(d.ankuendigung(&z, 2, miner), Schritt::Warten));
+        let bund = myl_types::pq::Schluesselbund::probe(2);
+        let a = myl_siegel::absage::Einstiegsabsage::neu(&bund, EpochId(0), 5).expect("absagen");
+        let l = Nachlieferung::EinstiegAbgesagt { absage: borsh::to_vec(&a).expect("kodieren") };
+        let alle = d.vom_pod_alle(&peer, &l).expect("Wartende");
+        assert_eq!(alle.iter().map(|(m, _)| *m).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(alle.iter().all(|(_, x)| *x == l), "unverändert");
+        assert!(matches!(d.ankuendigung(&z, 3, miner), Schritt::AnPod { .. }), "nicht gemerkt");
     }
 
     /// ⚑ **Fund 734, 735, 738: ein langes Stück.** Der Pod meldet `Laeuft`,

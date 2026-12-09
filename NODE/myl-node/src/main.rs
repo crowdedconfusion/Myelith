@@ -51,6 +51,12 @@ myl-node — ein Myelith-Netzknoten
                          und in der Zeile `wechselbeleg`.
   --einsatz <betrag>     Als Miner so viel Einsatz hinterlegen, in
                          Kleinstbeträgen (Vorgabe: keinen).
+  --deckung <credits>    Als Gateway so viel Einsatz halten, dass er beim
+                         laufenden Credit-Preis so viele Credits deckt;
+                         zieht mit dem Preis nach (Vorgabe: nur --einsatz).
+  --kosten <betrag>      Als Miner die eigenen Kosten je Credit nennen, in
+                         Kleinstbeträgen; der gewichtete Median aller ist die
+                         Untergrenze des Credit-Preises (Vorgabe: 0).
   --testverkehr <sek>    Takt des Testverkehrs (Vorgabe: keiner). Mit
                          --erzeuger wird in diesem Takt ein Block gebaut,
                          sonst eine Burn-Transaktion geschickt. Ohne das
@@ -544,6 +550,14 @@ fn lies_argumente() -> Result<Option<Argumente>, String> {
             }
             "--einsatz" => {
                 konfig.einsatz = Some(wert(i)?.parse().map_err(|_| "--einsatz erwartet eine Zahl".to_string())?);
+                i += 2;
+            }
+            "--deckung" => {
+                konfig.deckung = Some(wert(i)?.parse().map_err(|_| "--deckung erwartet eine Zahl".to_string())?);
+                i += 2;
+            }
+            "--kosten" => {
+                konfig.kosten = Some(wert(i)?.parse().map_err(|_| "--kosten erwartet eine Zahl".to_string())?);
                 i += 2;
             }
             "--testverkehr" => {

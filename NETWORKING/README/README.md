@@ -1,6 +1,6 @@
 # NETWORKING: das Netz zwischen den Knoten (`myl-net`, `myl-siegel`)
 
-> **Version:** 0.37.0 (`myl-net` 0.33.0, `myl-siegel` 0.8.0)
+> **Version:** 0.38.0 (`myl-net` 0.33.2, `myl-siegel` 0.9.0)
 > **Datum:** 2026-12-08
 > **Status:** In Gebrauch im Knoten: Gegenstellen finden (Einstiegsliste,
 > Kademlia, mDNS, Adressen mit Namen), Gossip, das nur Geprüftes
@@ -108,6 +108,16 @@ NETWORKING/
 ```
 
 ## Changelog
+
+### v0.38.0 (2026-12-08): Die unterschriebene Absage eines Einstiegs (`myl-siegel` 0.9.0, `myl-net` 0.33.2)
+
+- ⚑ **`myl_siegel::absage::Einstiegsabsage`** (GATEWAY G.1, Festlegung des Projektinhabers vom 2026-12-08): „kein Einstieg in Epoche e“, Stand Höhe h, unterschrieben mit BLS12-381 und ML-DSA-87 (Kontext `myelith-absage`, Trennzeichen `MYELITH_EINSTIEGSABSAGE_v1`). `pruefe` gegen die Kennung des Miners und die Epoche gibt die Höhe heraus; `frisch` nimmt nur eine, die höchstens `ABSAGE_FRISCH_BLOECKE` (60) hinter dem eigenen Knoten liegt.
+- ⛔️ **Epoche und Höhe stehen in der Unterschrift.** Ohne Epoche gälte eine Absage für immer; ohne Höhe könnte ein Gateway eine echte Absage vom Anfang der Epoche später wiederholen, wenn der Miner längst ankündigt, und den Nutzer von ehrlichen Einstiegen weglenken (die Klasse von Fund 737). Proben: `die_absage_gilt_nur_fuer_miner_und_epoche`, `ein_bein_allein_traegt_nicht`, `frisch_ist_ein_zehntel_der_epoche`.
+- `myl-net`: `Fuehler::ist_fuehler` und `Grenzen::mit_grenze_ausgehend` ohne Aufrufer entfernt.
+
+### v0.37.1 (2026-12-08): Sieben unbenutzte Abhängigkeiten entfernt (`myl-net` 0.33.1)
+
+- `chacha20poly1305`, `hkdf`, `ml-kem`, `rand_core`, `sha2`, `x25519-dalek`, `zeroize` standen seit dem Umzug des Sitzungskanals nach `myl-siegel` (2026-09-03) im Manifest, ohne dass `myl-net` sie selbst benutzt; `myl-siegel` bringt sie mit. Gefunden beim Kryptoinventar (COMPLIANCE 0.12.0): `x25519-dalek` stand als Stelle mit Kurvenkryptografie im Manifest. Sperrdateien von `myl-net`, `myl-node` und `myl-testclient` nachgezogen.
 
 ### v0.37.0 (2026-12-08): Kompaktblöcke für volle Knoten (`myl-net` 0.33.0)
 

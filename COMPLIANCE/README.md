@@ -59,6 +59,7 @@ text updates the checksum too; otherwise the probe fails and no agent runs.
 | Befehl / command | Wofür / purpose |
 |---|---|
 | `python3 COMPLIANCE/werkzeuge/notices.py [--pruefe]` | erzeugt oder prüft `NOTICES.md` / generates or checks `NOTICES.md` |
+| `python3 COMPLIANCE/werkzeuge/kryptoinventar.py [--liste \| --selbsttest]` | prüft das Kryptoinventar gegen den Baum / checks the crypto inventory against the tree |
 | `myl kennzeichen <datei.wav>` | prüft die KI-Kennzeichnung einer Tondatei / checks the AI marking of an audio file |
 
 ## Kontakt / Contact

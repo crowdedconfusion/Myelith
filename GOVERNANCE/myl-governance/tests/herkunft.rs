@@ -112,7 +112,6 @@ fn herkunft(p: Parameter) -> (Herkunft, &'static str) {
         Betrugsgewinn => (Entschieden, "Anhang B.1: g = 0,5 MYL"),
         ArbeitsschwelleZaehler => (Entschieden, "Entscheidung A3 vom 2026-09-02: Startwert null"),
         ArbeitsschwelleNenner => (Entschieden, "Entscheidung A3 vom 2026-09-02"),
-        Signaturstufe => (Entschieden, "Festlegung des Projektinhabers vom 2026-12-04: BLS und ML-DSA-87 ab Genesis"),
         Archivbudget => (Entschieden, "Konzept Archiv D vom 2026-12-05: 20 GiB je Berechtigtem"),
         Gatewayanteil => (Entschieden, "Festlegung des Projektinhabers vom 2026-12-05: Start mit 2 Prozent"),
         GesamtangebotFestgelegtDurchBurnAndMint => (Entschieden, "Kap. 10.3, Verfassungsrang"),
@@ -147,7 +146,7 @@ fn jeder_parameter_nennt_seine_herkunft() {
             "{p:?} nennt keine Quelle",
         );
     }
-    assert_eq!(Parameter::alle().len(), 36, "die Zahl der Parameter hat sich geaendert");
+    assert_eq!(Parameter::alle().len(), 35, "die Zahl der Parameter hat sich geaendert");
 }
 
 /// ⚑ **Was gerechnet ist, muss die Rechnung sein** (Fund 146).

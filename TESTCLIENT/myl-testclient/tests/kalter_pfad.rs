@@ -116,6 +116,8 @@ fn konfig(
         podrelais: None,
         podrelaisausweis: None,
         testverkehr_sekunden: None,
+        deckung: None,
+        kosten: None,
         einsatz: None,
         zustandslos: false,
         anker_von_aussen: None,

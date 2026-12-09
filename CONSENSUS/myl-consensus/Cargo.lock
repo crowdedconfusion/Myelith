@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "myl-consensus"
-version = "0.60.0"
+version = "0.61.2"
 dependencies = [
  "borsh",
  "myl-ledger",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "myl-ledger"
-version = "0.72.0"
+version = "0.76.0"
 dependencies = [
  "borsh",
  "myl-types",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.88.0"
+version = "0.92.0"
 dependencies = [
  "blst",
  "borsh",

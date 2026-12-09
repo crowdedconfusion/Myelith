@@ -6,7 +6,6 @@
 use myl_types::bls::{aggregate_signatures, BlsSecretKey};
 use myl_types::hash::Hash;
 use myl_types::merkle::MerkleTree;
-use myl_types::vrf::VrfSecretKey;
 use serde::Deserialize;
 use std::fs;
 use std::path::Path;
@@ -27,15 +26,6 @@ struct MerkleVector {
     root: String,
     proof_index: usize,
     proof_siblings: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct VrfVector {
-    name: String,
-    alpha: String,
-    public_key: String,
-    proof: String,
-    output: String,
 }
 
 
@@ -126,43 +116,6 @@ fn validate_merkle_vectors() {
     );
 
     println!("✓ Validated {} merkle vectors", vectors.len());
-}
-
-#[test]
-fn validate_vrf_vectors() {
-    let path = Path::new("conformance/vectors/vrf.json");
-    let content = fs::read_to_string(path).expect("read vrf.json");
-    let vectors: Vec<VrfVector> = serde_json::from_str(&content).expect("parse vrf.json");
-
-    // Fester Seed (muss mit generate_golden_vectors.rs übereinstimmen)
-    let seed = [42u8; 32];
-    let sk = VrfSecretKey::from_seed(seed);
-    let pk = sk.public_key();
-
-    assert_eq!(
-        hex::encode(pk.0),
-        vectors[0].public_key,
-        "VRF public key mismatch"
-    );
-
-    for v in &vectors {
-        let (proof, output) = sk.prove(v.alpha.as_bytes()).expect("VRF prove");
-
-        assert_eq!(
-            hex::encode(proof.0),
-            v.proof,
-            "VRF proof mismatch for vector '{}'",
-            v.name
-        );
-        assert_eq!(
-            hex::encode(output.beta),
-            v.output,
-            "VRF output mismatch for vector '{}'",
-            v.name
-        );
-    }
-
-    println!("✓ Validated {} VRF vectors", vectors.len());
 }
 
 #[test]

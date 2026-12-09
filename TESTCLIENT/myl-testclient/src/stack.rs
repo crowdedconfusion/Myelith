@@ -35,12 +35,11 @@ use myl_consensus::validator::{select_committee, ValidatorRegistry, VotingSet};
 use myl_consensus::{DoubleSignProof, SignedBlocksRegistry};
 use myl_ledger::state::LedgerState;
 use myl_ledger::transitions::{apply_verdict, burn_to_credits, SlashParams};
-use myl_scheduler::{derive_epoch_seed, sample_segments};
+use myl_scheduler::{epochenseed, sample_segments};
 use myl_types::bls::{aggregate_signatures, BlsSecretKey};
 use myl_types::hash::Hash;
 use myl_types::ids::{Address, EpochId, MinerId, SegmentId};
 use myl_types::merkle::MerkleTree;
-use myl_types::vrf::VrfSecretKey;
 use myl_verifier::{
     compare_commitments, create_slash_decision, CompareResult, Nachweis, Schuldbeleg,
 };
@@ -168,53 +167,47 @@ fn stufe_kryptografie() -> Stufe {
         return Stufe::fehler("krypto", "BLS-Aggregation fehlgeschlagen");
     }
 
-    let vrf_sk = VrfSecretKey::from_seed([7u8; 32]);
-    let (beweis_vrf, ausgabe) = match vrf_sk.prove(b"epoche-1") {
-        Ok(o) => o,
-        Err(e) => return Stufe::fehler("krypto", format!("VRF: {:?}", e)),
-    };
-    // Gegenprobe: der Beweis muss gegen den passenden Schluessel gelten.
-    if !vrf_sk.public_key().verify(b"epoche-1", &beweis_vrf).is_ok() {
-        return Stufe::fehler("krypto", "gueltiger VRF-Beweis wurde abgelehnt");
+    // ML-DSA-87 (FIPS 204), deterministisch signiert, damit der Digest
+    // ueber Laeufe stabil bleibt.
+    let pq = myl_types::pq::MlDsaGeheimnis::aus_saat(&[7u8; 32]);
+    let pq_sig = pq.signiere_deterministisch(myl_types::pq::kontext::TRANSAKTION, b"myelith");
+    if !pq.oeffentlich().gilt(myl_types::pq::kontext::TRANSAKTION, b"myelith", &pq_sig) {
+        return Stufe::fehler("krypto", "gueltige ML-DSA-Signatur wurde abgelehnt");
+    }
+    if pq.oeffentlich().gilt(myl_types::pq::kontext::TRANSAKTION, b"anderes", &pq_sig) {
+        return Stufe::fehler("krypto", "ML-DSA-Signatur galt fuer fremde Botschaft");
+    }
+    if pq.oeffentlich().gilt(myl_types::pq::kontext::ERZEUGER, b"myelith", &pq_sig) {
+        return Stufe::fehler("krypto", "ML-DSA-Signatur galt in fremdem Kontext");
     }
 
     Stufe::ok(
         "krypto",
-        sha256_hex(&[wurzel.as_bytes().as_slice(), &sig.0, &ausgabe.beta].concat()),
-        "Merkle (inkl. Negativprobe), BLS (Signatur, Fremdbotschaft, Aggregat), VRF",
+        sha256_hex(&[wurzel.as_bytes().as_slice(), &sig.0, &pq_sig.bytes()[..]].concat()),
+        "Merkle (inkl. Negativprobe), BLS (Signatur, Fremdbotschaft, Aggregat), ML-DSA-87 (Signatur, Fremdbotschaft, Fremdkontext)",
     )
 }
 
 // ── Stufe 2: Epochenseed (myl-scheduler) ────────────────────────────
 
+/// Der Seed der Epoche aus der Saat (`myl_scheduler::epochenseed`); seit
+/// dem 2026-12-08 ohne VRF.
 fn stufe_epochenseed() -> Stufe {
-    let sk = VrfSecretKey::from_seed([9u8; 32]);
-    let block = Hash::sha256(b"vorheriger-block");
-    let a = match derive_epoch_seed(block, &sk, 42) {
-        Ok(s) => s,
-        Err(e) => return Stufe::fehler("epochenseed", format!("{:?}", e)),
-    };
-    let b = match derive_epoch_seed(block, &sk, 42) {
-        Ok(s) => s,
-        Err(e) => return Stufe::fehler("epochenseed", format!("{:?}", e)),
-    };
-    if a.beta != b.beta {
+    let saat = Hash::sha256(b"saat-der-vorepoche");
+    let a = epochenseed(&saat, 42);
+    if a != epochenseed(&saat, 42) {
         return Stufe::fehler("epochenseed", "nicht deterministisch");
     }
-    let c = match derive_epoch_seed(block, &sk, 43) {
-        Ok(s) => s,
-        Err(e) => return Stufe::fehler("epochenseed", format!("{:?}", e)),
-    };
-    if a.beta == c.beta {
+    if a == epochenseed(&saat, 43) {
         return Stufe::fehler("epochenseed", "Epochenwechsel ändert den Seed nicht");
     }
-    if derive_epoch_seed(Hash::from_bytes([0u8; 32]), &sk, 42).is_ok() {
-        return Stufe::fehler("epochenseed", "leerer Blockhash wurde akzeptiert");
+    if a == epochenseed(&Hash::sha256(b"andere-saat"), 42) {
+        return Stufe::fehler("epochenseed", "andere Saat ändert den Seed nicht");
     }
     Stufe::ok(
         "epochenseed",
-        sha256_hex(&a.beta),
-        "deterministisch, epochenabhängig, leerer Blockhash abgelehnt",
+        sha256_hex(&a),
+        "deterministisch, epochen- und saatabhängig",
     )
 }
 

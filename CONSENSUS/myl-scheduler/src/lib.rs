@@ -9,7 +9,7 @@
 //! Änderungen nur über Governance (Kap. 10.3).
 //!
 //! **Fünf Schritte (Anhang A.2):**
-//! 1. VRF-Seed-Ableitung aus finalisiertem Block der Vorepoche
+//! 1. Seed der Epoche aus der Saat des Zustands (`seed_alpha`, `epochenseed`)
 //! 2. Miner-Filterung nach Hardware-Klasse und Registrierungsschluss
 //! 3. Cluster je Zone aus der Registrierung (`zonenzuteilung`; keine gemessene Latenz)
 //! 4. Shard-Zuweisung innerhalb des Pods: Fisher-Yates mit Seed
@@ -29,10 +29,9 @@ pub mod shard_assignment;
 pub mod trainingszuteilung;
 pub mod zonenzuteilung;
 pub mod ebenenverteilung;
-pub mod vrf_seed;
 
 pub use zonenzuteilung::{
-    epochenseed, pod_zu_kennung, zonen_cluster, zuteilung_aus_saat, zuteilung_der_epoche,
+    epochenseed, pod_zu_kennung, seed_alpha, zonen_cluster, zuteilung_aus_saat, zuteilung_der_epoche,
 };
 pub use miner_filter::{
     filter_miners, HardwareClass, MinerRegistration,
@@ -45,4 +44,3 @@ pub use shard_assignment::{
     assign_pods, assign_shards, pod_groesse, MinerCluster, Pod, Shard, Zuteilung,
     RESERVE_JE_POD,
 };
-pub use vrf_seed::{derive_epoch_seed, seed_alpha, verify_epoch_seed, EpochSeed, VrfSeedError};

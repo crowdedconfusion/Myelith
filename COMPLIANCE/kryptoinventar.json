@@ -1,0 +1,139 @@
+{
+  "stand": "2026-12-08",
+  "zweck": "Jede Stelle mit klassischer asymmetrischer Kryptografie (Kurven, Pairings), ihr Zweck, ihr quantensicheres Gegenstueck und das Kennzeichen, an dem ein Wechsel des Verfahrens haengt. Geprueft von COMPLIANCE/werkzeuge/kryptoinventar.py: Eine neue Stelle ohne Eintrag und ein Eintrag ohne Stelle sind rot.",
+  "stellen": [
+    {
+      "name": "Freigabeweg",
+      "dateien": [
+        "SYSTEM/install/freigabe.sh",
+        "SYSTEM/install/freigabe.ps1",
+        "SYSTEM/install/freigeben.sh"
+      ],
+      "verfahren": [
+        "git-ssh-signatur"
+      ],
+      "wozu": "Klienten spielen nur einen Stand ein, dessen Commit ein Freigabeschluessel signiert hat (Ed25519 ueber SSH-Signaturen von git).",
+      "stuetze": "UND-Verknuepfung mit ML-DSA-87 und SLH-DSA-SHAKE-256s ueber Commit und Baumsumme (myl-freigabe, Tag freigabe/<commit>); faellt Ed25519, traegt die Freigabe weiter.",
+      "kennzeichen": {
+        "datei": "CLIENT/myl-freigabe/src/lib.rs",
+        "muster": "myelith-freigabe-v1"
+      },
+      "bei_bruch": "Ed25519 aus der Pruefung nehmen; die beiden PQ-Beine bleiben Pflicht."
+    },
+    {
+      "name": "Sitzungen Ende zu Ende",
+      "dateien": [
+        "NETWORKING/myl-siegel/Cargo.toml",
+        "NETWORKING/myl-siegel/src/lib.rs",
+        "NETWORKING/myl-siegel/src/einweg.rs"
+      ],
+      "verfahren": [
+        "x25519-dalek",
+        "x25519_dalek"
+      ],
+      "wozu": "Vertraulichkeit der Auftraege (Siegel, Einweg-Umschlag der getrennten Kenntnis).",
+      "stuetze": "Hybrid mit ML-KEM-1024; der Schluessel haengt an beiden, X25519 allein reicht nie.",
+      "kennzeichen": {
+        "datei": "NETWORKING/myl-siegel/src/lib.rs",
+        "muster": "pub const VERFAHREN: u8"
+      },
+      "bei_bruch": "Neues Verfahrenskennzeichen ohne X25519; alte Kennzeichen abweisen."
+    },
+    {
+      "name": "Konsenssignaturen BLS",
+      "dateien": [
+        "SHARED_TYPES/myl-types/Cargo.toml",
+        "SHARED_TYPES/myl-types/src/bls.rs",
+        "SHARED_TYPES/myl-types/src/skalar.rs",
+        "SHARED_TYPES/myl-types/tests/rogue_key.rs"
+      ],
+      "verfahren": [
+        "blst"
+      ],
+      "wozu": "Pruefpunktstimmen, Zertifikate, Erzeugerunterschriften, Transaktionen, PoI-Buendel, Anmeldung.",
+      "stuetze": "Jede dieser Unterschriften traegt zusaetzlich ML-DSA-87 (Doppelschluessel, Kennung aus beiden Schluesseln); geprueft wird beides.",
+      "kennzeichen": {
+        "datei": "SHARED_TYPES/myl-types/src/pq.rs",
+        "muster": "pub enum Signaturverfahren"
+      },
+      "bei_bruch": "Signaturverfahren auf nur ML-DSA-87 stellen (Governance); BLS-Aggregat entfaellt, Zertifikate werden groesser."
+    },
+    {
+      "name": "Saat aus Schwellen-BLS",
+      "dateien": [
+        "SHARED_TYPES/myl-types/Cargo.toml",
+        "SHARED_TYPES/myl-types/src/schwelle.rs",
+        "SHARED_TYPES/myl-types/src/anteilchiffre.rs"
+      ],
+      "verfahren": [
+        "blst",
+        "curve25519_dalek",
+        "curve25519-dalek"
+      ],
+      "wozu": "Saat der Epoche, die keiner mahlen kann (DKG mit Feldman-Bindungen, Anteile mit gehashtem ElGamal ueber ristretto255).",
+      "stuetze": "Hybride Saat (H4): Die Saat mischt die Schwellensignatur mit einem Festlegen-und-Aufdecken ueber Hashes; faellt der diskrete Logarithmus, bleibt sie unvorhersagbar, solange ein Teilnehmer ehrlich aufdeckt.",
+      "kennzeichen": {
+        "datei": "SHARED_TYPES/myl-types/src/schwelle.rs",
+        "muster": "pub fn ableiten"
+      },
+      "bei_bruch": "Schwellenteil abschalten, nur Festlegen und Aufdecken; das Mahlen des letzten Aufdeckers kehrt zurueck und ist mit Einsatz zu belegen."
+    },
+    {
+      "name": "Netzidentitaet libp2p",
+      "dateien": [
+        "NETWORKING/myl-net/src/identity.rs",
+        "SHARED_TYPES/myl-types/src/latency_attest.rs",
+        "NODE/myl-node/src/frist.rs",
+        "NODE/myl-node/src/gatewaydienst.rs",
+        "NODE/myl-node/src/stichprobe.rs",
+        "NODE/myl-node/src/kette/tests.rs"
+      ],
+      "verfahren": [
+        "libp2p::identity",
+        "ed25519",
+        "curve25519_dalek"
+      ],
+      "wozu": "PeerId, Gossip-Signaturen, Latenz-Atteste, Bindung der PeerId an den Konsensschluessel.",
+      "stuetze": "Die Anmeldung ist eine Transaktion mit BLS und ML-DSA-87 und nennt die PeerId (netzadresse); wer eine fremde PeerId uebernimmt, uebernimmt keine Konsensrolle. libp2p selbst kennt noch keine PQ-Identitaet.",
+      "kennzeichen": {
+        "datei": "CONSENSUS/myl-ledger/src/transitions.rs",
+        "muster": "ist_ed25519_punkt"
+      },
+      "bei_bruch": "Konsensnachrichten tragen ohnehin beide Signaturen; Eclipse ueber gefaelschte PeerIds bleibt moeglich bis zur PQ-Identitaet in libp2p."
+    },
+    {
+      "name": "Transport libp2p",
+      "dateien": [
+        "NETWORKING/myl-net/Cargo.toml"
+      ],
+      "verfahren": [
+        "libp2p-transport"
+      ],
+      "wozu": "Noise (X25519) und QUIC (TLS 1.3) zwischen Knoten; Gossip ist oeffentlich.",
+      "stuetze": "Nichts Vertrauliches laeuft im Klartext des Transports; Vertraulichkeit haengt an den Sitzungen Ende zu Ende (myl-siegel).",
+      "kennzeichen": {
+        "datei": "NETWORKING/myl-net/Cargo.toml",
+        "muster": "\"noise\""
+      },
+      "bei_bruch": "Nichts sofort; PQ-Noise oder QUIC mit X25519MLKEM768 einziehen, sobald libp2p es bietet."
+    },
+    {
+      "name": "Herkunftsangaben C2PA",
+      "dateien": [
+        "CLIENT/myl-senses/Cargo.toml",
+        "CLIENT/myl-senses/src/kennzeichnung/c2pa.rs"
+      ],
+      "verfahren": [
+        "ed25519-dalek",
+        "ed25519_dalek"
+      ],
+      "wozu": "Kennzeichnung erzeugter Medien nach Art. 50 KI-Verordnung; frischer Schluessel je Datei, weist niemanden aus.",
+      "stuetze": "Keine; folgt der C2PA-Spezifikation (2.2 kennt kein PQ-Verfahren).",
+      "kennzeichen": {
+        "datei": "CLIENT/myl-senses/src/kennzeichnung/c2pa.rs",
+        "muster": "Ed25519"
+      },
+      "bei_bruch": "Folgen, sobald C2PA ein PQ-Verfahren aufnimmt; eine gefaelschte Kennzeichnung behauptet nur Herkunft, sie oeffnet nichts."
+    }
+  ]
+}

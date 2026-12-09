@@ -242,8 +242,9 @@ pub fn festlegung(befund: &Pruefbefund, salz: &[u8; 32], pruefer: &MinerId) -> H
 
 /// **Die Aufträge einer Ziehung anlegen.** Die Kandidaten sind die Miner
 /// ohne Pod samt Bereitschaft; der Ersatz je Pod (die Mitglieder der
-/// übrigen Zwillingsgruppen) wird nur genommen, wenn es keine Kandidaten
-/// gibt (Frage 4 vom 2026-10-29). Ein Mitglied des gezogenen Pods prüft nie
+/// übrigen Zwillingsgruppen, ohne zweite Gruppe die Reserve der übrigen
+/// Pods) wird nur genommen, wenn es keine Kandidaten gibt (Frage 4 vom
+/// 2026-10-29). Ein Mitglied des gezogenen Pods prüft nie
 /// sich selbst. Ohne jeden Checker entsteht kein Auftrag; das Ergebnis
 /// nennt, wie viele Ziehungen ohne blieben.
 pub fn auftraege_anlegen(

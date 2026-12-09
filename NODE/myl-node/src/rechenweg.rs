@@ -245,11 +245,6 @@ impl Ortsweg {
             .store(neue.0, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Ob dieser Weg sich ankündigen kann.
-    pub fn kann_ankuendigen(&self) -> bool {
-        self.ankuendigung.lock().is_ok_and(|g| g.is_some())
-    }
-
     /// Sagt dem Shard, wer hier redet, falls das noch nicht gilt.
     ///
     /// `true` heisst: Der Shard kennt die Punkte dieses Knotens für

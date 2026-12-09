@@ -1,7 +1,7 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.257.2 (`myl-client` 0.150.2, `myl-oberflaeche` 0.95.3, `myl-console` 0.72.3, `myl-senses` 0.47.1, `myl-module` 0.7.1, `myl-scan` 0.5.1, `myl-freigabe` 0.2.1)
-> **Datum:** 2026-12-08
+> **Version:** 0.259.0 (`myl-client` 0.152.0, `myl-oberflaeche` 0.95.3, `myl-console` 0.72.3, `myl-senses` 0.47.2, `myl-module` 0.7.1, `myl-scan` 0.5.1, `myl-freigabe` 0.2.1)
+> **Datum:** 2026-12-09
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
 > Updates nur mit der Signatur des Projekts. Mining und Testwallets laufen
@@ -210,6 +210,21 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.259.0 (2026-12-09): `myl getrennt` prüft die Deckung des Gateways vorher (`myl-client` 0.152.0)
+
+- ⚑ **Vor der Sitzung die Deckung** (F14): Trägt der Einsatz des Gateways beim laufenden Credit-Preis den Kanal nicht, bricht `myl getrennt` mit dem Grund ab („das Gateway ist nicht gedeckt: … noch N Credits, der Kanal braucht M“), statt eine Sitzung zu eröffnen und „kam nicht in die Kette“ zu melden.
+
+### v0.258.1 (2026-12-08): Die Vorschau eines kalten Wallets rechnet die volle Form (`myl-client` 0.151.1, `myl-senses` 0.47.2)
+
+- 📌 **`bezahlen::ueberweisung_vorschauen`** rechnet für ein kaltes Wallet die Gebühr der vollen Form: Unterschrieben wird auf dem anderen Gerät voll, und die Kette buchte 2 640 Kleinstbeträge mehr ab, als die Vorschau zeigte (Prüfstandprobe `bezahlen`).
+- `myl-senses`: `ort::aufwaerts` löst den Anfang vor dem Weg nach oben auf. 📌 Mit einem Pfad wie `Klon/../Nachbar` ging die Suche Zeichen für Zeichen über `..` in den Klon und fand dessen Marke, obwohl der Anfang ausserhalb lag (gefunden mit `TMPDIR` auf einem solchen Pfad).
+
+### v0.258.0 (2026-12-08): Ohne Schlüssel senden, Absagen prüfen, bis zum Wechsel warten (`myl-client` 0.151.0)
+
+- ⚑ **CONSENSUS 9.4:** Trägt das Konto seine Schlüssel schon (`Kontostand::schluessel_im_konto`), unterschreibt das Wallet mit dem Zeugen ohne Schlüssel (`bezahlen::ohne_schluessel`), sonst voll; eine Anmeldung als Miner immer voll. Die Gebühr rechnet in der Form, in der gesendet wird. Das kalte Unterschreiben bleibt voll (es kennt den Stand nicht).
+- ⚑ **GATEWAY G.1:** `getrennt::absage_pruefen` prüft eine Absage gegen die Kennung des Miners, die Epoche und die Höhe des eigenen Knotens. Eine geprüfte, frische Absage zieht zum nächsten Kandidaten weiter, ohne zweiten Versuch und ohne Ausfall des Gateways (Entscheidung 6); eine, die nicht trägt oder veraltet ist, gilt als verworfen. Der Bericht einer erfolglosen Suche zählt die Absagen mit.
+- ⚑ **Annahmeschluss:** `BEGINN_WARTEN` von 180 auf 300 s, damit ein Beginn, den der Einstieg kurz vor dem Wechsel ablehnt, bis in die neue Epoche trägt (Annahmeschluss 120 s vor dem Buchschluss, der bei 6 s je Block 120 s vor dem Wechsel liegt).
 
 ### v0.257.2 (2026-12-08): Die Gebühr in Tausendsteln (`myl-client` 0.150.2)
 

@@ -109,22 +109,42 @@ pub fn senden(leitung: &Knotenleitung, w: &Wallet, anweisung: Anweisung) -> Resu
 pub const GEBUEHR_SPIELRAUM: u64 = 2;
 
 /// Die Gebühr einer Anweisung beim Grundpreis von `stand`: Grundpreis mal
-/// Bytes der kodierten Transaktion. Die Länge hängt nicht an Schlüssel,
-/// Nonce oder Unterschrift, die alle feste Breite haben.
+/// Bytes der kodierten Transaktion, in der Form, in der sie gesendet wird
+/// ([`ohne_schluessel`]). Die Länge hängt sonst nicht an Schlüssel, Nonce
+/// oder Unterschrift, die alle feste Breite haben.
 pub fn gebuehr(stand: &Kontostand, anweisung: &Anweisung) -> u64 {
+    gebuehr_in_form(stand, anweisung, ohne_schluessel(stand, anweisung))
+}
+
+/// Wie [`gebuehr`], die Form vorgegeben: `kurz` ohne Schlüssel im Zeugen.
+fn gebuehr_in_form(stand: &Kontostand, anweisung: &Anweisung, kurz: bool) -> u64 {
+    let signatur = myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]);
+    let signatur_pq = myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("feste Laenge");
+    let zeuge = if kurz {
+        myl_consensus::block::TxZeuge::Bekannt { signatur, signatur_pq }
+    } else {
+        myl_consensus::block::TxZeuge::Voll {
+            bls: myl_types::bls::BlsPublicKey([0; myl_types::bls::BLS_PK_LEN]),
+            signatur,
+            pq: myl_types::pq::MlDsaSchluessel::aus_bytes(&[0; myl_types::pq::ML_DSA_87_PK_LEN]).expect("feste Laenge"),
+            signatur_pq,
+        }
+    };
     let muster = Transaktion {
         absender: myl_types::ids::Address::new([0; 32]),
         nonce: 0,
         max_gebuehr: 0,
         anweisung: anweisung.clone(),
-        zeuge: myl_consensus::block::TxZeuge::Voll {
-            bls: myl_types::bls::BlsPublicKey([0; myl_types::bls::BLS_PK_LEN]),
-            signatur: myl_types::bls::BlsSignature([0; myl_types::bls::BLS_SIG_LEN]),
-            pq: myl_types::pq::MlDsaSchluessel::aus_bytes(&[0; myl_types::pq::ML_DSA_87_PK_LEN]).expect("feste Laenge"),
-            signatur_pq: myl_types::pq::MlDsaSignatur::aus_bytes(&[0; myl_types::pq::ML_DSA_87_SIG_LEN]).expect("feste Laenge"),
-        },
+        zeuge,
     };
     myl_consensus::block::gebuehr_fuer(stand.grundpreis_milli, muster.gebuehreneinheiten())
+}
+
+/// ⚑ **Ohne Schlüssel im Zeugen** (CONSENSUS 9.4), wenn das Konto sie schon
+/// im Zustand trägt. Eine Anmeldung als Miner geht immer voll: Sie legt ihre
+/// Schlüssel im Register ab.
+pub fn ohne_schluessel(stand: &Kontostand, anweisung: &Anweisung) -> bool {
+    stand.schluessel_im_konto && !matches!(anweisung, Anweisung::MinerAnmelden { .. })
 }
 
 /// Wie [`senden`], mit einem schon gelesenen Stand: unterschrieben wird
@@ -133,8 +153,12 @@ pub fn gebuehr(stand: &Kontostand, anweisung: &Anweisung) -> u64 {
 fn senden_mit(leitung: &Knotenleitung, w: &Wallet, stand: &Kontostand, anweisung: Anweisung) -> Result<String, String> {
     let geheim = wallet::geheimschluessel(&w.name)?;
     let max_gebuehr = gebuehr(stand, &anweisung).saturating_mul(GEBUEHR_SPIELRAUM);
-    let tx = Transaktion::signiere_mit_grenze(&stand.netzwert, &geheim, stand.nonce, max_gebuehr, anweisung)
-        .map_err(|e| format!("unterschreiben: {e:?}"))?;
+    let tx = if ohne_schluessel(stand, &anweisung) {
+        Transaktion::signiere_bekannt_mit_grenze(&stand.netzwert, &geheim, stand.nonce, max_gebuehr, anweisung)
+    } else {
+        Transaktion::signiere_mit_grenze(&stand.netzwert, &geheim, stand.nonce, max_gebuehr, anweisung)
+    }
+    .map_err(|e| format!("unterschreiben: {e:?}"))?;
     let bytes = borsh::to_vec(&tx).map_err(|e| e.to_string())?;
     match leitung.fragen(&Relaisfrage::Transaktion { tx: bytes })? {
         Relaisantwort::Erledigt(z) => Ok(z),
@@ -189,7 +213,12 @@ pub fn ueberweisung_vorschauen(leitung: &Knotenleitung, w: &Wallet, an: Address,
     let stand = leitung.kontostand(&w.adresse)?;
     let empfaenger = leitung.kontostand(&an)?;
     let aufschlag = if empfaenger.bekannt { 0 } else { empfaenger.aufschlag_konto };
-    let gebuehr = gebuehr(&stand, &Anweisung::Ueberweisung { nach: an, betrag });
+    // ⚠️ Ein kaltes Wallet unterschreibt auf dem anderen Gerät in der vollen
+    //   Form ([`crate::kalt::Auftrag::unterschreiben`]); die Vorschau rechnet
+    //   dann auch deren Gebühr, sonst bucht die Kette mehr ab, als sie zeigte.
+    let anweisung = Anweisung::Ueberweisung { nach: an, betrag };
+    let kurz = ohne_schluessel(&stand, &anweisung) && !wallet::ist_kalt(&w.name);
+    let gebuehr = gebuehr_in_form(&stand, &anweisung, kurz);
     let max_gebuehr = gebuehr.saturating_mul(GEBUEHR_SPIELRAUM);
     let noetig = betrag.saturating_add(gebuehr).saturating_add(aufschlag);
     if stand.guthaben < noetig {

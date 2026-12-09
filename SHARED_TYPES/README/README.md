@@ -1,9 +1,9 @@
 # SHARED_TYPES: die gemeinsamen Typen (`myl-types`)
 
-> **Version:** 0.88.0
-> **Datum:** 2026-12-08
+> **Version:** 0.92.0
+> **Datum:** 2026-12-09
 > **Status:** In Gebrauch bei jeder Kiste des Protokolls: Hash,
-> Merkle-Baum, VRF (bitgenau gegen die Vektoren aus RFC 9381), BLS12-381
+> Merkle-Baum, BLS12-381
 > mit Aggregation und Besitznachweis, Erasure-Codierung über GF(2⁸),
 > Kennungen und die Formate von Block, Segment und Nachrichten; dazu
 > Golden Vectors und ein Fuzz-Harness.
@@ -48,6 +48,33 @@ SHARED_TYPES/
 ```
 
 ## Changelog
+
+### v0.92.0 (2026-12-09): Die Kosten je Credit in der Kapazitätszusage (`myl-types` 0.92.0)
+
+- ⚑ **`Kapazitaetszusage::kosten_je_credit`** und `mit_kosten`: was den Miner der Betrieb je Vorwärtspass kostet, in Kleinstbeträgen. Mitunterschrieben; die Trennkennung ist jetzt `MYELITH_KAPAZITAETSZUSAGE_v3`, eine Unterschrift über den alten Kern gilt nicht. Der gewichtete Median aller ist die Untergrenze des Credit-Preises (TOKENOMICS 0.30.0). Probe `nachtraeglich_geaenderte_kosten_brechen_die_unterschrift`.
+
+### v0.91.0 (2026-12-09): Die freie Deckung eines Gateways in der Kontoauskunft (`myl-types` 0.91.0)
+
+- ⚑ **`Kontostand::deckung_frei`** (angehängt): was ein neuer Kanal bei diesem Konto als Gateway noch belegen darf, Deckung weniger offene Kanäle, in Credits; null für ein Konto ohne Gateway. Damit nennt der Klient den Grund, bevor er sendet (F14). 📌 Im Nachtlauf `nacht-n2` scheiterte ab Epoche 10 jede Kanaleröffnung, und der Klient meldete nur „kam nicht in die Kette“.
+
+### v0.90.1 (2026-12-09): Der Annahmeschluss nimmt höchstens ein Sechstel der Epoche (`myl-types` 0.90.1)
+
+- ⚠️ `freigabe::annahmeschluss`: Der Abstand vor dem Buchschluss bleibt 120 s, ist aber höchstens ein Sechstel der Epoche, wie der Rand des Buchschlusses. 📌 Bei 200 ms je Block waren 120 s die ganze Epoche; im Vorlauf nahm der Einstieg keinen einzigen anonymen Auftrag an (179 abgewiesen, 0 von 8 Fragen beantwortet). Bei 6 s je Block greift die Grenze nicht (20 von 100 Blöcken), bei 600 ms schliesst die Annahme an Stelle 450 statt 350 von 600. Ohne Takt nimmt der Einstieg weiter nie an.
+
+### v0.90.0 (2026-12-08): Kein Notschalter, keine VRF, Schlüssel im Konto, Absage und Annahmeschluss (`myl-types` 0.90.0)
+
+Festlegungen des Projektinhabers vom 2026-12-08 (PQ-Härtung):
+
+- ⛔️ **`pq::Signaturstufe` entfernt** (samt `aus_zahl`, `zahl`, `verlangt`, `uebergang_erlaubt` und den Fehlern `VerfahrenNichtZugelassen`, `PruefungNichtGebaut`). Der Typ war seit August gebaut und nie verdrahtet; die Prüfung verlangt seit dem 2026-12-04 fest BLS12-381 **und** ML-DSA-87. Ein Schalter, der nur im Code steht, täuscht Wendigkeit vor; bricht ein Bein, kommt eine neue Fassung.
+- ⛔️ **Die VRF entfernt** (`vrf.rs`, ECVRF-EDWARDS25519-SHA512-TAI, die Konformitäts- und Goldvektoren `vrf.json`, `PROTOCOL_VRF_ALGORITHM`). Sie hing seit dem 2026-11-03 nicht mehr im Konsenspfad: Die Saat kommt aus der Schwellensignatur, seit dem 2026-12-04 gemischt mit Festlegen und Aufdecken (hybride Saat). `seed_alpha` lebt im Scheduler weiter.
+- ⚑ **`relais::Kontostand::schluessel_im_konto`** (angehängt, CONSENSUS 9.4): ob das Konto seine Schlüssel schon im Zustand trägt; dann unterschreibt das Wallet ohne Schlüssel im Zeugen.
+- ⚑ **`pq::kontext::ABSAGE`** und **`relais::Gatewayantwort::Abgesagt { absage }`** (angehängt, GATEWAY G.1): die unterschriebene Absage eines Einstiegs ohne Ortsdienst.
+- ⚑ **`freigabe::annahmeschluss(laenge, ms_je_block)`** und **`ANNAHME_ABSTAND_MS`** (120 s, COMPUTE_PIPELINE D5 Teil 3): Ab dieser Stelle der Epoche nimmt ein Einstieg keinen neuen Auftrag mehr an. Dafür zogen `einreichen_ab`, `EINREICHEN_RAND_DREISSIGSTEL` und `EINREICHEN_RAND_MS` aus `myl-pod` hierher (der Pod führt sie weiter unter altem Pfad), damit Knoten und Pod denselben Buchschluss rechnen.
+
+### v0.89.0 (2026-12-08): Ein ungenutzter Signaturkontext weniger, ein falscher Kommentar berichtigt (`myl-types` 0.89.0)
+
+- `pq::kontext::KANAL` entfernt: Die Eröffnung eines Kanals ist eine Anweisung und trägt die Unterschrift der Transaktion (`kontext::TRANSAKTION`); der eigene Kontext wurde nie benutzt.
+- Der Kommentar zu `Signaturverfahren::MlDsa87` sagte noch „Prüfung im Konsens nicht gebaut“; seit 2026-12-04 prüft der Konsens beide Verfahren. ⚠️ `Signaturstufe` ist weiterhin nicht an die Prüfung gebunden (die Stufe ist fest „beide“); das steht jetzt dort.
 
 ### v0.88.0 (2026-12-08): Dekodierte ML-DSA-Schlüssel im Zwischenspeicher, Grundpreis in Tausendsteln (`myl-types` 0.88.0)
 

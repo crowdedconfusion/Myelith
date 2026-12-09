@@ -339,14 +339,6 @@ impl StageRuntime {
         Ok(())
     }
 
-    pub fn is_final_stage(&self) -> bool {
-        self.manifest.has_lm_head
-    }
-
-    pub fn is_first_stage(&self) -> bool {
-        self.manifest.has_embedding
-    }
-
     pub fn stage_id(&self) -> usize {
         self.manifest.stage_id
     }

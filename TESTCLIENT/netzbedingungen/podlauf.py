@@ -164,6 +164,20 @@ POD_HEX = "71" * 32
 EINSTIEGSMINER = "m08"
 POD2_HEX = "72" * 32
 GATEWAY_EINSATZ = 2_000_000
+# ⚑ **Die Deckung des Gateways in Credits** (2026-12-09, F14): vier offene
+#   Kanaele zu 512 (zwei Nutzer, je zwei Epochen gueltig). Das Gateway zieht
+#   seinen Einsatz mit dem Credit-Preis nach (`--deckung`); 📌 im Nachtlauf
+#   `nacht-n2` deckten feste 2 MYL ab Epoche 10 keinen Kanal mehr.
+#   📌 kurz-n6: 2 048 lag genau auf der Kante; mit drei offenen Kanaelen
+#   blieben 477 frei, und der vierte (512) wurde abgewiesen. Doppelt.
+GATEWAY_DECKUNG = 4096
+
+# ⚑ **Die Kosten je Credit der Miner** (2026-12-09), in Kleinstbeträgen:
+#   gestreut von 50 bis 70, fest je Name. Der Startpreis der Probekette ist
+#   100; ohne Nachfrage faellt der Preis also bis an den Median und nicht
+#   weiter.
+def kosten_des_miners(name: str) -> int:
+    return 50 + 5 * (sum(map(ord, name)) % 5)
 NUTZER_WOERTER = {
     "nutzer1": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
     "nutzer2": "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
@@ -617,6 +631,9 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
             # ⚑ Jeder Miner hinterlegt 0,5 MYL (2026-10-29): Ohne Einsatz
             #   schlachtet ein Schiedsurteil nichts.
             "--einsatz", str(EINSATZ),
+            # ⚑ Jeder Miner nennt Kosten je Credit (2026-12-09), gestreut um
+            #   die Mitte; der gewichtete Median ist die Untergrenze des Preises.
+            "--kosten", str(kosten_des_miners(name)),
         ]
         if args.real:
             aus += ["--stimmsatz", str(ordner / "stimmsatz.txt")]
@@ -801,7 +818,8 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         #   stumm auf seinen Einsatz.
         gw.starten(args.programm, einstieg, False, slot,
                    ["--rolle", "gateway", "--kontoschluessel", str(gw.ordner / "konto.key"),
-                    "--oeffentlich", f"/ip4/{gw.ip}/tcp/{nl.PORT}", "--einsatz", str(GATEWAY_EINSATZ)]
+                    "--oeffentlich", f"/ip4/{gw.ip}/tcp/{nl.PORT}", "--einsatz", str(GATEWAY_EINSATZ),
+                    "--deckung", str(GATEWAY_DECKUNG)]
                    + (["--stimmsatz", str(ordner / "stimmsatz.txt")] if args.real else []))
         gw.warte_auf_peer_id(30)
         alle.append(gw)
@@ -1187,13 +1205,30 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
             raise Befund("die Tuer hat keine Abrechnung verbreitet")
 
 
-    def probegeld(an: str, myl_betrag: int) -> None:
-        """Test-MYL aus den Probekonten ueber die Relaisleitung des Torknotens."""
+    probegeld_sperre = threading.Lock()
+
+    def probegeld(an: str, myl_betrag: int, pflicht: bool = True) -> None:
+        """Test-MYL aus den Probekonten ueber die Relaisleitung des Torknotens.
+
+        📌 2026-12-09: einer nach dem anderen. Hauptlauf, Agenten und
+        Nebenverkehr rufen es aus drei Faeden; zwei zugleich lasen denselben
+        Stand der Probekonten, und eine Ueberweisung scheiterte an der Deckung
+        (Geld kam nicht an, Vorlauf kurz-n4)."""
+        with probegeld_sperre:
+            probegeld_einzeln(an, myl_betrag, pflicht)
+
+    def probegeld_einzeln(an: str, myl_betrag: int, pflicht: bool = True) -> None:
         r = subprocess.run(["ip", "netns", "exec", erzeuger.ns, str(args.probegeld), RELAIS,
                             str(erzeuger.ordner / "relais.ausweis"), an, str(myl_betrag * 1_000_000)],
                            capture_output=True, text=True, timeout=300)
         if r.returncode != 0:
-            befunde.append(f"Probegeld an {an[:12]}: {(r.stdout + r.stderr).strip()[-200:]}")
+            # Sofort melden: Ein Folgeschritt wartet sonst still bis zu seiner
+            # Frist, und der Grund stuende erst im Schlussbericht.
+            melde(f"Probegeld an {an[:12]} gescheitert: {(r.stdout + r.stderr).strip()[-400:]}")
+            if pflicht:
+                befunde.append(f"Probegeld an {an[:12]}: {(r.stdout + r.stderr).strip()[-200:]}")
+            else:
+                bericht.append(f"Probegeld an {an[:12]} (nachgefuellt, kein Befund): {(r.stdout + r.stderr).strip()[-200:]}")
 
     # ---- Getrennte Kenntnis (`--getrennt`) ----------------------------------
     getrennt = {"gefragt": 0, "beantwortet": 0, "token": 0, "credits": 0, "abweichungen": 0, "uebergaben": 0, "uebergaben_gescheitert": 0, "sekunden": [],
@@ -1229,6 +1264,13 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         """Je Nutzer eine Frage ueber das Gateway; Credits je Epoche, denn
         sie verfallen nach der naechsten (Fund 707)."""
         e_miner_k = next(k for k in miner if rolle[k.name][0] == EINSTIEGSMINER)
+        # ⚑ Geld zum Nachziehen der Deckung (F14): Der Credit-Preis steigt im
+        #   Lauf, und das Gateway legt nur nach, was sein Guthaben traegt.
+        preis = int((zeilen(erzeuger, "aufnahme") or [{}])[-1].get("credit_preis", 0) or 0)
+        gk = konto_abfragen(erzeuger, getrennt["gw"]) or {}
+        fehlt = GATEWAY_DECKUNG * preis + GATEWAY_EINSATZ // 4 - int(gk.get("einsatz", 0)) - int(gk.get("guthaben", 0))
+        if preis and fehlt > 0:
+            probegeld(getrennt["gw"], fehlt // 1_000_000 + 1)
         for i, name in enumerate(getrennt["nutzer"]):
             konto = konto_abfragen(erzeuger, getrennt["nutzer"][name]) or {}
             if int(konto.get("guthaben", 0)) < 1_500_000:
@@ -1354,6 +1396,14 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
 
         def laufen() -> None:
             beginn = time.monotonic()
+            # 📌 kurz-n5 und kurz-n6 (2026-12-09): Der Credit-Preis steigt im
+            #   Lauf von rund 90 auf ueber 1 000; ein Vorrat von drei Runden
+            #   (14 420 Credits) kostete zuletzt ueber 8 MYL, und der Auftrag
+            #   endete an der Tuer mit 402 („deckt den Nachkauf nicht“). Jetzt
+            #   eine Runde Vorrat und vor jedem weiteren Auftrag 3 MYL; geben
+            #   die Probekonten das nicht her, sagt es der Auftrag selbst.
+            if agenten["nummer"] > 1:
+                probegeld(agenten["adresse"], 3, pflicht=False)
             # Einzellimit ein Zehntel des Budgets: Der erste Prompt eines
             # Agenten (Anweisung, Werkzeuge, Aufgabe) kostet um 3 300 Credits.
             r = myl("wallet", "sitzung", "agentin", kennung, "100000", "6", *relais_angaben)
@@ -1365,7 +1415,7 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
                 p = subprocess.run(["ip", "netns", "exec", erzeuger.ns, str(args.myl), "sitzung", "--tuer", TUER, "--agent", kennung,
                                     "--wurzel", str(arbeit), "--schreiben", "--schritte", str(min(a.schritte, 8)),
                                     "--token", str(args.agent_token), "--frist", "900", "--roh",
-                                    "--nachkauf", "agentin", "--vorrat", "3", *relais_angaben],
+                                    "--nachkauf", "agentin", "--vorrat", "1", *relais_angaben],
                                    input=a.text + "\n:ende\n", capture_output=True, text=True, timeout=args.auftragsfrist,
                                    env={**os.environ, "MYL_WALLETS": str(erzeuger.ordner / "wallets"),
                                         "MYL_EINSTELLUNGEN": str(erzeuger.ordner / "client.json")})
@@ -1651,6 +1701,7 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
             time.sleep(sekunden - sekunden // 2)
         trennungen.add(epoche())
         b1 = bestaetigt()
+        ende = erzeuger.hoehe()
         for k in alle:
             for z in list(k.getrennt):
                 k.zone_trennen(z, False)
@@ -1669,11 +1720,26 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
                 raise
             befunde.append(str(b)[:300])
         weiter = warte(lambda: bestaetigt() > max(b1, b0), 600, "der naechste Pruefpunkt nach der Trennung", alle)
-        zeile = (f"Trennung {'+'.join(zonen)} fuer {sekunden} s ({stimmen} von {gesamt} Stimmen beim Erzeuger): "
+        # ⚑ **Der Satz je beruehrter Epoche** (📌 nacht-n2, 2026-12-09): Die
+        #   Schaetzung `stimmende` kennt nur, wer vor der Trennung stimmte.
+        #   Laeuft die Trennung ueber einen Epochenrand, stimmt danach ein
+        #   anderer Satz; dort lag die Trennung ueber Hoehe 9000, die
+        #   Schaetzung sagte 7 von 8, und kein Pruefpunkt entstand. Nach dem
+        #   Heilen stimmen alle wieder; wer in einer Epoche stimmte, ist ihr
+        #   Satz (gleicher Einsatz je Miner).
+        seite_erzeuger = {k.name for k in mit_erzeuger}
+        je_epoche = []
+        for e in range(jetzt // EPOCHE, ende // EPOCHE + 1):
+            satz_e = {k.name for k in alle if any(int(z.get("hoehe", 0)) // EPOCHE == e for z in zeilen(k, "pruefpunkt_gestimmt"))}
+            if satz_e:
+                je_epoche.append((e, len(satz_e & seite_erzeuger), len(satz_e)))
+        mehrheit_je_epoche = all(4 * a >= 3 * g for _, a, g in je_epoche)
+        epochen_text = ", ".join(f"Epoche {e}: {a} von {g}" for e, a, g in je_epoche)
+        zeile = (f"Trennung {'+'.join(zonen)} fuer {sekunden} s ({stimmen} von {gesamt} Stimmen beim Erzeuger; {epochen_text}): "
                  f"bestaetigt {b0} -> {b1} waehrend, aufgeholt in {aufholen:.0f} s, naechster Pruefpunkt nach {weiter:.0f} s")
         melde(zeile)
         bericht.append(zeile)
-        if 4 * stimmen >= 3 * gesamt and b1 <= b0:
+        if 4 * stimmen >= 3 * gesamt and mehrheit_je_epoche and b1 <= b0:
             befunde.append(f"waehrend der Trennung von {zonen} kein Pruefpunkt, obwohl {stimmen} von {gesamt} Stimmen beim Erzeuger")
         # Ein Pruefpunkt, der schon fast stand, darf noch durchgehen.
         if 2 * stimmen <= gesamt and b1 > b0 + PRUEFPUNKT:
@@ -2192,6 +2258,28 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
              f"Credit-Preis zuletzt {letzte.get('credit_preis')}")
     melde(zeile)
     bericht.append(zeile)
+    # ⚑ **Der Credit-Preis je Epoche** (Festlegung vom 2026-12-09): je
+    #   Epoche hoechstens rund +46 % (Zuschlag √2, Basis 2,9 %), nie unter
+    #   der Untergrenze aus den Kosten der Miner.
+    je_epoche: dict[int, tuple[int, int, int]] = {}
+    for z in zeilen(erzeuger, "aufnahme"):
+        if "preis_untergrenze" in z:
+            je_epoche[int(z.get("hoehe", 0)) // EPOCHE] = (int(z["credit_preis"]), int(z["preis_untergrenze"]),
+                                                          int(z.get("preis_zuschlag_milli", 1000)))
+    reihe = [je_epoche[e] for e in sorted(je_epoche)]
+    if reihe:
+        zeile = ("Credit-Preis je Epoche (Preis/Untergrenze/Zuschlag in Tausendsteln): "
+                 + ", ".join(f"{e}: {p}/{u}/{z}" for e, (p, u, z) in sorted(je_epoche.items())))
+        melde(zeile)
+        bericht.append(zeile)
+        spruenge = [(a[0], b[0]) for a, b in zip(reihe, reihe[1:]) if 2 * b[0] > 3 * a[0] + 2]
+        if spruenge:
+            befunde.append(f"Credit-Preis: Sprung ueber die Haelfte in einer Epoche {spruenge[:5]}")
+        darunter = [(p, u) for p, u, _ in reihe if u > 0 and p < u]
+        if darunter:
+            befunde.append(f"Credit-Preis unter der Untergrenze aus den Kosten {darunter[:5]}")
+        if not any(u > 0 for _, u, _ in reihe):
+            befunde.append("Credit-Preis: keine Untergrenze aus den Kosten gesehen, obwohl jeder Miner Kosten nennt")
     # ⚑ Ohne `--zwillinge` rechnet ein Pod allein: Seine Gutschriften warten
     #   die Streitfrist ab (Anlaufregel, 2026-10-28), also muss nach Fragen
     #   etwas zurueckgehalten sein, und vergütet wurde keine Gruppe.
@@ -2266,10 +2354,16 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
         bericht.append(zeile)
         if "epoche" in faelscher_frage and faelscher_frage["epoche"] not in mit_arbeit:
             bericht.append(f"die Frage mit dem Faelscher in Epoche {faelscher_frage['epoche']} traf seinen Pod nicht")
-        if not mit_arbeit:
-            bericht.append("Faelscher nicht geprueft: keine Epoche, in der sein Pod rechnete")
+        if not any(g + u for g, u in mit_arbeit.values()):
+            bericht.append("Faelscher nicht geprueft: keine Epoche, in der sein Pod rechnete und verglichen wurde")
         # Sein Paar muss uneinig sein; ein anderes Paar darf einig sein.
-        nicht_erkannt = sorted(e for e, (_, u) in mit_arbeit.items() if u == 0)
+        # 📌 kurz-n5 (2026-12-09): In der ersten Epoche mit Pods verglich
+        #   das Netz kein einziges Paar (0, 0); dort kann nichts uneinig sein.
+        #   Geurteilt wird nur, wo verglichen wurde; die anderen stehen da.
+        ohne_vergleich = sorted(e for e, (g, u) in mit_arbeit.items() if g + u == 0)
+        if ohne_vergleich:
+            bericht.append(f"Faelscher: Epochen ohne einen Vergleich im ganzen Netz {ohne_vergleich}")
+        nicht_erkannt = sorted(e for e, (g, u) in mit_arbeit.items() if u == 0 and g > 0)
         if nicht_erkannt:
             befunde.append(f"das Paar mit dem Faelscher war nicht uneinig, Epochen {nicht_erkannt}: {zeile}")
 
@@ -2501,6 +2595,12 @@ def lauf(args: argparse.Namespace, ordner: pathlib.Path) -> None:
           f"{sum(int(z.get('ohne_adresse', 0)) for z in gezogen)} ohne Adresse; "
           f"angekommen {zaehlung['spuranfrage_eingegangen']}; mit Checker "
           f"{sum(1 for z in gezogen if z.get('pruefer'))} von {len(gezogen)}")
+    # ⚑ Jede Ziehung braucht Checker (F18, 2026-12-09): In `kurz-n7` blieben
+    #   alle ab Epoche 2 ohne, weil zwoelf Miner genau zwei Pods einer
+    #   Zwillingsgruppe fuellten; seitdem pruefen die Reserven des anderen.
+    ohne_checker = sorted({int(z.get("epoche", 0)) for z in gezogen if not z.get("pruefer")})
+    if ohne_checker:
+        befunde.append(f"Ziehungen ohne Checker in den Epochen {ohne_checker}")
     # ⚑ Stufe 2, die Lieferung (2026-10-28): Wer gefragt wurde, antwortet aus
     #   seiner Ablage mit Spur und Beweis; der Erzeuger prueft gegen die Wurzel
     #   des Buendels aus der Kette.

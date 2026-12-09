@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "myl-scheduler"
-version = "0.19.3"
+version = "0.20.0"
 dependencies = [
  "borsh",
  "myl-train",
@@ -342,14 +342,14 @@ dependencies = [
 
 [[package]]
 name = "myl-train"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "myl-types",
 ]
 
 [[package]]
 name = "myl-types"
-version = "0.88.0"
+version = "0.92.0"
 dependencies = [
  "blst",
  "borsh",

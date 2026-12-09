@@ -115,11 +115,6 @@ impl Ortsanschluss {
         self.frage_mit_frist(frage, FRIST).await
     }
 
-    /// Eine Frage für die eigene Tür, mit [`TUERFRIST`] (Fund 650).
-    pub async fn frage_fuer_die_tuer(&self, frage: &Ortsfrage) -> Option<Ortsantwort> {
-        self.frage_mit_frist(frage, TUERFRIST).await
-    }
-
     /// Ein Auftrag der Tür, der weiterläuft, wenn die Tür nicht mehr wartet,
     /// mit [`LAUF_HOECHSTENS`] (Fund 727).
     pub async fn frage_fuer_einen_lauf(&self, frage: &Ortsfrage) -> Option<Ortsantwort> {

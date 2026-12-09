@@ -797,6 +797,9 @@ pub enum TransaktionsFehler {
     QuantensichereSignaturStimmtNicht,
     /// Der öffentliche Schlüssel ist kein gültiger Gruppenpunkt.
     SchluesselUngueltig,
+    /// ⚑ Der gekürzte Zeuge (`TxZeuge::Bekannt`) braucht die Schlüssel im
+    /// Konto, und dort stehen keine (CONSENSUS 9.4, 2026-12-08).
+    SchluesselNichtImKonto,
 }
 
 impl std::fmt::Display for TransaktionsFehler {
@@ -805,6 +808,7 @@ impl std::fmt::Display for TransaktionsFehler {
             Self::SignaturStimmtNicht => write!(f, "Unterschrift stimmt nicht"),
             Self::QuantensichereSignaturStimmtNicht => write!(f, "ML-DSA-Unterschrift stimmt nicht"),
             Self::SchluesselUngueltig => write!(f, "Schlüssel ist kein gültiger Gruppenpunkt"),
+            Self::SchluesselNichtImKonto => write!(f, "das Konto trägt keine Schlüssel; die erste Transaktion geht voll"),
         }
     }
 }
@@ -863,6 +867,41 @@ pub enum TxZeuge {
     },
     /// Was davon bleibt: der Zeugenhash der vollen Form.
     Gekuerzt([u8; 32]),
+    /// ⚑ **Nur die beiden Unterschriften** (CONSENSUS 9.4, Festlegung des
+    /// Projektinhabers vom 2026-12-08): Die Schlüssel stehen im Konto
+    /// (`AccountState::schluessel`, abgelegt mit der ersten vollen
+    /// Transaktion), und geprüft wird gegen sie. 2 640 Byte weniger je
+    /// Transaktion. ⛔️ Gilt nur, wenn das Konto die Schlüssel **zu Beginn
+    /// des Blocks** trägt; eine volle Transaktion desselben Kontos weiter
+    /// vorn im Block genügt nicht, sonst hinge die Gültigkeit an der
+    /// Reihenfolge der Prüfung.
+    Bekannt {
+        /// Die BLS-Unterschrift.
+        signatur: BlsSignature,
+        /// Die ML-DSA-87-Unterschrift.
+        signatur_pq: myl_types::pq::MlDsaSignatur,
+    },
+    /// Was von [`Self::Bekannt`] bleibt: ihr Zeugenhash.
+    BekanntGekuerzt([u8; 32]),
+    /// ⚑ **Was von [`Self::Voll`] als erster eines Kontos bleibt: die
+    /// Schlüssel und der Zeugenhash** (2026-12-08). ⛔️ Die erste Transaktion
+    /// eines Kontos ([`Transaktion::ist_erste_des_kontos`]) legt seine
+    /// Schlüssel ins Konto (CONSENSUS 9.4), und der Zustand
+    /// hängt an ihnen; ohne sie käme das Nachrechnen gekürzter Geschichte zu
+    /// einer anderen Wurzel (Probe
+    /// `eine_gekuerzte_datei_rechnet_zum_selben_stand_nach`). Jede spätere
+    /// verliert die Schlüssel beim Kürzen, so bleibt die Archivform klein.
+    /// Prüfen lässt sich die Form nicht; die Zustandswurzel des Blocks bindet
+    /// die Schlüssel. Die Kennung ist dieselbe wie die der vollen Form
+    /// ([`Self::kern`]).
+    GekuerztMitSchluessel {
+        /// Der BLS-Schlüssel des Absenders.
+        bls: BlsPublicKey,
+        /// Sein ML-DSA-87-Schlüssel.
+        pq: myl_types::pq::MlDsaSchluessel,
+        /// Der Zeugenhash der vollen Form.
+        zeugenhash: [u8; 32],
+    },
 }
 
 impl TxZeuge {
@@ -874,6 +913,11 @@ impl TxZeuge {
         + myl_types::pq::ML_DSA_87_SIG_LEN as u64;
     /// Borsh-Länge der gekürzten Form.
     pub const GEKUERZT_BYTES: u64 = 1 + 32;
+    /// Borsh-Länge der gekürzten Form mit Schlüsseln.
+    pub const GEKUERZT_MIT_SCHLUESSEL_BYTES: u64 =
+        1 + myl_types::bls::BLS_PK_LEN as u64 + myl_types::pq::ML_DSA_87_PK_LEN as u64 + 32;
+    /// Borsh-Länge der Form ohne Schlüssel.
+    pub const BEKANNT_BYTES: u64 = 1 + myl_types::bls::BLS_SIG_LEN as u64 + myl_types::pq::ML_DSA_87_SIG_LEN as u64;
 
     /// Der Zeugenhash, in beiden Formen derselbe.
     pub fn zeugenhash(&self) -> [u8; 32] {
@@ -881,33 +925,69 @@ impl TxZeuge {
             Self::Voll { bls, signatur, pq, signatur_pq } => {
                 myl_types::pq::zeugenhash(&[&bls.0[..], &signatur.0[..], &pq.bytes()[..], &signatur_pq.bytes()[..]])
             }
-            Self::Gekuerzt(z) => *z,
+            Self::Gekuerzt(z) | Self::BekanntGekuerzt(z) | Self::GekuerztMitSchluessel { zeugenhash: z, .. } => *z,
+            // Drei Teile statt vier und ein eigenes erstes: keine Kollision
+            // mit der vollen Form (die Längen gehen mit in den Hash).
+            Self::Bekannt { signatur, signatur_pq } => {
+                myl_types::pq::zeugenhash(&[b"bekannt", &signatur.0[..], &signatur_pq.bytes()[..]])
+            }
         }
     }
 
-    /// Die gekürzte Form.
+    /// Die gekürzte Form, ohne Schlüssel.
     pub fn gekuerzt(&self) -> Self {
-        Self::Gekuerzt(self.zeugenhash())
+        match self {
+            Self::Voll { .. } => Self::Gekuerzt(self.zeugenhash()),
+            Self::Bekannt { .. } => Self::BekanntGekuerzt(self.zeugenhash()),
+            andere => andere.clone(),
+        }
     }
 
-    /// Ist es die gekürzte Form?
+    /// Die gekürzte Form, die volle mit ihren Schlüsseln
+    /// ([`Self::GekuerztMitSchluessel`]); für die erste Transaktion eines
+    /// Kontos ([`Transaktion::gekuerzt`]).
+    pub fn gekuerzt_mit_schluessel(&self) -> Self {
+        match self {
+            Self::Voll { bls, pq, .. } => Self::GekuerztMitSchluessel { bls: *bls, pq: pq.clone(), zeugenhash: self.zeugenhash() },
+            andere => andere.gekuerzt(),
+        }
+    }
+
+    /// ⚑ **Die Form in der Kennung**: nur der Zeugenhash, für jede Form
+    /// derselben Transaktion dieselbe.
+    pub fn kern(&self) -> Self {
+        if self.ist_bekannt() {
+            Self::BekanntGekuerzt(self.zeugenhash())
+        } else {
+            Self::Gekuerzt(self.zeugenhash())
+        }
+    }
+
+    /// Ist es eine gekürzte Form?
     pub fn ist_gekuerzt(&self) -> bool {
-        matches!(self, Self::Gekuerzt(_))
+        matches!(self, Self::Gekuerzt(_) | Self::BekanntGekuerzt(_) | Self::GekuerztMitSchluessel { .. })
+    }
+
+    /// Ohne Schlüssel, geprüft gegen das Konto?
+    pub fn ist_bekannt(&self) -> bool {
+        matches!(self, Self::Bekannt { .. } | Self::BekanntGekuerzt(_))
     }
 
     /// Beide öffentlichen Schlüssel, nur in der vollen Form.
     pub fn schluessel(&self) -> Option<myl_types::pq::Doppelschluessel> {
         match self {
-            Self::Voll { bls, pq, .. } => Some(myl_types::pq::Doppelschluessel { bls: *bls, pq: pq.clone() }),
-            Self::Gekuerzt(_) => None,
+            Self::Voll { bls, pq, .. } | Self::GekuerztMitSchluessel { bls, pq, .. } => {
+                Some(myl_types::pq::Doppelschluessel { bls: *bls, pq: pq.clone() })
+            }
+            _ => None,
         }
     }
 
     /// Der Kennschlüssel, nur in der vollen Form.
     pub fn kennschluessel(&self) -> Option<myl_types::pq::Kennschluessel> {
         match self {
-            Self::Voll { bls, pq, .. } => Some(myl_types::pq::Kennschluessel::neu(*bls, pq)),
-            Self::Gekuerzt(_) => None,
+            Self::Voll { bls, pq, .. } | Self::GekuerztMitSchluessel { bls, pq, .. } => Some(myl_types::pq::Kennschluessel::neu(*bls, pq)),
+            _ => None,
         }
     }
 }
@@ -945,7 +1025,7 @@ impl Transaktion {
             nonce: self.nonce,
             max_gebuehr: self.max_gebuehr,
             anweisung: &self.anweisung,
-            zeuge: self.zeuge.gekuerzt(),
+            zeuge: self.zeuge.kern(),
         }
     }
 
@@ -954,12 +1034,27 @@ impl Transaktion {
     ///
     /// ⛔️ **Eine Anmeldung bleibt voll:** Sie legt beide Schlüssel im Zustand
     /// ab, und ohne sie ließe sich der Zustand beim Nachrechnen nicht
-    /// herstellen. Anmeldungen sind selten.
+    /// herstellen. Anmeldungen sind selten. ⛔️ **Die erste eines Kontos
+    /// ([`Self::ist_erste_des_kontos`]) behält ihre Schlüssel** aus demselben
+    /// Grund: Sie legt sie ins Konto (CONSENSUS 9.4).
     pub fn gekuerzt(&self) -> Self {
         if matches!(self.anweisung, Anweisung::MinerAnmelden { .. }) {
             return self.clone();
         }
-        Self { zeuge: self.zeuge.gekuerzt(), ..self.clone() }
+        let zeuge = if self.ist_erste_des_kontos() { self.zeuge.gekuerzt_mit_schluessel() } else { self.zeuge.gekuerzt() };
+        Self { zeuge, ..self.clone() }
+    }
+
+    /// ⚑ **Die erste Transaktion eines Kontos** (CONSENSUS 9.4): Ein Konto
+    /// beginnt mit dem Nonce-Boden `Epoche · 2³²` (`AccountState::neu`), und
+    /// die Nummern gehen lückenlos; die erste hat also die unteren 32 Bit
+    /// null. ⛔️ Nicht `nonce == 0`: Das gilt nur für Konten aus Epoche 0
+    /// (📌 gefunden im Vorlauf vom 2026-12-09). Nach 2³² Transaktionen eines
+    /// Kontos träfe es wieder eine; die legt dann nichts mehr ab (die
+    /// Schlüssel stehen schon) und behält beim Kürzen nur ihre Schlüssel,
+    /// beides an derselben Regel, also dieselbe Wurzel.
+    pub fn ist_erste_des_kontos(&self) -> bool {
+        self.nonce & 0xFFFF_FFFF == 0
     }
 
     /// Der Kennschlüssel des Absenders (BLS und Fingerabdruck des
@@ -1008,13 +1103,35 @@ impl Transaktion {
         })
     }
 
+    /// ⚑ **Unterschreibt mit dem Zeugen ohne Schlüssel** (CONSENSUS 9.4):
+    /// nur, wenn das Konto seine Schlüssel schon im Zustand trägt
+    /// (`Kontostand::schluessel_im_konto`); sonst gilt sie nicht.
+    pub fn signiere_bekannt_mit_grenze(
+        netz: &Hash,
+        schluessel: &myl_types::pq::Schluesselbund,
+        nonce: u64,
+        max_gebuehr: u64,
+        anweisung: Anweisung,
+    ) -> Result<Self, myl_types::bls::BlsError> {
+        let voll = Self::signiere_mit_grenze(netz, schluessel, nonce, max_gebuehr, anweisung)?;
+        let TxZeuge::Voll { signatur, signatur_pq, .. } = voll.zeuge else {
+            unreachable!("signiere_mit_grenze baut die volle Form")
+        };
+        Ok(Self { zeuge: TxZeuge::Bekannt { signatur, signatur_pq }, ..voll })
+    }
+
     /// Wie viele Bytes die Gebühr zählt: die kodierte Transaktion.
     ///
     /// ⚑ Seit H7 (2026-12-04) immer die volle Form: Eine gekürzte zählt, was
     /// sie voll gewogen hätte, sonst ließe sich der Zustand aus dem Archiv
     /// nicht nachrechnen.
     pub fn gebuehrenbytes(&self) -> u64 {
-        let zusatz = if self.zeuge.ist_gekuerzt() { TxZeuge::VOLL_BYTES - TxZeuge::GEKUERZT_BYTES } else { 0 };
+        let zusatz = match self.zeuge {
+            TxZeuge::Gekuerzt(_) => TxZeuge::VOLL_BYTES - TxZeuge::GEKUERZT_BYTES,
+            TxZeuge::GekuerztMitSchluessel { .. } => TxZeuge::VOLL_BYTES - TxZeuge::GEKUERZT_MIT_SCHLUESSEL_BYTES,
+            TxZeuge::BekanntGekuerzt(_) => TxZeuge::BEKANNT_BYTES - TxZeuge::GEKUERZT_BYTES,
+            _ => 0,
+        };
         borsh::to_vec(self).map_or(u64::MAX, |b| (b.len() as u64).saturating_add(zusatz))
     }
 
@@ -1053,33 +1170,68 @@ impl Transaktion {
     }
 
     /// Prüft beide Unterschriften gegen diese Kette (UND) und dass das Konto
-    /// aus beiden Schlüsseln folgt.
+    /// aus beiden Schlüsseln folgt. Nur die volle Form; für den Zeugen ohne
+    /// Schlüssel [`Self::pruefe_mit`].
     pub fn pruefe(self, netz: &Hash) -> Result<GepruefteTransaktion, TransaktionsFehler> {
-        let TxZeuge::Voll { bls, signatur, .. } = &self.zeuge else {
-            return Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht);
-        };
-        if self.zeuge.kennschluessel().map(|k| Address::aus_schluessel(&k)) != Some(self.absender) {
+        self.pruefe_mit(netz, None)
+    }
+
+    /// ⚑ **Prüft mit den Schlüsseln des Kontos** (CONSENSUS 9.4): `konto`
+    /// sind die Schlüssel, die der Zustand für den Absender führt
+    /// (`AccountState::schluessel`), gebraucht nur für [`TxZeuge::Bekannt`].
+    pub fn pruefe_mit(
+        self,
+        netz: &Hash,
+        konto: Option<&myl_types::pq::Doppelschluessel>,
+    ) -> Result<GepruefteTransaktion, TransaktionsFehler> {
+        let teile = self.teile(netz, konto)?;
+        if !teile.bls.verify(&teile.bytes, &teile.signatur) {
             return Err(TransaktionsFehler::SignaturStimmtNicht);
         }
-        let Some(bytes) = self.bytes_zum_signieren(netz) else {
-            return Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht);
-        };
-        if !bls.verify(&bytes, signatur) {
-            return Err(TransaktionsFehler::SignaturStimmtNicht);
-        }
-        if !self.pq_gilt(&bytes) {
+        if !teile.pq.gilt(myl_types::pq::kontext::TRANSAKTION, &teile.bytes, &teile.signatur_pq) {
             return Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht);
         }
         Ok(GepruefteTransaktion(self))
     }
 
-    /// Nur die volle Form trägt; eine gekürzte gilt hier nie (H7).
-    fn pq_gilt(&self, bytes: &[u8]) -> bool {
-        match &self.zeuge {
-            TxZeuge::Voll { pq, signatur_pq, .. } => pq.gilt(myl_types::pq::kontext::TRANSAKTION, bytes, signatur_pq),
-            TxZeuge::Gekuerzt(_) => false,
+    /// Schlüssel, Unterschriften und Bytes zur Prüfung, nachdem das Konto
+    /// aus den Schlüsseln folgt; aus dem Zeugen (voll) oder dem Konto
+    /// (bekannt).
+    fn teile(
+        &self,
+        netz: &Hash,
+        konto: Option<&myl_types::pq::Doppelschluessel>,
+    ) -> Result<Pruefteile, TransaktionsFehler> {
+        let (schluessel, signatur, signatur_pq) = match &self.zeuge {
+            TxZeuge::Voll { bls, signatur, pq, signatur_pq } => {
+                (myl_types::pq::Doppelschluessel { bls: *bls, pq: pq.clone() }, *signatur, signatur_pq.clone())
+            }
+            TxZeuge::Bekannt { signatur, signatur_pq } => {
+                let Some(k) = konto else {
+                    return Err(TransaktionsFehler::SchluesselNichtImKonto);
+                };
+                (k.clone(), *signatur, signatur_pq.clone())
+            }
+            TxZeuge::Gekuerzt(_) | TxZeuge::BekanntGekuerzt(_) | TxZeuge::GekuerztMitSchluessel { .. } => {
+                return Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht)
+            }
+        };
+        let kenn = schluessel.kennschluessel();
+        if Address::aus_schluessel(&kenn) != self.absender {
+            return Err(TransaktionsFehler::SignaturStimmtNicht);
         }
+        let bytes = transaktionsbytes(netz, &kenn, self.nonce, self.max_gebuehr, &self.anweisung);
+        Ok(Pruefteile { bls: schluessel.bls, pq: schluessel.pq, signatur, signatur_pq, bytes })
     }
+}
+
+/// Was die Prüfung einer Transaktion braucht.
+struct Pruefteile {
+    bls: BlsPublicKey,
+    pq: myl_types::pq::MlDsaSchluessel,
+    signatur: BlsSignature,
+    signatur_pq: myl_types::pq::MlDsaSignatur,
+    bytes: Vec<u8>,
 }
 
 /// Eine Transaktion, deren Unterschrift geprüft wurde.
@@ -1136,45 +1288,67 @@ pub fn gebuehr_fuer(preis_milli: u64, einheiten: u64) -> u64 {
 /// Transaktion zweimal; im Durchsatzlauf mit 14 Knoten auf einem Rechner
 /// sank die Decke von rund 1750 auf rund 1040 je Sekunde.
 pub fn pruefe_alle_ausser(txs: &[Transaktion], netz: &Hash, schon: &dyn Fn(&Transaktion) -> bool) -> Vec<Option<GepruefteTransaktion>> {
-    let offen: Vec<usize> = (0..txs.len()).filter(|i| !schon(&txs[*i])).collect();
+    pruefe_alle_ausser_mit(txs, netz, schon, &|_| None)
+}
+
+/// ⚑ **Wie [`pruefe_alle_ausser`], mit den Schlüsseln der Konten**
+/// (CONSENSUS 9.4). ⛔️ Eine Transaktion mit [`TxZeuge::Bekannt`] wird
+/// **immer** geprüft, auch wenn `schon` sie kennt: Ihre Gültigkeit hängt an
+/// den Schlüsseln im Zustand zu Beginn des Blocks, und ein Knoten, der sie im
+/// Mempool gegen einen anderen Stand geprüft hat, käme sonst zu einem
+/// anderen Ergebnis als einer, der sie zum ersten Mal sieht.
+pub fn pruefe_alle_ausser_mit(
+    txs: &[Transaktion],
+    netz: &Hash,
+    schon: &dyn Fn(&Transaktion) -> bool,
+    konto: &dyn Fn(&Address) -> Option<myl_types::pq::Doppelschluessel>,
+) -> Vec<Option<GepruefteTransaktion>> {
+    // ⛔️ Nur die ungekürzte: Eine gekürzte lässt sich nicht mehr prüfen und
+    //   gilt beim Nachrechnen unter dem Anker über `schon`.
+    let offen: Vec<usize> =
+        (0..txs.len()).filter(|i| matches!(txs[*i].zeuge, TxZeuge::Bekannt { .. }) || !schon(&txs[*i])).collect();
     let zu_pruefen: Vec<Transaktion> = offen.iter().map(|i| txs[*i].clone()).collect();
     let mut aus: Vec<Option<GepruefteTransaktion>> = txs.iter().map(|t| Some(GepruefteTransaktion(t.clone()))).collect();
-    for (i, g) in offen.into_iter().zip(pruefe_alle(&zu_pruefen, netz)) {
+    for (i, g) in offen.into_iter().zip(pruefe_alle_mit(&zu_pruefen, netz, konto)) {
         aus[i] = g;
     }
     aus
 }
 
 pub fn pruefe_alle(txs: &[Transaktion], netz: &Hash) -> Vec<Option<GepruefteTransaktion>> {
-    // ⚑ Im Stapel nur, wenn jede voll ist und ihr Konto aus ihren Schlüsseln
-    //   folgt (H7); sonst einzeln, und die eine fällt heraus.
-    let voll: Option<Vec<(BlsPublicKey, BlsSignature, Vec<u8>)>> = txs
-        .iter()
-        .map(|t| match &t.zeuge {
-            TxZeuge::Voll { bls, signatur, .. }
-                if t.zeuge.kennschluessel().map(|k| Address::aus_schluessel(&k)) == Some(t.absender) =>
-            {
-                t.bytes_zum_signieren(netz).map(|b| (*bls, *signatur, b))
-            }
-            _ => None,
-        })
-        .collect();
-    if let (true, Some(voll)) = (txs.len() >= 2, voll) {
-        let bytes: Vec<Vec<u8>> = voll.iter().map(|(_, _, b)| b.clone()).collect();
-        let msgs: Vec<&[u8]> = bytes.iter().map(|b| b.as_slice()).collect();
-        let pks: Vec<BlsPublicKey> = voll.iter().map(|(k, _, _)| *k).collect();
-        let sigs: Vec<BlsSignature> = voll.iter().map(|(_, s, _)| *s).collect();
+    pruefe_alle_mit(txs, netz, &|_| None)
+}
+
+/// Wie [`pruefe_alle`], mit den Schlüsseln der Konten für
+/// [`TxZeuge::Bekannt`] (CONSENSUS 9.4).
+pub fn pruefe_alle_mit(
+    txs: &[Transaktion],
+    netz: &Hash,
+    konto: &dyn Fn(&Address) -> Option<myl_types::pq::Doppelschluessel>,
+) -> Vec<Option<GepruefteTransaktion>> {
+    let schluessel_von = |t: &Transaktion| if t.zeuge.ist_bekannt() { konto(&t.absender) } else { None };
+    // ⚑ Im Stapel nur, wenn bei jeder das Konto aus den Schlüsseln folgt
+    //   (aus dem Zeugen oder dem Konto); sonst einzeln, und die eine fällt
+    //   heraus.
+    let teile: Option<Vec<Pruefteile>> = txs.iter().map(|t| t.teile(netz, schluessel_von(t).as_ref()).ok()).collect();
+    if let (true, Some(teile)) = (txs.len() >= 2, teile) {
+        let msgs: Vec<&[u8]> = teile.iter().map(|p| p.bytes.as_slice()).collect();
+        let pks: Vec<BlsPublicKey> = teile.iter().map(|p| p.bls).collect();
+        let sigs: Vec<BlsSignature> = teile.iter().map(|p| p.signatur).collect();
         if myl_types::bls::verify_batch(&pks, &msgs, &sigs) {
             // ⚑ Das BLS-Bein trägt als Stapel; das ML-DSA-Bein wird je
             // Transaktion geprüft (es aggregiert nicht, 0,06 ms je Stück).
             return txs
                 .iter()
-                .zip(&bytes)
-                .map(|(t, b)| if t.pq_gilt(b) { Some(GepruefteTransaktion(t.clone())) } else { None })
+                .zip(&teile)
+                .map(|(t, p)| {
+                    p.pq.gilt(myl_types::pq::kontext::TRANSAKTION, &p.bytes, &p.signatur_pq)
+                        .then(|| GepruefteTransaktion(t.clone()))
+                })
                 .collect();
         }
     }
-    txs.iter().map(|t| t.clone().pruefe(netz).ok()).collect()
+    txs.iter().map(|t| t.clone().pruefe_mit(netz, schluessel_von(t).as_ref()).ok()).collect()
 }
 
 impl GepruefteTransaktion {
@@ -1548,6 +1722,81 @@ mod tests {
             .expect("signieren")
     }
 
+    fn bekannt(n: u8, nonce: u64) -> Transaktion {
+        Transaktion::signiere_bekannt_mit_grenze(&netz(), &schluessel(n), nonce, u64::MAX, Anweisung::Burn { betrag: 5 })
+            .expect("signieren")
+    }
+
+    fn konto(n: u8) -> myl_types::pq::Doppelschluessel {
+        schluessel(n).doppelschluessel().expect("Schluessel")
+    }
+
+    /// ⚑ **CONSENSUS 9.4: Der Zeuge ohne Schlüssel gilt mit den Schlüsseln
+    /// des Kontos und nur mit ihnen.** Ohne Schlüssel im Konto sagt die
+    /// Prüfung, dass die erste Transaktion voll gehen muss; mit den
+    /// Schlüsseln eines anderen Kontos folgt die Adresse nicht.
+    #[test]
+    fn bekannt_gilt_nur_mit_den_schluesseln_des_kontos() {
+        let tx = bekannt(3, 1);
+        assert!(tx.clone().pruefe_mit(&netz(), Some(&konto(3))).is_ok());
+        assert_eq!(tx.clone().pruefe(&netz()), Err(TransaktionsFehler::SchluesselNichtImKonto));
+        assert_eq!(tx.clone().pruefe_mit(&netz(), Some(&konto(4))), Err(TransaktionsFehler::SignaturStimmtNicht));
+        assert!(tx.clone().pruefe_mit(&Hash::sha256(b"anderes netz"), Some(&konto(3))).is_err());
+        let mut gekippt = tx.clone();
+        gekippt.nonce += 1;
+        assert!(gekippt.pruefe_mit(&netz(), Some(&konto(3))).is_err());
+        // ⚑ Unter UND trägt kein Bein allein.
+        let mut ohne_pq = tx.clone();
+        if let TxZeuge::Bekannt { signatur_pq, .. } = &mut ohne_pq.zeuge {
+            *signatur_pq = match &burn(3, 5).zeuge {
+                TxZeuge::Voll { signatur_pq, .. } => signatur_pq.clone(),
+                _ => panic!("voll"),
+            };
+        }
+        assert_eq!(ohne_pq.pruefe_mit(&netz(), Some(&konto(3))), Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht));
+    }
+
+    /// ⚑ **Der Stapel prüft beide Formen gemischt**, und eine Bekannte ohne
+    /// Schlüssel im Konto fällt heraus, ohne die anderen mitzunehmen.
+    #[test]
+    fn der_stapel_traegt_volle_und_bekannte() {
+        let txs = vec![burn(1, 5), bekannt(2, 1), bekannt(3, 1), burn(4, 5)];
+        let kennt = |a: &Address| (1..=4u8).find(|n| Address::aus_schluessel(&konto(*n).kennschluessel()) == *a).filter(|n| *n != 3).map(konto);
+        let aus = pruefe_alle_mit(&txs, &netz(), &kennt);
+        assert_eq!(aus.iter().map(Option::is_some).collect::<Vec<_>>(), vec![true, true, false, true]);
+        assert!(pruefe_alle(&txs, &netz())[1].is_none(), "ohne Konten gilt keine Bekannte");
+    }
+
+    /// ⛔️ **Eine Bekannte wird immer geprüft**, auch wenn der Knoten sie im
+    /// Mempool schon geprüft hat: Ihre Gültigkeit hängt am Zustand zu Beginn
+    /// des Blocks, nicht an den Bytes allein.
+    #[test]
+    fn eine_bekannte_wird_auch_im_mempool_fall_geprueft() {
+        let txs = vec![burn(1, 5), bekannt(2, 1)];
+        let aus = pruefe_alle_ausser_mit(&txs, &netz(), &|_| true, &|_| None);
+        assert!(aus[0].is_some(), "die volle gilt als geprueft");
+        assert!(aus[1].is_none(), "die bekannte ohne Schluessel im Konto gilt nicht");
+    }
+
+    /// Kennung, Zeugenhash und Gebühr der neuen Form: 2 640 Byte weniger,
+    /// die gekürzte zählt, was die bekannte wog, und die Kennung bleibt
+    /// beim Kürzen dieselbe.
+    #[test]
+    fn bekannt_ist_kleiner_und_kuerzt_wie_die_volle() {
+        let voll = burn(3, 5);
+        let mut b = bekannt(3, 0);
+        b.max_gebuehr = voll.max_gebuehr;
+        assert_eq!(voll.gebuehrenbytes() - b.gebuehrenbytes(), (myl_types::bls::BLS_PK_LEN + myl_types::pq::ML_DSA_87_PK_LEN) as u64);
+        assert_eq!(b.gekuerzt().gebuehrenbytes(), b.gebuehrenbytes());
+        assert_eq!(b.gekuerzt().kennung(), b.kennung());
+        assert!(matches!(b.gekuerzt().zeuge, TxZeuge::BekanntGekuerzt(_)));
+        assert_ne!(b.zeuge.zeugenhash(), voll.zeuge.zeugenhash());
+        assert_ne!(b.kennung(), voll.kennung(), "zwei Formen, zwei Kennungen");
+        let rund: Transaktion = borsh::from_slice(&borsh::to_vec(&b).expect("kodieren")).expect("lesen");
+        assert_eq!(rund, b);
+        assert!(b.zeuge.schluessel().is_none() && b.zeuge.ist_bekannt() && !b.zeuge.ist_gekuerzt());
+    }
+
     /// ⚑ **Entscheidung 7: Die Gebühr einer Abrechnung zählt die Strecke
     /// `index − von`, nicht den absoluten Index.** Gleich lang kodiert, also
     /// gleiche Bytes; der Unterschied sind genau die Prüfeinheiten.
@@ -1593,7 +1842,16 @@ mod tests {
         assert_eq!(Block::hash_aus_teilen(&voll.header, &voll.rumpfbytes()), voll.hash());
         assert_eq!(kurz.gekuerzt(), kurz, "zweimal gekürzt ist einmal gekürzt");
         let (v, k) = (borsh::object_length(&voll).expect("l"), borsh::object_length(&kurz).expect("l"));
-        assert!(k + 2 * 7_000 + 3 * 4_600 < v, "gekürzt {k} Byte, voll {v} Byte");
+        // Je Transaktion fallen die beiden Unterschriften weg (die Schlüssel
+        // bleiben), je Stimme die ML-DSA-Unterschrift.
+        assert!(k + 2 * 4_700 + 3 * 4_600 < v, "gekürzt {k} Byte, voll {v} Byte");
+        // ⚑ Die Schlüssel bleiben in der gekürzten Transaktion, die Kennung ist
+        //   dieselbe.
+        assert_eq!(kurz.txs[0].zeuge.schluessel(), voll.txs[0].zeuge.schluessel());
+        assert!(kurz.txs[0].zeuge.schluessel().is_some());
+        assert_eq!(kurz.txs[0].kennung(), voll.txs[0].kennung());
+        assert_eq!(kurz.txs[0].gebuehrenbytes(), voll.txs[0].gebuehrenbytes());
+        assert!(kurz.txs[0].clone().pruefe(&test_hash(0)).is_err(), "eine gekürzte lässt sich nicht prüfen");
         // ⛔️ Gegenproben: Ein gekipptes Byte in einer ML-DSA-Unterschrift
         //   (Transaktion oder Zertifikat) ändert den Hash.
         let mut tx_gekippt = voll.clone();
@@ -1654,11 +1912,11 @@ mod tests {
         let fremd = burn(2, 1_000);
         let sig = |t: &Transaktion| match &t.zeuge {
             TxZeuge::Voll { signatur_pq, .. } => signatur_pq.clone(),
-            TxZeuge::Gekuerzt(_) => panic!("voll"),
+            _ => panic!("voll"),
         };
         let schl = |t: &Transaktion| match &t.zeuge {
             TxZeuge::Voll { pq, .. } => pq.clone(),
-            TxZeuge::Gekuerzt(_) => panic!("voll"),
+            _ => panic!("voll"),
         };
         let setze = |t: &mut Transaktion, k: myl_types::pq::MlDsaSchluessel, s: myl_types::pq::MlDsaSignatur| {
             if let TxZeuge::Voll { pq, signatur_pq, .. } = &mut t.zeuge {
@@ -1697,7 +1955,22 @@ mod tests {
         assert_eq!(kurz.gebuehrenbytes(), tx.gebuehrenbytes(), "die Gebühr hängt an der Form");
         assert_eq!(kurz.gebuehreneinheiten(), tx.gebuehreneinheiten());
         assert_eq!(kurz.absender_adresse(), tx.absender_adresse());
-        assert!(borsh::object_length(&kurz).expect("l") + 7_000 < borsh::object_length(&tx).expect("l"));
+        // Nonce 0: Die Schlüssel bleiben, die Unterschriften fallen weg; ab
+        // Nonce 1 fällt beides.
+        assert!(matches!(kurz.zeuge, TxZeuge::GekuerztMitSchluessel { .. }));
+        assert!(borsh::object_length(&kurz).expect("l") + 4_600 < borsh::object_length(&tx).expect("l"));
+        let spaeter = Transaktion::signiere(&netz(), &schluessel(1), 1, Anweisung::Burn { betrag: 1_000 }).expect("signieren");
+        assert!(matches!(spaeter.gekuerzt().zeuge, TxZeuge::Gekuerzt(_)));
+        assert_eq!(spaeter.gekuerzt().kennung(), spaeter.kennung());
+        assert!(borsh::object_length(&spaeter.gekuerzt()).expect("l") + 7_000 < borsh::object_length(&spaeter).expect("l"));
+        // ⛔️ Ein Konto aus Epoche 5 beginnt bei 5 · 2³²: Dessen erste behält
+        //   die Schlüssel, die nächste nicht (📌 Vorlauf vom 2026-12-09).
+        let boden = 5u64 << 32;
+        let erste = Transaktion::signiere(&netz(), &schluessel(1), boden, Anweisung::Burn { betrag: 1_000 }).expect("signieren");
+        let zweite = Transaktion::signiere(&netz(), &schluessel(1), boden + 1, Anweisung::Burn { betrag: 1_000 }).expect("signieren");
+        assert!(erste.ist_erste_des_kontos() && !zweite.ist_erste_des_kontos() && !spaeter.ist_erste_des_kontos());
+        assert!(matches!(erste.gekuerzt().zeuge, TxZeuge::GekuerztMitSchluessel { .. }));
+        assert!(matches!(zweite.gekuerzt().zeuge, TxZeuge::Gekuerzt(_)));
         assert_eq!(kurz.clone().pruefe(&netz()), Err(TransaktionsFehler::QuantensichereSignaturStimmtNicht));
         let aus = pruefe_alle(&[tx.clone(), kurz, burn(3, 5)], &netz());
         assert_eq!(aus.iter().map(Option::is_some).collect::<Vec<_>>(), vec![true, false, true]);

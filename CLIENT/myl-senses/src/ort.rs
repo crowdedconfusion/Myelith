@@ -42,7 +42,11 @@ pub fn ist_wurzel(p: &Path) -> bool {
 
 /// Von hier aufwaerts suchen, bis die Marke auftaucht.
 pub fn aufwaerts(anfang: PathBuf) -> Option<PathBuf> {
-    let mut p = anfang;
+    // ⚑ Aufgeloest (2026-12-08): Ein Pfad mit `..` ging sonst Zeichen fuer
+    // Zeichen nach oben und fand ueber `Klon/../Nachbar` die Marke des Klons,
+    // obwohl der Anfang ausserhalb liegt (Probe `ohne_marke_gibt_es_keine_wurzel`
+    // mit `TMPDIR=Klon/../Temporaer`).
+    let mut p = std::fs::canonicalize(&anfang).unwrap_or(anfang);
     loop {
         if ist_wurzel(&p) {
             return Some(p);

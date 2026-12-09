@@ -1553,6 +1553,8 @@ fn der_trainingsplan_entsteht_und_wird_vermerkt() {
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
         nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
+        nonce[w as usize] += 1;
     }
     k.baue_block();
     assert_eq!(k.zustand().miner.len(), 12, "die Anmeldungen kamen nicht an");
@@ -1724,6 +1726,8 @@ fn ein_bestellter_pod_reicht_sein_trainingssegment_ein() {
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
         nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
+        nonce[w as usize] += 1;
     }
     k.baue_block();
     for _ in 0..(3 * BLOECKE_JE_EPOCHE) {
@@ -1858,6 +1862,8 @@ fn ein_einiges_paar_bewegt_das_modell_und_wird_bezahlt() {
         );
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
+        nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
         nonce[w as usize] += 1;
     }
     // Auszahlungskonten, sonst gilt „ohne Eintrag kein Anteil".
@@ -2068,11 +2074,11 @@ fn ein_burn_ueber_dem_deckel_verbrennt_nichts() {
     assert_eq!(k.zustand().burn_epoche, BURN_DECKEL_AB, "die Epoche ist ausgeschöpft");
 }
 
-/// ⚑ **Der Preis sieht die Nachfrage über die Epochengrenze**: Wer so
-/// viele Credits kauft, wie die Pods in einer Epoche Pässe rechnen, hebt
-/// ihn (Auslastung 1 über dem Ziel 0,8); dieselbe Kette mit dem halben
-/// Kauf oder ohne Käufe senkt ihn. 📌 Fund 714: Vor der Umrechnung sah
-/// der Preis diesen Kauf als ein Millionstel und fiel.
+/// ⚑ **Der Preis sieht die Nachfrage über die Epochengrenze**: Wer doppelt
+/// so viele Credits kauft, wie die Pods in einer Epoche Pässe rechnen, hebt
+/// ihn über den Zuschlag; je mehr gekauft wird, desto höher liegt er, und
+/// ohne Käufe fällt er. 📌 Fund 714: Vor der Umrechnung sah der Preis
+/// diesen Kauf als ein Millionstel und fiel.
 #[test]
 fn die_gekauften_credits_heben_den_preis() {
     use myl_types::miner::HardwareClass;
@@ -2095,6 +2101,7 @@ fn die_gekauften_credits_heben_den_preis() {
                 .expect("signieren"),
             );
             k.aufnehmen(probezusage(w, EpochId(1), 1));
+            k.aufnehmen(probeeinsatz(w, 2));
         }
         k.baue_block();
         while k.zustand().epoch.0 < 3 {
@@ -2106,20 +2113,30 @@ fn die_gekauften_credits_heben_den_preis() {
             let paesse = (kapazitaet / myl_tokenomics::VTFE_UNITS_PER_TFE) * teil / 2;
             let menge = paesse.saturating_mul(k.zustand().credit_price);
             k.zustand.account_mut(&probekonto(0)).balance = menge.saturating_mul(2);
-            k.aufnehmen(burn_nr(0, menge, 2));
+            k.aufnehmen(burn_nr(0, menge, 3));
         }
         k.baue_block();
-        let vor = k.zustand().credit_preis_fein;
+        // Der abgerechnete Preis in Feinauflösung: max(Basis, Untergrenze)
+        // mal Zuschlag.
+        let preis = |z: &LedgerState| {
+            ((z.credit_preis_fein.max(z.preisbildung.untergrenze_fein) as i128 * z.preisbildung.zuschlag.max(1 << 16) as i128) >> 16) as i64
+        };
+        let vor = preis(k.zustand());
         while k.zustand().epoch.0 < 4 {
             k.baue_block();
         }
-        (vor, k.zustand().credit_preis_fein)
+        (vor, preis(k.zustand()))
     };
-    let (vor, mit) = lauf(2);
-    assert!(mit > vor, "volle Nachfrage muss den Preis heben: {vor} zu {mit}");
-    let (vor, halb) = lauf(1);
-    assert!(halb < vor, "Gegenprobe: die halbe Kapazität liegt unter dem Ziel: {vor} zu {halb}");
+    // ⚑ Seit dem 2026-12-09 geglättet: Nach drei leeren Epochen hebt eine
+    //   volle die Basis noch nicht (ū 0,55), aber mehr Nachfrage ergibt
+    //   immer den höheren Preis, und doppelte hebt ihn über den Zuschlag
+    //   sofort.
+    let (vor, doppelt) = lauf(4);
+    assert!(doppelt > vor, "doppelte Nachfrage muss den Preis heben: {vor} zu {doppelt}");
+    let (_, mit) = lauf(2);
+    let (_, halb) = lauf(1);
     let (vor, ohne) = lauf(0);
+    assert!(doppelt > mit && mit > halb && halb > ohne, "mehr Nachfrage, hoeherer Preis: {doppelt} {mit} {halb} {ohne}");
     assert!(ohne < vor, "Gegenprobe: ohne Käufe faellt er: {vor} zu {ohne}");
 }
 
@@ -2143,6 +2160,7 @@ fn probekette_mit_pods() -> Kette {
             .expect("signieren"),
         );
         k.aufnehmen(probezusage(w, EpochId(1), 1));
+        k.aufnehmen(probeeinsatz(w, 2));
     }
     k.baue_block();
     while k.zustand().epoch.0 < 3 {
@@ -2235,12 +2253,15 @@ fn ein_einzelner_kunde_hebt_den_preis_nur_leicht() {
     // Blöcken je Epoche (seit dem 2026-12-07) dieselbe Dauer mit 2,4 s.
     let u = preis_auslastung(0, verbraucht, 2 * kapazitaet_je_pod(netz, 2_400));
     assert!(u > skala * 9 / 10 && u < skala, "Auslastung {u}");
-    let (neu, _) = credit_preis_naechster(fein, u);
+    let g = myl_ledger::state::Preisbildung::genesis();
+    let neu = credit_preis_schritt(fein, g, u, None).preis_fein();
     assert!(neu > fein && neu < fein / 100 * 104, "Schritt {} Prozent", (neu - fein) * 100 / fein);
     let alt = preis_auslastung(0, verbraucht, 2 * Kette::pod_kapazitaet_vtfe());
     assert_eq!(alt, CREDIT_PREIS_AUSLASTUNG_HOECHSTENS, "Gegenprobe: der Deckel");
-    let (am_deckel, _) = credit_preis_naechster(fein, alt);
-    assert!(am_deckel > fein / 100 * 121, "Gegenprobe: {} Prozent", (am_deckel - fein) * 100 / fein);
+    // ⚑ Seit dem 2026-12-09 am Deckel der Zuschlag √2, nicht mehr +22 % je
+    //   Epoche ohne Ende.
+    let am_deckel = credit_preis_schritt(fein, g, alt, None).preis_fein();
+    assert!(am_deckel > fein / 100 * 140 && am_deckel < fein / 100 * 146, "Gegenprobe: {} Prozent", (am_deckel - fein) * 100 / fein);
 }
 
 /// Fund 714: Ein Credit ist ein Pass, also 10⁶ vTFE-Einheiten.
@@ -2611,6 +2632,7 @@ fn die_reserve_vertritt_eine_position() {
     for w in 0..6u8 {
         k.aufnehmen(probeanmeldung(w));
         k.aufnehmen(probezusage(w, EpochId(1), 1));
+        k.aufnehmen(probeeinsatz(w, 2));
     }
     k.baue_block();
     while k.zustand().epoch.0 < 3 {
@@ -2911,26 +2933,32 @@ fn ein_pod_allein_wird_zurueckgehalten_und_voll_gezogen() {
     assert_eq!(viel.len() as u32, Kette::VOLL_GEZOGEN_HOECHSTENS, "gedeckelt");
 }
 
-/// ⚑ **Der Credit-Preis folgt der Auslastung** (Whitepaper 5.4, κ = 1/6,
-/// u* = 0,8): ohne Nachfrage ein Achtel weniger, bei voller Auslastung
-/// rund 3,4 % mehr, am Ziel gleich; nie unter 1.
+/// ⚑ **Der Credit-Preis folgt der Auslastung** (Festlegung vom
+/// 2026-12-09): ohne Nachfrage ein wenig weniger, am Ziel gleich, bei
+/// doppelter Nachfrage der Zuschlag √2; ohne Kosten der Miner nach tausend
+/// leeren Epochen 1, mit Kosten nie darunter.
 #[test]
 fn der_credit_preis_folgt_der_auslastung() {
     let voll = myl_types::auslastung::AUSLASTUNG_SKALA;
     let p = 100i64 << 32;
-    let (_, ohne) = credit_preis_naechster(p, 0);
-    assert!((87..=88).contains(&ohne), "ohne Nachfrage: {ohne}");
-    let (_, hoch) = credit_preis_naechster(p, voll);
-    assert!((103..=104).contains(&hoch), "voll: {hoch}");
-    let (_, ziel) = credit_preis_naechster(p, CREDIT_PREIS_ZIEL);
-    assert!((99..=101).contains(&ziel), "am Ziel: {ziel}");
-    // Tausend Epochen ohne Nachfrage: unten begrenzt, abgerechnet 1.
-    let mut f = p;
+    let g = myl_ledger::state::Preisbildung::genesis();
+    let preis = |u: i64| credit_preis_schritt(p, g, u, None).preis_fein();
+    assert!(preis(0) < p && preis(0) > p / 100 * 99, "ohne Nachfrage: {}", preis(0) >> 32);
+    assert!((preis(CREDIT_PREIS_ZIEL) - p).abs() < p / 10_000, "am Ziel: {}", preis(CREDIT_PREIS_ZIEL) >> 32);
+    let doppelt = credit_preis_abgerechnet(preis(2 * voll));
+    assert!((140..=144).contains(&doppelt), "doppelt: {doppelt}");
+    // Tausend Epochen ohne Nachfrage: ohne Kosten unten 1, mit Kosten dort.
+    let (mut basis, mut stand) = (p, g);
+    let (mut mit_basis, mut mit_stand) = (p, g);
     for _ in 0..1_000 {
-        f = credit_preis_naechster(f, 0).0;
+        let s = credit_preis_schritt(basis, stand, 0, None);
+        (basis, stand) = (s.basis_fein, myl_ledger::state::Preisbildung { auslastung_mittel: s.mittel, zuschlag: s.zuschlag, untergrenze_fein: s.untergrenze_fein });
+        let s = credit_preis_schritt(mit_basis, mit_stand, 0, Some(30 << 32));
+        (mit_basis, mit_stand) = (s.basis_fein, myl_ledger::state::Preisbildung { auslastung_mittel: s.mittel, zuschlag: s.zuschlag, untergrenze_fein: s.untergrenze_fein });
     }
-    assert!(f >= myl_tokenomics::PREIS_UNTERGRENZE_VORGABE);
-    assert_eq!(credit_preis_naechster(f, 0).1, 1, "nie null");
+    assert!(basis >= myl_tokenomics::PREIS_UNTERGRENZE_VORGABE);
+    assert_eq!(credit_preis_abgerechnet(credit_preis_schritt(basis, stand, 0, None).preis_fein()), 1, "nie null");
+    assert_eq!(credit_preis_abgerechnet(credit_preis_schritt(mit_basis, mit_stand, 0, Some(30 << 32)).preis_fein()), 30, "nie unter den Kosten");
 }
 
 /// Abgerechnet wird zur nächsten geraden Zahl gerundet, mindestens 1.
@@ -2951,14 +2979,19 @@ fn der_credit_preis_rundet_zur_geraden_zahl() {
 #[test]
 fn ein_kleiner_credit_preis_bleibt_beweglich() {
     let voll = myl_types::auslastung::AUSLASTUNG_SKALA;
-    let (mut fein, mut ganz) = (4i64 << 32, 4u64);
+    let weiter = |basis: i64, stand: myl_ledger::state::Preisbildung| {
+        let s = credit_preis_schritt(basis, stand, voll, None);
+        (s.basis_fein, myl_ledger::state::Preisbildung { auslastung_mittel: s.mittel, zuschlag: s.zuschlag, untergrenze_fein: s.untergrenze_fein }, credit_preis_abgerechnet(s.preis_fein()))
+    };
+    let (mut fein, mut stand, mut ganz) = (4i64 << 32, myl_ledger::state::Preisbildung::genesis(), 4u64);
     for _ in 0..60 {
-        (fein, ganz) = credit_preis_naechster(fein, voll);
+        (fein, stand, ganz) = weiter(fein, stand);
     }
-    assert!(ganz >= 20, "mit Feinauflösung: {ganz}");
-    let mut nur_ganz = 4u64;
+    assert!(ganz >= 5, "mit Feinauflösung: {ganz}");
+    let (mut nur_ganz, mut stand) = (4u64, myl_ledger::state::Preisbildung::genesis());
     for _ in 0..60 {
-        nur_ganz = credit_preis_naechster((nur_ganz as i64) << 32, voll).1;
+        let (_, s, g) = weiter((nur_ganz as i64) << 32, stand);
+        (nur_ganz, stand) = (g, s);
     }
     assert_eq!(nur_ganz, 4, "ganzzahlig steht er");
 }
@@ -2973,8 +3006,11 @@ fn der_epochenwechsel_schreibt_den_credit_preis_fort() {
         k.baue_block();
     }
     let z = k.zustand();
-    assert!(z.credit_price < PROBE_CREDIT_PREIS, "{}", z.credit_price);
-    assert_eq!(credit_preis_naechster(PROBE_CREDIT_PREIS as i64 * (1 << 32), 0).0, z.credit_preis_fein);
+    assert!(z.credit_price <= PROBE_CREDIT_PREIS, "{}", z.credit_price);
+    assert!(z.credit_preis_fein < PROBE_CREDIT_PREIS as i64 * (1 << 32));
+    let s = credit_preis_schritt(PROBE_CREDIT_PREIS as i64 * (1 << 32), myl_ledger::state::Preisbildung::genesis(), 0, kosten_median_fein(z, 0));
+    assert_eq!(s.basis_fein, z.credit_preis_fein);
+    assert_eq!(z.preisbildung.zuschlag, s.zuschlag);
 }
 
 /// ⚑ **Ein Block trägt höchstens das Doppelte des Ziels in
@@ -3145,6 +3181,8 @@ fn kette_mit_pod(vtfe: u64, segmente: u32) -> (Kette, myl_types::PoIBundle, u8, 
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
         nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
+        nonce[w as usize] += 1;
     }
     k.baue_block();
     assert_eq!(k.zustand().miner.len(), 6, "die Anmeldungen kamen nicht an");
@@ -3183,19 +3221,25 @@ fn kette_mit_pod(vtfe: u64, segmente: u32) -> (Kette, myl_types::PoIBundle, u8, 
 fn die_entlohnung_rechnet_auch_der_zustandslose_folger_nach() {
     use myl_types::miner::HardwareClass;
     let mut k = Kette::probestand();
+    // ⚑ Seit der Einsatzsperre (2026-12-09) haben die Miner Einsatz, und ab
+    //   Epoche 3 trägt der Satz aus dem Zustand die Erzeugung; der Erzeuger
+    //   ist deshalb einer von ihnen.
+    k.erzeugerschluessel_setzen(crate::schluessel::Konsensschluessel::des_probekontos(0));
     let mut folger = Kette::probestand();
     let eigene: Vec<Address> = (0..6u8).map(probekonto).collect();
     folger.zustandslos_machen(&eigene);
     let weiter = |k: &mut Kette, folger: &mut Kette| {
         let b = k.baue_block();
         let z: myl_ledger::state::Zeuge = borsh::from_slice(&k.eigener_zeuge(&b.hash()).expect("bereitgehalten")).expect("lesbar");
-        folger.uebernimm_mit_zeuge(&b, &z).expect("trägt");
+        folger.uebernimm_mit_zeuge(&b, &z).unwrap_or_else(|e| panic!("trägt nicht bei Höhe {} (Epoche {}): {e:?}", b.header.height, b.header.epoch));
     };
     let mut nonce = [0u64; 6];
     for w in 0..6u8 {
         k.aufnehmen(anmeldung(w, HardwareClass::MediumGpu));
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
+        nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
         nonce[w as usize] += 1;
         // Ohne Auszahlungskonto kein Anteil.
         k.aufnehmen(
@@ -4391,6 +4435,50 @@ fn ohne_zertifikat_wird_ein_block_angenommen() {
     assert!(leser.uebernimm(&block).is_ok());
 }
 
+/// ⚑ **Zwölf Miner, eine Zwillingsgruppe: Die Checker kommen aus der
+/// Reserve des anderen Pods** (F18, 2026-12-09). Zwei Pods zu je vier
+/// Positionen und zwei in Reserve fassen alle zwölf; vorher gab es dann
+/// weder Kandidaten noch Ersatz, und keine Ziehung bekam einen Checker.
+#[test]
+fn ohne_zweite_gruppe_pruefen_die_reserven_des_anderen_pods() {
+    use myl_types::miner::HardwareClass;
+    use myl_types::node_metadata::GeoRegion;
+
+    let mut k = Kette::probestand();
+    for w in 0..12u8 {
+        let geheim = myl_types::pq::Schluesselbund::probe(w.wrapping_add(1));
+        let oeffentlich = geheim.doppelschluessel().expect("Schlüssel");
+        let kennung = myl_types::ids::MinerId::aus_schluessel(&oeffentlich.kennschluessel());
+        myl_ledger::transitions::miner_anmelden(
+            k.zustand_mut(),
+            &myl_types::ids::Address::new(*kennung.as_bytes()),
+            &kennung,
+            HardwareClass::MediumGpu,
+            GeoRegion::Europe,
+            oeffentlich,
+            myl_types::latency_attest::PeerIdBytes([0; 32]),
+        )
+        .expect("Anmeldung");
+        zusage_direkt(&mut k, kennung);
+    }
+    let z = Kette::zuteilung_der_laufenden_epoche(k.zustand());
+    assert_eq!(z.pods.len(), 2, "zwei Pods");
+    assert!(z.ohne_pod.is_empty(), "alle zwölf stehen in den Pods");
+    assert_eq!(myl_scheduler::zwillingsgruppen(&z.pods).len(), 1, "eine Gruppe");
+    let (kandidaten, ersatz, _) = Kette::pruefkandidaten(k.zustand(), 0);
+    assert!(kandidaten.is_empty());
+    assert_eq!(ersatz.len(), 2);
+    for p in &z.pods {
+        let kennung = myl_types::pod_kennung(0, p.pod_index);
+        let (_, liste) = ersatz.iter().find(|(q, _)| *q == kennung).expect("Ersatz je Pod");
+        let anderer = z.pods.iter().find(|q| q.pod_index != p.pod_index).expect("der andere Pod");
+        let reserve: Vec<_> = anderer.reserve.iter().map(|m| m.miner_id).collect();
+        assert_eq!(liste, &reserve, "die Reserve des anderen Pods");
+        assert!(liste.iter().all(|m| p.mitglieder().all(|x| x.miner_id != *m)), "niemand prüft den eigenen Pod");
+        let pruefer = myl_ledger::pruefung::pruefer_waehlen(liste, 0, &kennung, 0, myl_ledger::pruefung::PRUEFER_JE_ZIEHUNG);
+        assert_eq!(pruefer.len(), myl_ledger::pruefung::PRUEFER_JE_ZIEHUNG, "jede Ziehung bekommt ihre Checker");
+    }
+}
 
 /// ⚑ **Die Zuteilung steht schon während ihrer Epoche fest**
 /// (Fund 143).
@@ -4583,6 +4671,8 @@ fn bezeugte_arbeit_erreicht_ein_konto() {
         );
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
+        nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
         nonce[w as usize] += 1;
     }
     // Und Brennstoff für die Prägung.
@@ -4858,6 +4948,8 @@ fn ein_checker_ohne_pod_legt_fest_deckt_auf_und_wird_bezahlt() {
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
         nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
+        nonce[w as usize] += 1;
     }
     // Und Brennstoff für die Prägung.
     k.aufnehmen(burn_nr(0, 5_000_000, nonce[0]));
@@ -5090,6 +5182,8 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
             senden(&mut k, &mut nonce, w, anmelden);
             k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
             nonce[w as usize] += 1;
+            k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
+            nonce[w as usize] += 1;
         }
         senden(&mut k, &mut nonce, 0, Anweisung::Burn { betrag: 5_000_000 });
         folger.uebernimm(&k.baue_block()).expect("der Folger nimmt den Block");
@@ -5097,6 +5191,10 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
             zusage_direkt(&mut k, kennung(w));
             zusage_direkt(&mut folger, kennung(w));
             senden(&mut k, &mut nonce, w, Anweisung::AuszahlungskontoEintragen { kennung: kennung(w), konto: kaltes_konto(w) });
+            // ⚑ Die direkt angemeldeten mit Einsatz (Einsatzsperre, 2026-12-09).
+            if w >= PROBEKONTEN {
+                senden(&mut k, &mut nonce, w, Anweisung::EinsatzHinterlegen { betrag: 600_000 });
+            }
         }
         folger.uebernimm(&k.baue_block()).expect("der Folger nimmt den Block");
         assert_eq!(k.zustand().auszahlung.len(), N as usize, "die Auszahlungskonten kamen nicht an");
@@ -5207,7 +5305,7 @@ fn eine_fehlende_sitzung_wird_nachgerechnet_und_dann_bezahlt() {
             folger.uebernimm(&k.baue_block()).expect("der Folger nimmt den Block");
         }
         let nachher = stand(&k);
-        assert!(nachher[w_b] > vorher[w_b] + probe, "die gleichen Sitzungen wurden nach ihrer Zahlung nicht bezahlt");
+        assert!(nachher[w_b] > vorher[w_b] + probe, "die gleichen Sitzungen wurden nach ihrer Zahlung nicht bezahlt: {} -> {} (Prägung {probe}), alle {vorher:?} -> {nachher:?}", vorher[w_b], nachher[w_b]);
         assert!(k.zustand().getrennt.gebunden.is_empty());
         assert_eq!(folger.zustandswurzel(), k.zustandswurzel(), "der Folger weicht ab");
         assert_eq!(k.zustand().vorbehalte.iter().any(|x| x.pflicht == Some(9)), !frei, "bezahlt ist vergessen, gesperrt bleibt");
@@ -5267,6 +5365,8 @@ fn ein_streitfall_schlachtet_den_beschuldigten_und_zahlt_dem_anfechter_kopfgeld(
         );
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
+        nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
         nonce[w as usize] += 1;
     }
     // Und Brennstoff für die Prägung.
@@ -5512,6 +5612,8 @@ fn ein_buendel_ohne_gueltige_unterschrift_zahlt_nichts_aus() {
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
         nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
+        nonce[w as usize] += 1;
     }
     k.aufnehmen(burn_nr(0, 5_000_000, nonce[0]));
     nonce[0] += 1;
@@ -5627,6 +5729,8 @@ fn ein_buendel_mit_erfundener_kennung_zahlt_nichts_aus() {
         );
         nonce[w as usize] += 1;
         k.aufnehmen(probezusage(w, EpochId(1), nonce[w as usize]));
+        nonce[w as usize] += 1;
+        k.aufnehmen(probeeinsatz(w, nonce[w as usize]));
         nonce[w as usize] += 1;
     }
     k.aufnehmen(burn_nr(0, 5_000_000, nonce[0]));
@@ -6166,4 +6270,79 @@ fn der_grundpreis_rechnet_in_tausendsteln() {
     let f = grundpreis_bruch(600);
     assert_eq!(grundpreis_aus(f / 100, f, boden), 1_010, "ein Hundertstel F: ein Prozent");
     assert!(grundpreis_aus(f / 1_000, f, boden) > boden, "schon ein Tausendstel F hebt ihn");
+}
+
+// --- CONSENSUS 9.4: die Schlüssel im Konto ---
+
+fn bekannt_nr(wer: u8, nonce: u64) -> Transaktion {
+    Transaktion::signiere_bekannt_mit_grenze(&Kette::startwert(), &probeschluessel(wer), nonce, u64::MAX, Anweisung::Burn { betrag: 7 })
+        .expect("signieren")
+}
+
+/// ⚑ **Die erste volle Transaktion legt die Schlüssel ins Konto, danach gilt
+/// die Form ohne Schlüssel**; vorher bewegt sie nichts und verbraucht keine
+/// Nummer. Erzeuger und Übernehmer kommen zum selben Zustand.
+#[test]
+fn die_schluessel_kommen_mit_der_ersten_vollen_ins_konto() {
+    let mut k = Kette::probestand();
+    let mut folger = Kette::probestand();
+    let wer = probekonto(3);
+    assert!(k.konto(&wer).schluessel.is_none());
+
+    // Zu früh: ohne Schlüssel im Konto wirkt sie nicht (ein anderes Konto,
+    // denn was scheitert, wartet im Mempool weiter auf seiner Nummer).
+    let frueh = probekonto(5);
+    assert!(k.aufnehmen(bekannt_nr(5, 0)));
+    let b = k.baue_block();
+    folger.uebernimm(&b).expect("anschliessen");
+    assert_eq!(k.konto(&frueh).nonce, 0, "keine Nummer verbraucht");
+    assert!(k.konto(&frueh).schluessel.is_none());
+
+    assert!(k.aufnehmen(burn_nr(3, 5, 0)));
+    let b = k.baue_block();
+    folger.uebernimm(&b).expect("anschliessen");
+    let s = k.konto(&wer).schluessel.expect("Schluessel im Konto");
+    assert_eq!(s, probeschluessel(3).doppelschluessel().expect("Schluessel"));
+
+    let vorher = k.konto(&wer).balance;
+    let tx = bekannt_nr(3, 1);
+    let g = gebuehr(&tx);
+    assert!(g < gebuehr(&burn_nr(3, 7, 1)), "die kurze Form kostet weniger");
+    k.aufnehmen(tx);
+    let b = k.baue_block();
+    folger.uebernimm(&b).expect("anschliessen");
+    assert_eq!(k.konto(&wer).nonce, 2, "die bekannte gilt");
+    assert_eq!(k.konto(&wer).balance, vorher - 7 - g);
+    assert_eq!(k.zustandswurzel(), folger.zustandswurzel());
+
+    // Die Schlüssel eines anderen Kontos tragen nicht.
+    let mut fremd = bekannt_nr(4, 2);
+    fremd.absender = wer;
+    k.aufnehmen(fremd);
+    k.baue_block();
+    assert_eq!(k.konto(&wer).nonce, 2);
+}
+
+/// ⚑ **Auch der zustandslose Folger prüft gegen die Schlüssel im Konto**
+/// (CONSENSUS 9.4): Der Zeuge trägt das Konto samt Schlüsseln, für die
+/// gültige wie für die zu frühe Transaktion ohne Schlüssel, und er kommt zur
+/// selben Wurzel.
+#[test]
+fn der_zustandslose_folger_kennt_die_schluessel_aus_dem_zeugen() {
+    let mut erzeuger = Kette::probestand();
+    let mut folger = Kette::probestand();
+    folger.zustandslos_machen(&[probekonto(3)]);
+    let zeuge_von = |k: &Kette, b: &Block| -> myl_ledger::state::Zeuge {
+        borsh::from_slice(&k.eigener_zeuge(&b.hash()).expect("bereitgehalten")).expect("lesbar")
+    };
+    erzeuger.aufnehmen(burn_nr(3, 5, 0));
+    let b = erzeuger.baue_block();
+    folger.uebernimm_mit_zeuge(&b, &zeuge_von(&erzeuger, &b)).expect("traegt");
+    assert!(erzeuger.aufnehmen(bekannt_nr(3, 1)));
+    assert!(erzeuger.aufnehmen(bekannt_nr(5, 0)));
+    let b = erzeuger.baue_block();
+    assert_eq!(b.txs.len(), 1, "nur die mit Schluesseln im Konto");
+    folger.uebernimm_mit_zeuge(&b, &zeuge_von(&erzeuger, &b)).expect("traegt");
+    assert_eq!(folger.zustandswurzel(), erzeuger.zustandswurzel());
+    assert_eq!(erzeuger.konto(&probekonto(3)).nonce, 2);
 }

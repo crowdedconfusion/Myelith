@@ -52,7 +52,7 @@ use crate::wechsel::{Wechselbeleg, WECHSELBELEGE_BEHALTEN};
 /// Mitglied 2 592 Byte mehr. Verweise vervielfachen das nicht (der Schluessel
 /// ist geteilt, siehe `MITGLIED_BYTES`), aber ein **erster ganzer Satz**
 /// passt nur bis rund 1 500 Mitglieder in eine Antwort von 4 MiB. Groessere
-/// Saetze brauchen eine Uebergabe in Stuecken; noch nicht gebaut.
+/// Saetze kommen seit dem 2026-12-08 in Stuecken ([`crate::teilweise`]).
 pub const ENTFALTET_HOECHSTENS: u64 = 64 << 20;
 
 /// ⛔️ So viele Belege hoechstens in einer Folge: mehr haelt kein Knoten.
@@ -464,6 +464,13 @@ fn entfalten_mit_deckel(f: &Belegfolge, deckel: u64) -> Result<Vec<Wechselbeleg>
     Ok(aus)
 }
 
+/// Für die Proben der Übergabe in Stücken: eine Folge mit einem Satz aus `n`
+/// Mitgliedern.
+#[cfg(test)]
+pub(crate) fn probe_folge_gross(n: u32) -> Belegfolge {
+    tests::probe_gross(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,6 +655,13 @@ mod tests {
     /// 2 000 nicht mehr. Erreicht ein Satz 1 000 Mitglieder, ist die
     /// Uebergabe in Stuecken faellig; faellt diese Probe, hat sich
     /// das Mass verschoben.
+    /// Eine Folge mit einem Beleg, der zwei ganze Sätze aus `n` Mitgliedern
+    /// trägt (für die Übergabe in Stücken, [`crate::teilweise`]).
+    pub(super) fn probe_gross(n: u32) -> Belegfolge {
+        let s = gross(n, 1);
+        falten(&[beleg(1, &[1, 2, 3], Some(s.clone()), Some(s))])
+    }
+
     #[test]
     fn ein_ganzer_satz_passt_bis_tausend_mitglieder() {
         let groesse = |n: u32| {

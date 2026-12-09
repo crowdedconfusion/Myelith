@@ -1,7 +1,7 @@
 # COMPUTE_PIPELINE: das Rechnen im Netz (`myl-pod`, `myl-dispatcher`)
 
-> **Version:** 0.86.1 (`myl-pod` 0.77.1, `myl-dispatcher` 0.11.3)
-> **Datum:** 2026-12-07
+> **Version:** 0.86.2 (`myl-pod` 0.77.2, `myl-dispatcher` 0.11.3)
+> **Datum:** 2026-12-08
 > **Status:** In Gebrauch: der Shard (`myl-shard`) rechnet seinen
 > Ebenenbereich, ein Koordinator schickt mehrere Sitzungen zugleich durch
 > die Pipeline, der KV-Cache bleibt bei seiner Sitzung, Ausfälle werden aus
@@ -104,6 +104,11 @@ COMPUTE_PIPELINE/
 ```
 
 ## Changelog
+
+### v0.86.2 (2026-12-08): Der Rand vor dem Wechsel in SHARED_TYPES (`myl-pod` 0.77.2)
+
+- `einreichen_ab`, `EINREICHEN_RAND_DREISSIGSTEL` und `EINREICHEN_RAND_MS` liegen jetzt in `myl_types::freigabe` und werden von `podwerk` weitergeführt: Der Knoten rechnet daraus den Annahmeschluss (D5 Teil 3, 120 s vor dem Buchschluss), und beide sollen denselben Buchschluss sehen.
+- `trainingswerk::Werkfehler` (ein Alias ohne Nutzer) entfernt.
 
 ### v0.86.1 (2026-12-07): Ein Stapel ohne Ergebnis je Nachricht gilt als gescheitert (`myl-pod` 0.77.1)
 

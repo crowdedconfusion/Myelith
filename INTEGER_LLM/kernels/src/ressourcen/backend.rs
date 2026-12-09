@@ -125,15 +125,3 @@ pub trait Backend {
         out_frac: &[u8],
     );
 }
-
-/// Metadaten fuer ein validiertes Backend.
-#[derive(Debug, Clone)]
-pub struct BackendCertification {
-    pub backend_name: String,
-    pub hardware_family: String,
-    pub feature_tag: String,
-    pub theta_v_hash: String,
-    pub golden_vector_hash: String,
-    pub validated_at: String,  // ISO 8601
-    pub test_suite_version: String,
-}

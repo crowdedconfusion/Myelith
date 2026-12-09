@@ -89,7 +89,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 ///
 /// ⚑ **`v2` seit dem 2026-10-21**: Der signierte Kern trägt jetzt die
 /// Modelle. Eine Unterschrift über den alten Kern gilt nie für den neuen.
-pub const DST_KAPAZITAETSZUSAGE: &[u8] = b"MYELITH_KAPAZITAETSZUSAGE_v2";
+/// ⚑ **`v3` seit dem 2026-12-09**: dazu die Kosten je Credit.
+pub const DST_KAPAZITAETSZUSAGE: &[u8] = b"MYELITH_KAPAZITAETSZUSAGE_v3";
 
 /// Höchstens so viele Modelle in einer Zusage (gegen aufgeblähte Blöcke).
 pub const MODELLE_HOECHSTENS: usize = 8;
@@ -143,6 +144,12 @@ pub struct Kapazitaetszusage {
     pub speicher_bytes: u64,
     /// Je Modell der Netzliste, was er rechnen kann (seit dem 2026-10-21).
     pub modelle: Vec<Modellzusage>,
+    /// ⚑ **Seine Kosten je Credit**, in Kleinstbeträgen (Festlegung des
+    /// Projektinhabers vom 2026-12-09): was ihn der Betrieb seiner Hardware
+    /// für einen Vorwärtspass kostet. Der nach Kapazität gewichtete Median
+    /// aller ist die Untergrenze des Credit-Preises. Null: keine Kosten
+    /// genannt, zählt als null.
+    pub kosten_je_credit: u64,
     /// Unterschrift des Halters in der Rolle [`Rolle::Store`].
     pub signature: BlsSignature,
 }
@@ -189,8 +196,15 @@ impl Kapazitaetszusage {
             ab_epoche,
             speicher_bytes,
             modelle: Vec::new(),
+            kosten_je_credit: 0,
             signature: BlsSignature([0u8; crate::bls::BLS_SIG_LEN]),
         }
+    }
+
+    /// Mit den Kosten je Credit; vor dem Unterschreiben.
+    pub fn mit_kosten(mut self, kosten_je_credit: u64) -> Self {
+        self.kosten_je_credit = kosten_je_credit;
+        self
     }
 
     /// Mit einem Modell mehr; vor dem Unterschreiben.
@@ -209,7 +223,7 @@ impl Kapazitaetszusage {
     /// Trennstring, Rollenbyte, dann der Kern. **Die Rolle wird
     /// mitsigniert**, damit eine Zusage in keiner anderen Rolle gilt.
     pub fn signierbotschaft(&self) -> Vec<u8> {
-        let kern = (self.halter, self.ab_epoche, self.speicher_bytes, &self.modelle);
+        let kern = (self.halter, self.ab_epoche, self.speicher_bytes, &self.modelle, self.kosten_je_credit);
         let rumpf = borsh::to_vec(&kern).expect("feste Feldbreiten sind stets serialisierbar");
         let mut msg =
             Vec::with_capacity(DST_KAPAZITAETSZUSAGE.len() + 1 + rumpf.len());
@@ -321,6 +335,20 @@ mod tests {
 
     fn modell(n: u8) -> Modellzusage {
         Modellzusage { abdruck: [n; 32], ebenen_hoechstens: 20, ebenenzeit_us: 900, gehalten: None }
+    }
+
+    /// ⚑ **Die Kosten sind unterschrieben** (2026-12-09): Wer sie
+    /// nachträglich ändert, etwa um die Untergrenze des Preises zu heben,
+    /// bricht die Unterschrift.
+    #[test]
+    fn nachtraeglich_geaenderte_kosten_brechen_die_unterschrift() {
+        let sk = schluessel(9);
+        let pk = crate::pq::Kennschluessel::probe(sk.public_key().expect("pk"));
+        let mut z = Kapazitaetszusage::neu(MinerId::aus_schluessel(&pk), EpochId(3), 4096).mit_kosten(40);
+        z.signiere(&sk).expect("signieren");
+        assert_eq!(z.pruefen(&pk, EpochId(2)), Ok(()));
+        z.kosten_je_credit = 4_000;
+        assert_eq!(z.pruefen(&pk, EpochId(2)), Err(Zusagefehler::Unterschrift));
     }
 
     /// ⚑ **Die Modelle sind unterschrieben** (2026-10-21): Wer nachträglich

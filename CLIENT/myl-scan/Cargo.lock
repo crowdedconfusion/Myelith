@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.93.1"
+version = "0.94.0"
 dependencies = [
  "itertools 0.13.0",
  "objc2",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "myl-senses"
-version = "0.47.1"
+version = "0.47.2"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",

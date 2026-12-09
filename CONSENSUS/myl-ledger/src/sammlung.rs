@@ -328,11 +328,6 @@ impl<K: Ord + Clone, V: Clone> Sammlung<K, V> {
         std::mem::take(&mut self.geaendert)
     }
 
-    /// Alle Schlüssel gelten als geändert (für den ersten Bau des Baums).
-    pub fn alle_als_geaendert(&mut self) {
-        self.geaendert = self.inhalt.keys().cloned().collect();
-    }
-
     /// ⚑ **Beginnt die Aufzeichnung** (beim Erzeuger, vor dem Block); eine
     /// laufende wird verworfen.
     pub fn aufzeichnen_beginnen(&mut self) {

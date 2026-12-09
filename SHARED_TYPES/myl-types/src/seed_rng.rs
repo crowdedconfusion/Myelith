@@ -1,6 +1,6 @@
 //! Deterministischer Zufallsstrom und Shuffle aus einem Protokoll-Seed.
 //!
-//! Protokollweite Primitive: überall dort, wo aus einem VRF-Seed eine
+//! Protokollweite Primitive: überall dort, wo aus dem Seed der Epoche eine
 //! reproduzierbare Auswahl abgeleitet wird — Epochen-Scheduler
 //! (Shard-Zuweisung, Redundanz, Stichprobenlotterie, Geo-Clustering)
 //! und Komiteewahl im Konsens. Sie liegt hier, damit es **eine**
@@ -107,7 +107,7 @@ impl SeedRng {
 ///
 /// **Parameter:**
 /// - `items`: die zu mischende Folge (wird an Ort und Stelle verändert)
-/// - `seed`: Epochenseed (VRF-abgeleitet, Phase 2.1)
+/// - `seed`: Epochenseed (aus der Saat, `myl_scheduler::epochenseed`)
 ///
 /// **Eigenschaften:** Gleicher Seed und gleiche Eingabe → gleiche
 /// Ausgabe, auf jeder Plattform bitgleich. Jede der `n!` Permutationen
@@ -125,8 +125,9 @@ pub fn deterministic_shuffle<T>(items: &mut [T], seed: &[u8; 32]) {
 /// Jeder Index `i` wird mit einer Wahrscheinlichkeit proportional zu
 /// `weights[i]` gezogen; ein bereits gezogener Index kommt nicht erneut
 /// in Frage. Das ist die Grundlage der Komiteewahl: „gewählt nach Stake,
-/// rotierend per VRF" (Whitepaper Kap. 3.5) — die Gewichtung bildet den
-/// Stake und die nachgewiesene Inferenzarbeit ab, der VRF-Seed sorgt
+/// rotierend per VRF" (Whitepaper Kap. 3.5; der Seed kommt seit dem
+/// 2026-11-03 aus der Saat, nicht aus einer VRF). Die Gewichtung bildet den
+/// Stake und die nachgewiesene Inferenzarbeit ab, der Seed sorgt
 /// dafür, dass die Auswahl zwischen den Epochen rotiert statt eine feste
 /// Rangliste zu zementieren.
 ///
@@ -140,7 +141,7 @@ pub fn deterministic_shuffle<T>(items: &mut [T], seed: &[u8; 32]) {
 /// **Parameter:**
 /// - `weights`: Gewicht je Kandidat (Index = Kandidatennummer)
 /// - `count`: gewünschte Anzahl Ziehungen
-/// - `seed`: Epochenseed (VRF-abgeleitet)
+/// - `seed`: Epochenseed (aus der Saat)
 ///
 /// **Returns:** Gezogene Indizes in Ziehungsreihenfolge. Kürzer als
 /// `count`, wenn nicht genug Kandidaten mit Gewicht > 0 vorhanden sind.
@@ -404,7 +405,7 @@ mod tests {
 
     #[test]
     fn gewichtete_auswahl_rotiert_mit_dem_seed() {
-        // Der Kern der VRF-Rotation: dieselbe Gewichtsverteilung darf
+        // Der Kern der Rotation: dieselbe Gewichtsverteilung darf
         // nicht in jeder Epoche dasselbe Komitee liefern.
         let w = vec![100u64; 30];
         let a = weighted_sample_without_replacement(&w, 10, &[1u8; 32]);

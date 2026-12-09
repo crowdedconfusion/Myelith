@@ -886,33 +886,58 @@ pub fn zwillinge_einig(a: &myl_types::PoIBundle, b: &myl_types::PoIBundle) -> bo
     a.ausgabenwurzel.as_bytes() != &[0u8; 32] && a.ausgabenwurzel == b.ausgabenwurzel && a.segmente == b.segmente
 }
 
-/// **Die Dämpfung des Credit-Preises** κ, Festkomma mit 16 Nachkommabits:
-/// 1/6 (Festlegung des Projektinhabers vom 2026-10-28). Ohne Nachfrage fällt
-/// der Preis damit je Epoche um ein Achtel;
-/// bei voller Auslastung steigt er um rund 3,4 %, weil das Ziel
-/// des Whitepapers bei 0,8 liegt und nicht in der Mitte.
-pub const CREDIT_PREIS_KAPPA: i64 = (1 << 16) / 6;
-
 /// **Das Ziel der Auslastung** u* = 0,8 (Whitepaper 5.4), Festkomma mit 16
-/// Nachkommabits wie [`myl_types::auslastung::AUSLASTUNG_SKALA`].
-pub const CREDIT_PREIS_ZIEL: i64 = (myl_types::auslastung::AUSLASTUNG_SKALA * 4 + 2) / 5;
-
-/// **Der Credit-Preis der nächsten Epoche** aus dem jetzigen in
-/// Feinauflösung (32 Nachkommabits) und der Auslastung (16 Nachkommabits):
-/// `P · exp(κ (u − u*))`, unten begrenzt auf den Kleinstbetrag der
-/// Feinauflösung. Liefert den neuen Wert in Feinauflösung und den
-/// abgerechneten, gerundet zur nächsten geraden Zahl und mindestens 1 (ein
-/// Preis von null verweigert jeden Burn).
+/// Nachkommabits wie [`myl_types::auslastung::AUSLASTUNG_SKALA`]; dasselbe
+/// wie [`myl_tokenomics::credit_preis::ZIEL`].
 ///
-pub fn credit_preis_naechster(fein: i64, auslastung: i64) -> (i64, u64) {
-    let neu = myl_tokenomics::update_price_mit_untergrenze(
-        fein,
-        CREDIT_PREIS_KAPPA,
+/// 📌 **Bis zum 2026-12-09 galt `P · exp(κ (u − u*))` mit κ = 1/6**: bis zu
+/// +22 % je Epoche, das 118-fache an einem Tag, und keine Untergrenze aus
+/// den Kosten. Im Testnetz stieg der Preis so in 14 Epochen von 90 auf über
+/// 1 000. Seitdem [`credit_preis_schritt`].
+pub const CREDIT_PREIS_ZIEL: i64 = myl_tokenomics::credit_preis::ZIEL;
+
+/// ⚑ **Ein Schritt des Credit-Preises** (2026-12-09) aus der Basis
+/// (`credit_preis_fein`) und dem übrigen Stand; die Regel steht in
+/// [`myl_tokenomics::credit_preis`].
+pub fn credit_preis_schritt(
+    basis_fein: i64,
+    stand: myl_ledger::state::Preisbildung,
+    auslastung: i64,
+    kosten_fein: Option<i64>,
+) -> myl_tokenomics::credit_preis::Preisstand {
+    myl_tokenomics::credit_preis::schritt(
+        myl_tokenomics::credit_preis::Preisstand {
+            basis_fein,
+            mittel: stand.auslastung_mittel,
+            zuschlag: stand.zuschlag,
+            untergrenze_fein: stand.untergrenze_fein,
+        },
         auslastung,
-        CREDIT_PREIS_ZIEL,
+        kosten_fein,
         myl_tokenomics::PREIS_UNTERGRENZE_VORGABE,
-    );
-    (neu, credit_preis_abgerechnet(neu))
+    )
+}
+
+/// ⚑ **Die Kosten der Miner, gewichteter Median** (Festlegung des
+/// Projektinhabers vom 2026-12-09), in Feinauflösung (32 Nachkommabits):
+/// je Miner mit geltender Zusage in `epoche` seine Kosten je Credit,
+/// gewichtet mit seiner Leistung für das Modell des Netzes (Ebenen je
+/// Sekunde, aus Ebenen höchstens und Ebenenzeit). Gesperrte zählen nicht,
+/// wer das Modell nicht rechnet, wiegt nichts. `None` ohne Gewicht.
+pub fn kosten_median_fein(zustand: &LedgerState, epoche: u64) -> Option<i64> {
+    let abdruck = zustand.podmodell?.abdruck;
+    let werte: Vec<(u64, u64)> = zustand
+        .zusagen
+        .keys()
+        .filter_map(|m| myl_ledger::transitions::geltende_zusage(zustand, m, EpochId(epoche)))
+        .filter_map(|z| {
+            let modell = z.modell(&abdruck)?;
+            let gewicht = u64::from(modell.ebenen_hoechstens).saturating_mul(1_000_000) / modell.ebenenzeit_us.max(1);
+            Some((z.kosten_je_credit, gewicht))
+        })
+        .collect();
+    let median = myl_tokenomics::credit_preis::gewichteter_median(werte)?;
+    Some(i64::try_from(median).ok().and_then(|k| k.checked_mul(1 << 32)).unwrap_or(i64::MAX))
 }
 
 /// Höchstens diese Auslastung zählt für den Preis: Sie begrenzt den Sprung
@@ -1102,6 +1127,14 @@ pub fn probezusage(nummer: u8, ab: EpochId, nonce: u64) -> Transaktion {
         });
     zusage.signiere(&sk.bls).expect("ein gültiger Schlüssel unterschreibt");
     Transaktion::signiere(&Kette::startwert(), &sk, nonce, Anweisung::ZusageEinreichen { zusage })
+        .expect("ein gültiger Schlüssel unterschreibt")
+}
+
+/// ⚑ **Der Einsatz eines Probe-Miners** (2026-12-09): ein MYL, über dem
+/// Mindesteinsatz der Probekette. Ohne ihn kommt ein Miner nach dem nächsten
+/// Wechsel in keinen Pod ([`myl_ledger::transitions::einsatzsperren_setzen`]).
+pub fn probeeinsatz(nummer: u8, nonce: u64) -> Transaktion {
+    Transaktion::signiere(&Kette::startwert(), &probeschluessel(nummer), nonce, Anweisung::EinsatzHinterlegen { betrag: myl_tokenomics::UNITS_PER_MYL })
         .expect("ein gültiger Schlüssel unterschreibt")
 }
 
@@ -4471,7 +4504,7 @@ impl Kette {
     /// Bereitschaft, siehe [`Self::zuteilung_der_laufenden_epoche`]) und je
     /// Pod die Mitglieder der übrigen Zwillingsgruppen als Ersatz.
     #[allow(clippy::type_complexity)]
-    fn pruefkandidaten(
+    pub(crate) fn pruefkandidaten(
         zustand: &LedgerState,
         epoche: u64,
     ) -> (
@@ -4483,17 +4516,36 @@ impl Kette {
         let kandidaten: Vec<myl_types::ids::MinerId> = z.ohne_pod.iter().map(|m| m.miner_id).collect();
         let gruppen = myl_scheduler::zwillingsgruppen(&z.pods);
         let gruppe_von = |i: u32| gruppen.iter().position(|g| g.contains(&i));
+        // ⚑ **Ohne zweite Gruppe die Reserve der übrigen Pods** (F18,
+        //   2026-12-09): Stehen alle Miner in den Pods einer einzigen
+        //   Zwillingsgruppe (zwei Pods zu je vier Positionen und zwei in
+        //   Reserve fassen zwölf), gab es weder Kandidaten noch Ersatz, und
+        //   keine Ziehung und kein Differenzbeweis bekam einen Checker: im
+        //   Testnetz ab der zweiten Epoche, damit keine Schiedsrunde und
+        //   keine Rückbuchung. Die Reserve eines anderen Pods hat am
+        //   gezogenen nicht gerechnet; wer selbst Mitglied des gezogenen
+        //   Pods ist, bleibt draußen.
         let ersatz = z
             .pods
             .iter()
             .map(|p| {
                 let eigene = gruppe_von(p.pod_index);
-                let andere: Vec<myl_types::ids::MinerId> = z
+                let mut andere: Vec<myl_types::ids::MinerId> = z
                     .pods
                     .iter()
                     .filter(|q| gruppe_von(q.pod_index) != eigene)
                     .flat_map(|q| q.mitglieder().map(|m| m.miner_id))
                     .collect();
+                if andere.is_empty() {
+                    let selbst: Vec<myl_types::ids::MinerId> = p.mitglieder().map(|m| m.miner_id).collect();
+                    andere = z
+                        .pods
+                        .iter()
+                        .filter(|q| q.pod_index != p.pod_index)
+                        .flat_map(|q| q.reserve.iter().map(|m| m.miner_id))
+                        .filter(|m| !selbst.contains(m))
+                        .collect();
+                }
                 (myl_types::pod_kennung(epoche, p.pod_index), andere)
             })
             .collect();
@@ -4833,10 +4885,20 @@ impl Kette {
         // ⚑ **Der Credit-Preis folgt der Auslastung** (Whitepaper 5.4),
         //   aus derselben Auslastung wie die Trainingsabgabe; er gilt ab der
         //   neuen Epoche.
+        // ⚑ **Seit dem 2026-12-09 aus Basis, Spitzenzuschlag und
+        //   Untergrenze** (`myl_tokenomics::credit_preis`): die Basis höchstens
+        //   ·2 je Tag, der Zuschlag höchstens ·2, nie unter dem gewichteten
+        //   Median der Kosten, die die Miner der abgelaufenen Epoche nannten.
         let auslastung = preis_auslastung(trainingsplan.auslastung, nachgefragt, trainingsplan.kapazitaet);
-        let (fein, ganz) = credit_preis_naechster(zustand.credit_preis_fein, auslastung);
-        zustand.credit_preis_fein = fein;
-        zustand.credit_price = ganz;
+        let kosten = kosten_median_fein(zustand, alte_epoche);
+        let stand = credit_preis_schritt(zustand.credit_preis_fein, zustand.preisbildung, auslastung, kosten);
+        zustand.credit_preis_fein = stand.basis_fein;
+        zustand.preisbildung = myl_ledger::state::Preisbildung {
+            auslastung_mittel: stand.mittel,
+            zuschlag: stand.zuschlag,
+            untergrenze_fein: stand.untergrenze_fein,
+        };
+        zustand.credit_price = credit_preis_abgerechnet(stand.preis_fein());
         // ⚑ **Abgelaufene Sitzungen fallen weg, ihre Hinterlegung geht
         //   zurück** (2026-10-27, Fund 662). Vorher rief die Kette
         //   `sitzung_aufraeumen` nie, und jede Sitzung blieb für immer im
@@ -4936,6 +4998,14 @@ impl Kette {
         if myl_ledger::saat::schluessel_der_epoche(zustand, neue_epoche).is_none() {
             zustand.epochensaat_naechste = *letzter_hash;
         }
+        // ⚑ **Ohne Einsatz kein Pod** (2026-12-09, `nacht-n2`): wer unter dem
+        //   Mindesteinsatz liegt, rechnet in der neuen Epoche nicht mit;
+        //   dieselbe Schwelle wie im Stimmsatz. ⛔️ **Ganz am Ende**: Die
+        //   Sperre der neuen Epoche ersetzt die der alten, und Abschluss,
+        //   Prägung und Trainingsplan der alten lesen diese noch
+        //   (📌 Probe `die_probekette_praegt_je_epoche_ins_auszahlungskonto`).
+        let mindesteinsatz = Self::satzregeln(zustand).mindesteinsatz;
+        myl_ledger::transitions::einsatzsperren_setzen(zustand, myl_types::ids::EpochId(neue_epoche), mindesteinsatz);
     }
 
 
@@ -5085,7 +5155,14 @@ impl Kette {
         //   Stapel, und nur wenn der nicht trägt, einzeln; das Ergebnis je
         //   Transaktion ist dasselbe wie mit `pruefe` (gemessen: rund 90 statt
         //   470 µs je Unterschrift).
-        let mut vorgeprueft = myl_consensus::block::pruefe_alle_ausser(txs, &netz, schon_geprueft).into_iter();
+        //   ⚑ CONSENSUS 9.4: Der Zeuge ohne Schlüssel wird gegen die
+        //   Schlüssel geprüft, die das Konto **zu Beginn des Blocks** trägt;
+        //   die Prüfung läuft hier vollständig, bevor die erste angewendet ist.
+        let mut vorgeprueft = {
+            let z: &myl_ledger::LedgerState = zustand;
+            myl_consensus::block::pruefe_alle_ausser_mit(txs, &netz, schon_geprueft, &|a| z.account(a).schluessel)
+                .into_iter()
+        };
         for (i, _) in txs.iter().enumerate() {
             // ⚑ **Die Unterschrift wird hier geprüft und nicht erst bei
             // der Aufnahme in den Mempool** (2026-08-28, Fund 85). Ein
@@ -5121,6 +5198,18 @@ impl Kette {
             // Gezahlt wird auch, wenn die Anweisung danach scheitert: Die
             // Bytes stehen im Block.
             zustand.account_mut(&absender).balance -= gebuehr;
+            // ⚑ **Die Schlüssel ins Konto** (CONSENSUS 9.4): mit der ersten
+            //   Transaktion des Kontos (`ist_erste_des_kontos`: untere 32 Bit
+            //   der Nonce null, der Boden des Kontos); danach darf das Konto
+            //   ohne Schlüssel senden. ⛔️ Nur die erste: Genau deren gekürzte
+            //   Form behält die Schlüssel (`Transaktion::gekuerzt`), sonst
+            //   rechnete gekürzte Geschichte zu einer anderen Wurzel nach.
+            if let Some(s) = geprueft.inhalt().zeuge.schluessel().filter(|_| geprueft.inhalt().ist_erste_des_kontos()) {
+                let k = zustand.account_mut(&absender);
+                if k.schluessel.is_none() {
+                    k.schluessel = Some(s);
+                }
+            }
             zustand.gebuehren_epoche = zustand.gebuehren_epoche.saturating_add(gebuehr);
             bytes_im_block = bytes_im_block.saturating_add(bytes);
 
@@ -6313,7 +6402,14 @@ impl Kette {
             //   Erzeuger lernt (9.2). 📌 Immer dort, nicht nur bis zum
             //   Lernen: Wer aus einem Abzug neu anläuft, hat den gelernten Satz
             //   nicht (Probe `der_wiederanlauf_setzt_beim_juengsten_abzug_an`).
-            if let Ok(u) = k.erzeugerunterschrift_mit(&block.erzeugernachricht(), self.lernt_erzeuger) {
+            //   📌 **Nur solange der Zustand keinen Satz trägt** (2026-12-09):
+            //   Danach prüft jeder Knoten, auch ein lernender und einer aus
+            //   einem Abzug, gegen den Satz im Zustand, der den Schlüssel
+            //   führt. Im Nachtlauf `nacht-n2` waren es sonst 2 592 Byte in
+            //   jedem Block, ein Drittel eines leeren, und das Testnetz maß
+            //   einen anderen Speicher als das Hauptnetz.
+            let mitfuehren = self.lernt_erzeuger && Self::erzeugersatz_von(&self.zustand, None, block.header.epoch).is_none();
+            if let Ok(u) = k.erzeugerunterschrift_mit(&block.erzeugernachricht(), mitfuehren) {
                 block.unterschrift = Some(u);
             }
         }

@@ -1252,6 +1252,41 @@ pub fn fristverstoss_einreichen(
     Ok(())
 }
 
+/// ⚑ **Ohne Einsatz kein Pod** (2026-12-09, Whitepaper 5.5): Am Wechsel in
+/// `epoche` bekommt jeder angemeldete Miner, dessen Einsatz unter
+/// `mindesteinsatz` liegt, für diese Epoche eine Fristsperre; seine Zusage
+/// gilt dann nicht, und er kommt in keinen Pod.
+///
+/// 📌 **Gefunden bei der Auswertung von `nacht-n2`**: Nichts hielt einen
+/// Miner ohne Einsatz von einer Position fern. Ohne Einsatz trägt die
+/// Anreiz-Ungleichung nicht mehr; wer dann noch rechnet, kann ohne Folge
+/// fälschen. (Die Buchungen mit `NoStake` dort waren überzählige Urteile
+/// über dieselbe Tat im selben Block, kein Beleg dafür.)
+///
+/// ⚑ **Am Wechsel, nicht beim Lesen**: Die Zuteilung gilt die ganze
+/// Epoche. Hinge sie am laufenden Einsatz, mischte ein Urteil mitten in der
+/// Epoche alle Pods neu. Wer in der Epoche auf null fällt, rechnet sie zu
+/// Ende und fällt am nächsten Wechsel heraus; wer nachlegt, ist am Wechsel
+/// danach wieder dabei. Gelesen wird der Spiegel im kleinen Baum
+/// ([`LedgerState::einsaetze`]), derselbe wie beim Stimmsatz, damit der
+/// Wechselblock keinen Kontozeugen braucht.
+pub fn einsatzsperren_setzen(state: &mut LedgerState, epoche: EpochId, mindesteinsatz: u64) {
+    let schwelle = mindesteinsatz.max(1);
+    let gesperrt: Vec<MinerId> = state
+        .miner
+        .keys()
+        .filter(|m| state.einsaetze.get(&Address::new(*m.as_bytes())).copied().unwrap_or(0) < schwelle)
+        .copied()
+        .collect();
+    if gesperrt.is_empty() {
+        return;
+    }
+    state.fristsperren.retain(|_, e| *e >= epoche);
+    for m in gesperrt {
+        state.fristsperren.insert(m, epoche);
+    }
+}
+
 /// Die angemeldeten Miner in kanonischer Ordnung.
 ///
 /// ⚑ **Kanonisch, weil daran die Pod-Bildung hängt.** Eine
@@ -1481,13 +1516,6 @@ pub fn trainingssegment_einreichen(
     }
     state.trainingssegmente.insert(pod, segment);
     Ok(())
-}
-
-/// Die Trainingssegmente der laufenden Epoche, in kanonischer Ordnung.
-pub fn trainingssegmente_der_epoche(
-    state: &LedgerState,
-) -> Vec<myl_types::trainingssegment::Trainingssegment> {
-    state.trainingssegmente.values().cloned().collect()
 }
 
 /// Räumt die Trainingssegmente der abgerechneten Epoche weg.
@@ -1881,67 +1909,6 @@ pub fn sitzung_aufraeumen_hoechstens(state: &mut LedgerState, hoechstens: usize)
     weg
 }
 
-
-/// Wendet einen Schuldspruch an, **nachdem** sein Beleg geprüft wurde.
-///
-/// # ⚑ Warum diese Funktion neben `apply_verdict` steht
-///
-/// [`apply_verdict`] bewegt Guthaben und fragt nicht, woher das Urteil
-/// kommt. Das war richtig, solange es keinen Aufrufer gab, und es war
-/// gefährlich, sobald einer entstünde: Ein `Verdict` nennt Täter und
-/// Kopfgeldempfänger und trägt **keinen Nachweis** (Fund 192).
-///
-/// Diese Funktion ist die Naht dazwischen. Sie nimmt den Beleg, prüft
-/// ihn, leitet daraus **beides** ab, den Ausgang und wen es trifft, und
-/// reicht erst dann weiter.
-///
-/// ⚑ **Der Beschuldigte wird aus dem Beleg abgeleitet und nicht
-/// geglaubt.** Die Anweisung nennt zwar ein Konto, aber die Kennung des
-/// Unterzeichners steht im Schlüssel des Belegs; passen sie nicht
-/// zusammen, wird abgewiesen. Sonst könnte man einen gültigen Beleg
-/// vorlegen und einen Dritten benennen.
-pub fn schuldspruch_einreichen(
-    state: &mut LedgerState,
-    segment: myl_types::ids::SegmentId,
-    beleg: &myl_types::schuldbeleg::Belegart,
-    beschuldigt: &Address,
-    anzeigend: &Address,
-    params: &SlashParams,
-) -> Result<VerdictEffect, TransitionError> {
-    use myl_types::schuldbeleg::Belegart;
-    // Billig vor teuer: Zuordnung erst, Kryptografie zuletzt. Eine
-    // Signaturprüfung als erste Hürde wäre eine Rechenlast, die jeder
-    // mit einem falsch adressierten Beleg auslösen kann.
-    if beschuldigt == anzeigend {
-        return Err(TransitionError::InvalidParameters);
-    }
-    let (kennung, outcome) = match beleg {
-        Belegart::PrimaerHatGerechnet(b) => (b.unterzeichner(), VerdictOutcome::SlashMiner),
-        Belegart::HerausfordererHatAngefochten(b) => (
-            myl_types::ids::MinerId::aus_schluessel(&b.schluessel),
-            VerdictOutcome::SlashChecker,
-        ),
-    };
-    // ⚑ **Die Kennung des Unterzeichners muss das beschuldigte Konto
-    // sein.** Ein Miner ist über seinen Schlüssel an sein Konto
-    // gebunden; wer hier nicht prüfte, könnte mit fremdem Beleg einen
-    // Dritten schlachten.
-    if kennung.as_bytes() != beschuldigt.as_bytes() {
-        return Err(TransitionError::BelegPasstNichtZumKonto);
-    }
-    if !beleg.ist_gueltig() {
-        return Err(TransitionError::BelegUngueltig);
-    }
-    let verdict = Verdict {
-        segment_id: segment,
-        // ⚑ Bei `SlashMiner` verliert `miner`, bei `SlashChecker` der
-        // `checker`; beide Male ist der Verlierer der Beschuldigte.
-        miner: if matches!(outcome, VerdictOutcome::SlashMiner) { *beschuldigt } else { *anzeigend },
-        checker: if matches!(outcome, VerdictOutcome::SlashMiner) { *anzeigend } else { *beschuldigt },
-        outcome,
-    };
-    apply_verdict(state, &verdict, params)
-}
 
 #[cfg(test)]
 mod tests {
@@ -4264,5 +4231,27 @@ mod tests {
         }
         assert_eq!(platte.commitment(), speicher.commitment());
         std::fs::remove_file(&pfad).ok();
+    }
+
+    /// ⚑ Ohne Einsatz keine geltende Zusage in der neuen Epoche, mit
+    /// Einsatz wieder (2026-12-09, `nacht-n2`).
+    #[test]
+    fn ohne_einsatz_gilt_die_zusage_in_der_neuen_epoche_nicht() {
+        use myl_types::zusage::Kapazitaetszusage;
+        let mut st = LedgerState::genesis(1);
+        for b in [1u8, 2] {
+            miner_anmelden(&mut st, &miner_adresse(b), &kennung(b), HardwareClass::SmallGpu, GeoRegion::Europe, doppel(b), myl_types::latency_attest::PeerIdBytes([0; 32]))
+                .expect("Anmeldung");
+            st.zusagen.insert(kennung(b), vec![Kapazitaetszusage::neu(kennung(b), EpochId(0), 0)]);
+        }
+        st.einsaetze.insert(miner_adresse(1), 99);
+        st.einsaetze.insert(miner_adresse(2), 1_000);
+        einsatzsperren_setzen(&mut st, EpochId(3), 100);
+        assert!(geltende_zusage(&st, &kennung(1), EpochId(3)).is_none(), "unter dem Mindesteinsatz kein Pod");
+        assert!(geltende_zusage(&st, &kennung(1), EpochId(2)).is_some(), "die laufende Epoche bleibt, wie sie ist");
+        assert!(geltende_zusage(&st, &kennung(2), EpochId(3)).is_some());
+        st.einsaetze.insert(miner_adresse(1), 100);
+        einsatzsperren_setzen(&mut st, EpochId(4), 100);
+        assert!(geltende_zusage(&st, &kennung(1), EpochId(4)).is_some(), "nachgelegt, wieder dabei");
     }
 }

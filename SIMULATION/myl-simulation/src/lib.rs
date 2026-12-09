@@ -15,8 +15,9 @@
 //! | 52 | Pod-Bündel gegen Konsens-Prüfung: zwei Botschaften |
 //!
 //! Alle fünf waren **in ihrer Komponente korrekt**. Ein Crate, das an
-//! alle hängt und an dem keine hängt, ist die Stelle, an der so etwas
-//! auffällt, bevor es ein Betreiber findet.
+//! den Komponenten hängt, deren Nähte es prüft, und an dem keine hängt,
+//! ist die Stelle, an der so etwas auffällt, bevor es ein Betreiber
+//! findet.
 //!
 //! # Was hier nicht hingehört
 //!

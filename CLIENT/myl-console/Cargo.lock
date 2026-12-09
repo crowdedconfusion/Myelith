@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.93.1"
+version = "0.94.0"
 dependencies = [
  "itertools 0.13.0",
  "objc2",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "myl-client"
-version = "0.150.2"
+version = "0.152.0"
 dependencies = [
  "aes",
  "borsh",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "myl-consensus"
-version = "0.60.0"
+version = "0.61.2"
 dependencies = [
  "borsh",
  "myl-ledger",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "myl-ledger"
-version = "0.72.0"
+version = "0.76.0"
 dependencies = [
  "borsh",
  "myl-types",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "myl-senses"
-version = "0.47.1"
+version = "0.47.2"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "myl-siegel"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "borsh",
  "chacha20poly1305",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.88.0"
+version = "0.92.0"
 dependencies = [
  "blst",
  "borsh",

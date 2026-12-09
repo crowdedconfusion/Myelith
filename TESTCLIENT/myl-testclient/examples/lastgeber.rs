@@ -286,6 +286,7 @@ fn stufe(l: &Leitung, absender: &[(Schluesselbund, Address)], rate: u64, dauer: 
             let mut naechste: Vec<u64> = meine.iter().map(|(_, _, n)| *n).collect();
             // Je Absender die Nummer nach der höchsten angenommenen.
             let mut ziele = naechste.clone();
+            let mut bekannt = vec![false; meine.len()];
             let mut k = 0usize;
             let mut soll = Instant::now();
             let mut stapel: Vec<(usize, Transaktion)> = Vec::new();
@@ -333,11 +334,19 @@ fn stufe(l: &Leitung, absender: &[(Schluesselbund, Address)], rate: u64, dauer: 
                         if naechste[j] > s.nonce + VORAUS_HOECHSTENS {
                             naechste[j] = s.nonce;
                         }
+                        // CONSENSUS 9.4: Traegt das Konto seine Schluessel,
+                        // sendet es ohne sie; so laeuft die Last gemischt.
+                        bekannt[j] = s.schluessel_im_konto;
                     }
                 }
                 k += 1;
                 let anweisung = Anweisung::Burn { betrag: 1 };
-                if let Ok(tx) = Transaktion::signiere(&netzwert, &meine[i].0, naechste[i], anweisung) {
+                let tx = if bekannt[i] {
+                    Transaktion::signiere_bekannt_mit_grenze(&netzwert, &meine[i].0, naechste[i], u64::MAX, anweisung)
+                } else {
+                    Transaktion::signiere(&netzwert, &meine[i].0, naechste[i], anweisung)
+                };
+                if let Ok(tx) = tx {
                     naechste[i] += 1;
                     stapel.push((i, tx));
                 }

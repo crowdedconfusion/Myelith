@@ -1,6 +1,6 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.11.7
+> **Version:** 0.12.0
 > **Datum:** 2026-12-08
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
@@ -46,6 +46,12 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.12.0 (2026-12-08): Kryptoinventar als Probe
+
+- ⚑ **Neu `COMPLIANCE/kryptoinventar.json`:** jede Stelle mit klassischer asymmetrischer Kryptografie (Kurven, Pairings), je mit Zweck, quantensicherer Stütze, Kennzeichen des Verfahrens und dem, was bei einem Bruch geschieht. Acht Einträge, 22 Dateien: Freigabeweg (Ed25519 über SSH-Signaturen, gestützt von ML-DSA-87 und SLH-DSA), Sitzungen (X25519 mit ML-KEM-1024), Konsens (BLS mit ML-DSA-87), Saat (Schwellen-BLS und ristretto255, gemischt mit Festlegen und Aufdecken), VRF (nicht mehr im Konsenspfad), Netzidentität und Transport (libp2p), C2PA.
+- **Neu `COMPLIANCE/werkzeuge/kryptoinventar.py`:** sucht die Stellen im Baum (Pfade in Kurvenbibliotheken und `libp2p::identity` in Rust ausserhalb von Kommentaren, direkte Abhängigkeiten in Manifesten, libp2p mit Noise oder QUIC, Signieren und Prüfen von Commits mit SSH in Skripten) und wird rot bei einer Stelle ohne Eintrag, einem Eintrag ohne Stelle, einem verschwundenen Kennzeichen oder einem unvollständigen Eintrag. `--liste` zeigt das Inventar, `--selbsttest` neun Gegenproben (jede Regel beisst). Beim ersten Lauf fand sie eine Lücke im eigenen Entwurf (`curve25519-dalek` im Manifest von `myl-types`).
+- CI, Vorprüfung: Schritt „COMPLIANCE: Kryptoinventar“ mit Selbsttest und Probe.
 
 ### v0.11.7 (2026-12-08): Lizenztexte mit `serde_json` 1.0.157
 

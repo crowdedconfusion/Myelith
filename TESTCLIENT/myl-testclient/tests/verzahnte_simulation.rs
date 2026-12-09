@@ -113,6 +113,9 @@ fn miner_anmelden(k: &mut Kette, nonce: &mut [u64; 12]) {
         //   gültig ab der nächsten Epoche.
         k.aufnehmen(myl_node::kette::probezusage(w, myl_types::ids::EpochId(1), nonce[w as usize]));
         nonce[w as usize] += 1;
+        // Ohne Einsatz kein Pod (Einsatzsperre, 2026-12-09).
+        k.aufnehmen(myl_node::kette::probeeinsatz(w, nonce[w as usize]));
+        nonce[w as usize] += 1;
     }
 }
 

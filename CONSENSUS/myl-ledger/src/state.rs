@@ -151,6 +151,14 @@ pub struct AccountState {
     /// öffentlichen Schlüssel, damit die Kette seine Freigaben prüft. Haftung
     /// ist der Einsatz dieses Kontos. Angehängt.
     pub gateway: Option<myl_types::kanal::Gatewayangaben>,
+    /// ⚑ **Die beiden öffentlichen Schlüssel des Kontos** (CONSENSUS 9.4,
+    /// Festlegung des Projektinhabers vom 2026-12-08): abgelegt mit der
+    /// ersten vollen Transaktion des Kontos. Danach darf es mit dem
+    /// gekürzten Zeugen senden (`TxZeuge::Bekannt`, nur die beiden
+    /// Unterschriften), und geprüft wird gegen diese Schlüssel; das spart
+    /// je Transaktion 2 640 Byte. Ein leeres Konto fällt mit ihnen weg,
+    /// danach sendet es wieder voll. Angehängt.
+    pub schluessel: Option<myl_types::pq::Doppelschluessel>,
 }
 
 impl AccountState {
@@ -173,6 +181,7 @@ impl AccountState {
             verstoesse: Vec::new(),
             burn_stand: None,
             gateway: None,
+            schluessel: None,
         }
     }
 
@@ -197,6 +206,27 @@ impl AccountState {
             && self.gekuendigt.is_empty()
             && self.credits.is_empty()
             && self.verstoesse.is_empty()
+    }
+}
+
+/// ⚑ **Der Stand der Preisbildung neben der Basis** (2026-12-09), in
+/// Festkomma: Auslastung und Zuschlag mit 16 Nachkommabits, die
+/// Untergrenze mit 32. Gerechnet wird in `myl_tokenomics::credit_preis`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, BorshSerialize, BorshDeserialize)]
+pub struct Preisbildung {
+    /// Die geglättete Auslastung ū.
+    pub auslastung_mittel: i64,
+    /// Der Spitzenzuschlag z, mindestens eins (65 536).
+    pub zuschlag: i64,
+    /// Die Untergrenze aus dem gewichteten Median der Kosten; null, bis
+    /// eine Zusage Kosten nennt.
+    pub untergrenze_fein: i64,
+}
+
+impl Preisbildung {
+    /// Am Anfang: Auslastung am Ziel 0,8, kein Zuschlag, keine Untergrenze.
+    pub fn genesis() -> Self {
+        Self { auslastung_mittel: ((1i64 << 16) * 4 + 2) / 5, zuschlag: 1 << 16, untergrenze_fein: 0 }
     }
 }
 
@@ -610,6 +640,13 @@ pub struct LedgerState {
     /// Ein Schritt von 3,4 % rundet unter rund 15 Kleinstbeträgen auf null.
     pub credit_preis_fein: i64,
 
+    /// ⚑ **Der Rest der Preisbildung** (Festlegung des Projektinhabers vom
+    /// 2026-12-09): geglättete Auslastung, Spitzenzuschlag und Untergrenze
+    /// aus den Kosten der Miner. [`LedgerState::credit_preis_fein`] ist seit
+    /// da die **Basis**; der abgerechnete Preis ist `max(Basis, Untergrenze)
+    /// · Zuschlag`.
+    pub preisbildung: Preisbildung,
+
     /// ⚑ **Stufe 1, gezählt** (2026-10-28): wie viele Zwillingspaare seit
     /// Genesis an einem Epochenwechsel einig waren (beide vergütet) und wie
     /// viele uneinig oder unvollständig (keiner vergütet).
@@ -879,7 +916,8 @@ pub struct OffeneStichprobe {
     /// die des Pods in Bereitschaft der abgelaufenen Epoche. Angehängt.
     pub pruefkandidaten: Vec<MinerId>,
     /// ⚑ Je bezeugtem Pod die Mitglieder der übrigen Zwillingsgruppen, als
-    /// Ersatz, wenn es keine Kandidaten gibt (2026-10-29). Angehängt.
+    /// Ersatz, wenn es keine Kandidaten gibt (2026-10-29); gibt es keine
+    /// zweite Gruppe, die Reserve der übrigen Pods (2026-12-09). Angehängt.
     pub ersatz: Vec<(PodId, Vec<MinerId>)>,
     /// ⚑ Je bezeugtem Pod die Besetzung der abgelaufenen Epoche: je
     /// Position Miner und Layerbereich `[von, bis)` (2026-10-29). Daraus
@@ -944,6 +982,7 @@ impl LedgerState {
             pruefpunkt_stimmen: Default::default(),
             hinterlegungen: Default::default(),
             credit_preis_fein: i64::try_from(credit_price).ok().and_then(|p| p.checked_mul(1 << 32)).unwrap_or(i64::MAX),
+            preisbildung: Preisbildung::genesis(),
             zwillinge_einig: 0,
             zwillinge_uneinig: 0,
             stichprobe_wurzeln: Vec::new(),
@@ -1431,6 +1470,7 @@ impl LedgerState {
             gebuehren_epoche,
             gebuehren_validatoren,
             credit_preis_fein,
+            preisbildung,
             zwillinge_einig,
             zwillinge_uneinig,
             stichprobe_wurzeln,
@@ -1493,6 +1533,7 @@ impl LedgerState {
         gebuehren_epoche.serialize(&mut aus).expect("in einen Vec");
         gebuehren_validatoren.serialize(&mut aus).expect("in einen Vec");
         credit_preis_fein.serialize(&mut aus).expect("in einen Vec");
+        preisbildung.serialize(&mut aus).expect("in einen Vec");
         zwillinge_einig.serialize(&mut aus).expect("in einen Vec");
         zwillinge_uneinig.serialize(&mut aus).expect("in einen Vec");
         stichprobe_wurzeln.serialize(&mut aus).expect("in einen Vec");

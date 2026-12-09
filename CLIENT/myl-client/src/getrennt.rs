@@ -266,6 +266,17 @@ pub fn kanal_eroeffnen(
     epochen: u64,
 ) -> Result<Kanalablage, String> {
     let stand = leitung.kontostand(&w.adresse)?;
+    // ⚑ **Erst die Deckung des Gateways** (2026-12-09, F14): Trägt sein
+    //   Einsatz den Kanal nicht, weist die Kette ihn ab, und ohne diese
+    //   Prüfung hiess es nur „kam nicht in die Kette“; vor der Sitzung, damit
+    //   keine für nichts eröffnet wird.
+    let noetig = betrag.min(myl_types::hashkette::LAENGE_HOECHSTENS);
+    let frei = leitung.kontostand(&gateway)?.deckung_frei;
+    if frei < noetig {
+        return Err(format!(
+            "das Gateway ist nicht gedeckt: sein Einsatz trägt beim laufenden Credit-Preis noch {frei} Credits, der Kanal braucht {noetig}"
+        ));
+    }
     let empfaenger = vec![gateway];
     let kontrakt = myl_types::sitzung::Sitzungskontrakt {
         inhaber: w.adresse,
@@ -332,8 +343,11 @@ pub fn kanal_steht(leitung: &crate::bezahlen::Knotenleitung, sitzung: myl_types:
 }
 
 /// So lange wird ein abgelehnter Beginn wiederholt: Das Gateway kennt einen
-/// frischen Kanal erst, wenn es den Block mit ihm hat.
-pub const BEGINN_WARTEN: std::time::Duration = std::time::Duration::from_secs(180);
+/// frischen Kanal erst, wenn es den Block mit ihm hat. ⚑ Seit dem Annahmeschluss
+/// (F11, 2026-12-08) auch so lange, wie der Einstieg vor dem Wechsel keine
+/// Aufträge mehr nimmt: 120 s vor dem Buchschluss, der bei 6 s je Block 120 s
+/// vor dem Wechsel liegt; also 240 s und eine Minute Reserve.
+pub const BEGINN_WARTEN: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Was eine getrennte Frage ergab.
 #[derive(Debug, Clone)]
@@ -385,6 +399,9 @@ enum Meldung {
     NichtErreicht,
     Ohne,
     Verworfen(String),
+    /// ⚑ G.1: Der Miner sagt für diese Epoche unterschrieben ab; geprüft und
+    /// frisch. Weiter zum nächsten, ohne das Gateway zu belasten.
+    Abgesagt,
 }
 
 /// ⚑ **Ein Kandidat, einmal über das Gateway gefragt.**
@@ -399,6 +416,9 @@ fn kandidat_fragen(
         Err(f) if nicht_erreicht(&f) => return Ok(Meldung::NichtErreicht),
         andere => andere?,
     };
+    if let Gatewayantwort::Abgesagt { absage } = &antwort {
+        return Ok(absage_pruefen(leitung, absage, &einstieg, epoche));
+    }
     let Gatewayantwort::Ankuendigung { ankuendigung, pipeline, pod } = antwort else {
         return Ok(Meldung::Ohne);
     };
@@ -408,6 +428,25 @@ fn kandidat_fragen(
         Ok(punkte) => Meldung::Gefunden((einstieg, punkte, pipeline, pod)),
         Err(f) => Meldung::Verworfen(f),
     })
+}
+
+/// ⚑ **Prüft eine Absage** (GATEWAY G.1): gegen die Kennung des Miners und
+/// die Epoche (beide Unterschriften), und ob ihre Höhe frisch ist neben dem
+/// eigenen Knoten. Eine, die nicht trägt oder veraltet ist, gilt als
+/// verworfen und geht den Weg von Entscheidung 6.
+fn absage_pruefen(leitung: &crate::bezahlen::Knotenleitung, absage: &[u8], einstieg: &MinerId, epoche: EpochId) -> Meldung {
+    use myl_siegel::absage::Einstiegsabsage;
+    let Ok(a) = borsh::from_slice::<Einstiegsabsage>(absage) else {
+        return Meldung::Verworfen("die Absage ist unlesbar".into());
+    };
+    match a.pruefe(Endpunkt::aus_bytes(*einstieg.as_bytes()), epoche) {
+        Err(f) => Meldung::Verworfen(format!("Absage: {f}")),
+        Ok(hoehe) => match leitung.podbild() {
+            Ok(b) if Einstiegsabsage::frisch(hoehe, b.hoehe) => Meldung::Abgesagt,
+            Ok(b) => Meldung::Verworfen(format!("Absage von Höhe {hoehe}, der eigene Knoten steht bei {}", b.hoehe)),
+            Err(f) => Meldung::Verworfen(format!("Absage nicht einzuordnen: {f}")),
+        },
+    }
 }
 
 /// ⚑ **Sucht den Einstieg im Podbild `bild`**: die Mitglieder aller Pods,
@@ -459,10 +498,10 @@ fn einstieg_suchen(
     let still = mitglieder.len().saturating_sub(kandidaten.len());
     let epoche = EpochId(bild.epoche);
     let anzahl = kandidaten.len().min(EINSTIEGE_HOECHSTENS);
-    let (mut unerreicht, mut ohne, mut verworfen) = (0usize, 0usize, Vec::new());
+    let (mut unerreicht, mut ohne, mut abgesagt, mut verworfen) = (0usize, 0usize, 0usize, Vec::new());
     for einstieg in kandidaten.into_iter().take(EINSTIEGE_HOECHSTENS) {
         let mut meldung = kandidat_fragen(leitung, kanal, einstieg, epoche)?;
-        if gewaehlt.is_none() && !matches!(meldung, Meldung::Gefunden(_)) {
+        if gewaehlt.is_none() && !matches!(meldung, Meldung::Gefunden(_) | Meldung::Abgesagt) {
             // ⛔️ Entscheidung 6: Weiter nur, wenn der eigene Knoten den
             //    Kandidaten inzwischen für still hält oder die Epoche
             //    gewechselt hat; sonst ein zweiter Versuch, dann zulasten
@@ -472,12 +511,12 @@ fn einstieg_suchen(
             if neu.epoche == bild.epoche && lebt {
                 std::thread::sleep(EINSTIEG_WIEDERHOLEN);
                 meldung = kandidat_fragen(leitung, kanal, einstieg, epoche)?;
-                if !matches!(meldung, Meldung::Gefunden(_)) {
+                if !matches!(meldung, Meldung::Gefunden(_) | Meldung::Abgesagt) {
                     let grund = match &meldung {
                         Meldung::NichtErreicht => "nicht erreicht".to_string(),
                         Meldung::Ohne => "ohne Ankündigung".to_string(),
                         Meldung::Verworfen(f) => format!("mit einer Ankündigung, die nicht trägt ({f})"),
-                        Meldung::Gefunden(_) => String::new(),
+                        Meldung::Gefunden(_) | Meldung::Abgesagt => String::new(),
                     };
                     let n = Kanalablage::ausfall_zaehlen(&kanal.inhaber, &kanal.gateway);
                     return Err(format!(
@@ -491,11 +530,12 @@ fn einstieg_suchen(
             Meldung::Gefunden(e) => return Ok(Ok(e)),
             Meldung::NichtErreicht => unerreicht += 1,
             Meldung::Ohne => ohne += 1,
+            Meldung::Abgesagt => abgesagt += 1,
             Meldung::Verworfen(f) => verworfen.push(f),
         }
     }
     let mut bericht = format!(
-        "Epoche {}, {anzahl} Kandidaten ({still} still laut eigenem Knoten): {unerreicht} nicht erreicht, {ohne} ohne Ankündigung, {} verworfen",
+        "Epoche {}, {anzahl} Kandidaten ({still} still laut eigenem Knoten): {unerreicht} nicht erreicht, {ohne} ohne Ankündigung, {abgesagt} abgesagt, {} verworfen",
         bild.epoche,
         verworfen.len()
     );

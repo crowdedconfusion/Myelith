@@ -183,6 +183,11 @@ pub enum Gatewayantwort {
     /// ohne Stück; der Nutzer holt mit [`Gatewayfrage::Abholen`] nach.
     /// Angehängt.
     Laeuft { anfrage: u64 },
+    /// ⚑ **Der Einstieg sagt ab** (GATEWAY G.1, 2026-12-08): „kein Einstieg in
+    /// Epoche e“, unterschrieben vom Miner (Borsh einer
+    /// `myl_siegel::absage::Einstiegsabsage`). Der Nutzer prüft sie und zieht
+    /// weiter, ohne das Gateway zu belasten. Angehängt.
+    Abgesagt { absage: Vec<u8> },
 }
 
 /// So gross ist ein Stück einer Spurablage höchstens, unter der Grenze
@@ -284,6 +289,16 @@ pub struct Kontostand {
     pub bekannt: bool,
     /// ... und wie hoch der Aufschlag in diesem Netz ist.
     pub aufschlag_konto: u64,
+    /// ⚑ **Ob das Konto seine Schlüssel schon im Zustand trägt**
+    /// (CONSENSUS 9.4, 2026-12-08). Dann unterschreibt das Wallet ohne
+    /// Schlüssel im Zeugen (2 640 Byte weniger), sonst voll.
+    pub schluessel_im_konto: bool,
+    /// ⚑ **Was ein neuer Kanal bei diesem Konto als Gateway noch belegen
+    /// darf**, in Credits (2026-12-09, F14): Deckung (Einsatz durch
+    /// Credit-Preis) weniger offene Kanäle; null für ein Konto, das kein
+    /// Gateway ist. Damit nennt der Klient den Grund, bevor er sendet.
+    /// Angehängt.
+    pub deckung_frei: u64,
 }
 
 /// Die Pods einer Epoche, wie die Kette sie zuteilt.

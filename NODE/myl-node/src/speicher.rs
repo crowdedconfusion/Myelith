@@ -1092,7 +1092,9 @@ mod tests {
             Transaktion::signiere(
                 &crate::kette::Kette::startwert(),
                 &myl_types::pq::Schluesselbund::probe(hoehe as u8),
-                0,
+                // Nicht die erste des Kontos: deren gekürzte Form behielte
+                // die Schlüssel (CONSENSUS 9.4).
+                hoehe,
                 Anweisung::Burn { betrag: 1_000 + hoehe },
             )
             .expect("signieren"),

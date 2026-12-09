@@ -1,7 +1,7 @@
 # TRAINING: das Netzmodell fortschreiben (`myl-train`)
 
-> **Version:** 0.4.7 (`myl-train` 0.3.1)
-> **Datum:** 2026-11-18
+> **Version:** 0.4.8 (`myl-train` 0.3.2)
+> **Datum:** 2026-12-08
 > **Status:** Gebaut sind Datenprovenienz (Merkle-verankerte Korpora,
 > Beweise je Segment, Zuweisung über VRF), der Wachstumsoperator mit
 > Bitbudget und Tiefenwachstum und die Buchkette (aus einem Buch wird
@@ -94,6 +94,10 @@ von dieser Komponente kommt:
 Entsteht mit der Implementierung.
 
 ## Changelog
+
+### v0.4.8 (2026-12-08): Ein Verweis auf die VRF berichtigt (`myl-train` 0.3.2)
+
+- `zuweisung.rs`: Die Saat der Zuweisung kommt aus der Kette (hybride Saat), nicht aus einer VRF; nur der Kommentar.
 
 ### v0.4.7 (2026-11-18): Der Kopf für Nutzer, Betreiber und Entwicklung
 

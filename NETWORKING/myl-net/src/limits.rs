@@ -355,12 +355,6 @@ impl Adressvielfalt {
         self
     }
 
-    /// Mit eigener Grenze je Netzgruppe für ausgehende Verbindungen.
-    pub fn mit_grenze_ausgehend(mut self, grenze: usize) -> Self {
-        self.grenze_ausgehend = grenze;
-        self
-    }
-
     /// Gegenstellen mit Vorrang (Pod-Mitglieder): Für sie gilt die
     /// ausgehende Grenze je Gruppe nicht, wie die Zahlengrenzen nicht.
     pub fn vorrang_setzen(&mut self, peers: impl IntoIterator<Item = PeerId>) {

@@ -490,6 +490,14 @@ pub struct Knoten {
     /// Die unterschriebene Ankündigung der Punkte und der Pipeline-Stand des
     /// Shards, je Epoche.
     shardankuendigung: Option<(u64, Vec<u8>, myl_types::Hash)>,
+    /// ⚑ G.1: die zuletzt unterschriebene Absage, je Höhe einmal (Epoche,
+    /// Höhe, Bytes); sonst zwänge jede Frage den Knoten zu zwei Unterschriften.
+    einstiegsabsage: Option<(u64, u64, Vec<u8>)>,
+    /// ⚑ CONSENSUS 9.1: die zuletzt in Stücken gegebenen Antworten, je Frage
+    /// [`crate::teilweise::HALTEN`] lang, höchstens vier.
+    teilantworten: std::collections::BTreeMap<crate::teilweise::Teilfrage, (std::time::Instant, std::sync::Arc<Vec<u8>>, myl_types::Hash)>,
+    /// ⚑ CONSENSUS 9.1: die angefangene Antwort in Stücken, eine zugleich.
+    teilsammlung: Option<crate::teilweise::Sammlung<libp2p::PeerId>>,
     /// ⚑ Fragen eines Klienten an ein Gateway, die auf Antwort warten (über
     /// die Relaisleitung): an wen, der Rückweg, seit wann.
     gatewayrelais: std::collections::HashMap<
@@ -1800,6 +1808,9 @@ impl Knoten {
             gateway_angemeldet: None,
             shardpunkte: Arc::new(std::sync::Mutex::new(None)),
             shardankuendigung: None,
+            einstiegsabsage: None,
+            teilantworten: std::collections::BTreeMap::new(),
+            teilsammlung: None,
             gatewayrelais: std::collections::HashMap::new(),
             shard_angestossen: None,
             inferenz_plaetze: Plaetze::neu(INFERENZ_IN_ARBEIT_HOECHSTENS),
@@ -2583,6 +2594,18 @@ impl Knoten {
         let schluessel = myl_ledger::getrennt::gateway(self.kette.zustand(), &gateway).map(|g| g.schluessel);
         let deckung = myl_ledger::getrennt::deckung(self.kette.zustand(), &gateway);
         let kanonisch = myl_ledger::getrennt::kanonischer_pod(self.kette.zustand(), a.freigabe.zusage.epoche.0, sitzung);
+        // ⚑ **Der Annahmeschluss** (F11, 2026-12-08): 120 s vor dem
+        //   Buchschluss nimmt der Einstieg keinen neuen Auftrag mehr an; der
+        //   Klient wiederholt den Beginn bis zum Wechsel und fragt dann den
+        //   Pod der neuen Epoche. Lokal, über die Blockzeit des Netzes.
+        let stelle = self.kette.hoehe() % myl_consensus::block::BLOECKE_JE_EPOCHE;
+        let schluss = myl_types::freigabe::annahmeschluss(myl_consensus::block::BLOECKE_JE_EPOCHE, self.kette.takt());
+        if stelle >= schluss {
+            self.protokoll.schreibe(
+                Eintrag::neu("anonym_abgewiesen").zahl("anfrage", sitzung as i64).text("grund", "Annahmeschluss").zahl("stelle", stelle as i64),
+            );
+            return abgelehnt();
+        }
         if let Err(grund) = self.anonymdienst.annehmen(&a, schluessel.as_ref(), deckung, self.kette.zustand().epoch.0, kanonisch) {
             self.protokoll.schreibe(Eintrag::neu("anonym_abgewiesen").zahl("anfrage", sitzung as i64).text("grund", format!("{grund:?}")));
             return abgelehnt();
@@ -2762,9 +2785,139 @@ impl Knoten {
             Some(Nachlieferung::Bezahlt { anfrage }) => Gatewayantwort::Bezahlt { anfrage },
             Some(Nachlieferung::Laeuft { anfrage }) => Gatewayantwort::Laeuft { anfrage },
             Some(Nachlieferung::Inferenz(_)) => Gatewayantwort::Abgelehnt,
+            Some(Nachlieferung::EinstiegAbgesagt { absage }) => Gatewayantwort::Abgesagt { absage },
             _ => Gatewayantwort::Nichts,
         };
         let _ = rueck.send(Relaisantwort::Gateway(a));
+    }
+
+    /// ⚑ **Die ganze Antwort auf eine [`crate::teilweise::Teilfrage`]**,
+    /// kodiert, mit Abdruck; je Frage [`crate::teilweise::HALTEN`] lang
+    /// dieselbe, damit ein Fragender über viele Stücke dieselben Bytes
+    /// bekommt, auch wenn die Kette inzwischen wächst.
+    fn teilantwort(&mut self, frage: crate::teilweise::Teilfrage) -> (std::sync::Arc<Vec<u8>>, myl_types::Hash) {
+        use crate::teilweise::{Teilfrage, GESAMT_HOECHSTENS, HALTEN};
+        let jetzt = std::time::Instant::now();
+        if let Some((t, b, a)) = self.teilantworten.get(&frage) {
+            if jetzt.duration_since(*t) < HALTEN {
+                return (b.clone(), *a);
+            }
+        }
+        let antwort = match frage {
+            Teilfrage::WechselbelegeKompakt { ab } => {
+                Nachlieferung::WechselbelegeKompakt(self.kette.wechselbelege_kompakt_ab(ab, GESAMT_HOECHSTENS as usize / 2))
+            }
+            Teilfrage::LeichterAnker => Nachlieferung::LeichterAnker(self.kette.leichter_anker().map(Box::new)),
+            Teilfrage::VollerAnker => Nachlieferung::VollerAnker(self.kette.voller_anker().map(Box::new)),
+        };
+        let bytes = antwort.als_bytes().filter(|b| b.len() <= GESAMT_HOECHSTENS as usize).unwrap_or_default();
+        let a = crate::teilweise::abdruck(&bytes);
+        let b = std::sync::Arc::new(bytes);
+        self.teilantworten.retain(|_, (t, _, _)| jetzt.duration_since(*t) < HALTEN);
+        if self.teilantworten.len() >= 4 {
+            let aeltester = self.teilantworten.iter().min_by_key(|(_, (t, _, _))| *t).map(|(f, _)| *f);
+            if let Some(f) = aeltester {
+                self.teilantworten.remove(&f);
+            }
+        }
+        self.teilantworten.insert(frage, (jetzt, b.clone(), a));
+        (b, a)
+    }
+
+    /// Das Stück ab `von` der Antwort auf `frage`; `Nichts` hinter dem Ende.
+    fn teilantwort_stueck(&mut self, frage: crate::teilweise::Teilfrage, von: u32) -> Nachlieferung {
+        let (bytes, abdruck) = self.teilantwort(frage);
+        match crate::teilweise::stueck(&bytes, von) {
+            Some(daten) => Nachlieferung::Teilweise { frage, gesamt: bytes.len() as u32, abdruck, von, daten },
+            None => Nachlieferung::Nichts,
+        }
+    }
+
+    /// ⚑ **Die gewöhnliche Antwort, wenn sie in eine passt, sonst das erste
+    /// Stück** (CONSENSUS 9.1).
+    fn oder_in_stuecken(&mut self, frage: crate::teilweise::Teilfrage) -> Nachlieferung {
+        let gewoehnlich = match frage {
+            crate::teilweise::Teilfrage::WechselbelegeKompakt { ab } => Nachlieferung::WechselbelegeKompakt(
+                self.kette.wechselbelege_kompakt_ab(ab, myl_types::protocol::MAX_ANFRAGE_BYTES / 2),
+            ),
+            crate::teilweise::Teilfrage::LeichterAnker => Nachlieferung::LeichterAnker(self.kette.leichter_anker().map(Box::new)),
+            crate::teilweise::Teilfrage::VollerAnker => Nachlieferung::VollerAnker(self.kette.voller_anker().map(Box::new)),
+        };
+        if gewoehnlich.als_bytes().is_some_and(|b| b.len() <= crate::teilweise::STUECK_BYTES) {
+            return gewoehnlich;
+        }
+        self.protokoll.schreibe(Eintrag::neu("in_stuecken").text("frage", format!("{frage:?}")));
+        self.teilantwort_stueck(frage, 0)
+    }
+
+    /// ⚑ **Ein Stück einer Antwort ist da** (CONSENSUS 9.1): anfügen und das
+    /// nächste erbitten, oder das Ganze wie eine gewöhnliche Antwort
+    /// behandeln, wenn es genau die Antwort auf die Frage ist.
+    fn teilstueck_erhalten(
+        &mut self,
+        von: libp2p::PeerId,
+        frage: crate::teilweise::Teilfrage,
+        gesamt: u32,
+        abdruck: myl_types::Hash,
+        stelle: u32,
+        daten: &[u8],
+    ) {
+        use crate::teilweise::{Fortschritt, Sammlung, Teilfrage, SAMMELN_HOECHSTENS};
+        let jetzt = std::time::Instant::now();
+        if stelle == 0 {
+            // Eine neue nur, wenn keine läuft oder die laufende verwaist ist
+            // oder von derselben Gegenstelle kommt.
+            let frei = self.teilsammlung.as_ref().is_none_or(|s| s.von == von || jetzt.duration_since(s.seit) > SAMMELN_HOECHSTENS);
+            if !frei {
+                return;
+            }
+            self.teilsammlung = Sammlung::beginnen(von, frage, gesamt, abdruck, 0, jetzt);
+        }
+        let Some(s) = self.teilsammlung.as_mut() else {
+            return;
+        };
+        if s.von != von {
+            return;
+        }
+        s.seit = jetzt;
+        match s.anfuegen(von, frage, gesamt, abdruck, stelle, daten) {
+            Fortschritt::Weiter(naechste) => {
+                if let Some(d) = (Nachforderung::Teilweise { frage, von: naechste }).als_bytes() {
+                    let _ = self.kommandos.send(NodeCommand::Anfrage { an: von, daten: d });
+                }
+            }
+            Fortschritt::Verworfen => {
+                self.teilsammlung = None;
+                self.protokoll.schreibe(Eintrag::neu("in_stuecken_verworfen").text("von", von.to_string()).zahl("stelle", stelle as i64));
+            }
+            Fortschritt::Fertig(ganz) => {
+                self.teilsammlung = None;
+                let passt = matches!(
+                    (frage, Nachlieferung::aus_bytes(&ganz)),
+                    (Teilfrage::WechselbelegeKompakt { .. }, Some(Nachlieferung::WechselbelegeKompakt(_)))
+                        | (Teilfrage::LeichterAnker, Some(Nachlieferung::LeichterAnker(_)))
+                        | (Teilfrage::VollerAnker, Some(Nachlieferung::VollerAnker(_)))
+                );
+                self.protokoll.schreibe(Eintrag::neu("in_stuecken_fertig").zahl("bytes", ganz.len() as i64).wahr("passt", passt));
+                if passt {
+                    self.vermerke(NodeEvent::AntwortEingegangen { von, daten: ganz, zweck: None });
+                }
+            }
+        }
+    }
+
+    /// ⚑ **Die Absage für `epoche`** (GATEWAY G.1), auf der laufenden Höhe,
+    /// je Höhe einmal unterschrieben; ohne Konsensschlüssel keine.
+    fn einstiegsabsage_fuer(&mut self, epoche: u64) -> Option<Vec<u8>> {
+        let hoehe = self.kette.hoehe();
+        if let Some((e, h, b)) = &self.einstiegsabsage {
+            if *e == epoche && *h == hoehe {
+                return Some(b.clone());
+            }
+        }
+        let bytes = self.netzschluessel.as_ref()?.einstiegsabsage(myl_types::ids::EpochId(epoche), hoehe).ok()?;
+        self.einstiegsabsage = Some((epoche, hoehe, bytes.clone()));
+        Some(bytes)
     }
 
     /// ⚑ **Der Knoten kündigt sich seinem Shard je Epoche selbst an** und
@@ -2839,10 +2992,22 @@ impl Knoten {
         // ⚑ Der Einsatz (`--einsatz`): Ohne ihn deckt das Gateway keinen
         //   Kanal (Konzept 8.5), also hinterlegt es ihn, sobald das Guthaben
         //   ihn trägt.
+        // ⚑ **Die Deckung in Credits** (`--deckung`, 2026-12-09, F14): Die
+        //   Kette rechnet sie als Einsatz durch Credit-Preis; steigt der
+        //   Preis, schrumpft sie. 📌 Im Nachtlauf `nacht-n2` fiel sie bei
+        //   festen 2 MYL von 20 000 auf 624 Credits, und ab Epoche 10 kam kein
+        //   Kanal mehr in die Kette. Das Gateway zieht den Einsatz deshalb mit
+        //   dem Preis nach, so weit das Guthaben reicht.
         let konto = self.kette.konto(&gateway);
-        let fehlt = self.konfig.einsatz.unwrap_or(0).saturating_sub(konto.staked);
-        if fehlt > 0 && konto.balance > fehlt + PROBEHAHN_POLSTER / 4 && !self.schon_gesendet("gateway_einsatz") {
-            anweisungen.push(myl_consensus::block::Anweisung::EinsatzHinterlegen { betrag: fehlt });
+        let preis = self.kette.zustand().credit_price.max(1);
+        let ziel = self.konfig.einsatz.unwrap_or(0).max(self.konfig.deckung.unwrap_or(0).saturating_mul(preis));
+        let fehlt = ziel.saturating_sub(konto.staked);
+        let moeglich = fehlt.min(konto.balance.saturating_sub(PROBEHAHN_POLSTER / 4));
+        if moeglich > 0 && !self.schon_gesendet("gateway_einsatz") {
+            if moeglich < fehlt {
+                self.protokoll.schreibe(Eintrag::neu("gateway_deckung_knapp").zahl("fehlt", (fehlt - moeglich).min(i64::MAX as u64) as i64));
+            }
+            anweisungen.push(myl_consensus::block::Anweisung::EinsatzHinterlegen { betrag: moeglich });
         }
         if myl_ledger::getrennt::gateway(self.kette.zustand(), &gateway).is_none() {
             if self.gateway_angemeldet.is_none_or(|t| t.elapsed() > crate::gatewaydienst::ABRECHNUNG_ERNEUT) {
@@ -4228,9 +4393,9 @@ impl Knoten {
             )
         };
         // Der Credit-Preis und die Zwillinge (Stufe 1), 2026-10-28.
-        let (credit_preis, einig, uneinig, zurueck) = {
+        let (credit_preis, einig, uneinig, zurueck, preisbildung) = {
             let z = self.kette.zustand();
-            (z.credit_price, z.zwillinge_einig, z.zwillinge_uneinig, z.zurueckgehalten.len())
+            (z.credit_price, z.zwillinge_einig, z.zwillinge_uneinig, z.zurueckgehalten.len(), z.preisbildung)
         };
         eintrag = eintrag
             .zahl("grundpreis_milli", grundpreis.min(i64::MAX as u64) as i64)
@@ -4238,6 +4403,10 @@ impl Knoten {
             .zahl("pruefpunkt_bestaetigt", bestaetigt.min(i64::MAX as u64) as i64)
             .zahl("pruefpunkt_gerechtfertigt", self.kette.gerechtfertigt_bis().min(i64::MAX as u64) as i64)
             .zahl("credit_preis", credit_preis.min(i64::MAX as u64) as i64)
+            // ⚑ Die Teile des Preises (2026-12-09): Untergrenze aus den
+            //   Kosten (ganze Kleinstbeträge), Zuschlag in Tausendsteln.
+            .zahl("preis_untergrenze", preisbildung.untergrenze_fein >> 32)
+            .zahl("preis_zuschlag_milli", ((preisbildung.zuschlag as i128 * 1_000) >> 16) as i64)
             .zahl("zwillinge_einig", einig.min(i64::MAX as u64) as i64)
             .zahl("zwillinge_uneinig", uneinig.min(i64::MAX as u64) as i64)
             .zahl("rueckbuchungen", self.kette.zustand().rueckbuchungen.min(i64::MAX as u64) as i64)
@@ -4922,11 +5091,15 @@ impl Knoten {
         let n = self.tx_puffer.len().min(TX_STAPEL_HOECHSTENS);
         let (stapel, marken): (Vec<_>, Vec<_>) = self.tx_puffer.drain(..n).unzip();
         self.tx_puffer_seit = std::time::Instant::now();
+        // ⚑ CONSENSUS 9.4: Wer ohne Schlüssel sendet und dessen Schlüssel
+        //   dieser Knoten nicht kennt (zustandslos, oder noch nicht so weit),
+        //   wird weder geprüft noch bestraft: Ignorieren, wie ein voller Puffer.
+        let (stapel, marken, schluessel) = self.bekannte_aussondern(stapel, marken);
         let netz = self.kette.netzwert();
         let kanal = self.tx_geprueft_kanal.clone();
         let kommandos = self.kommandos.clone();
         tokio::task::spawn_blocking(move || {
-            let ergebnisse = myl_consensus::block::pruefe_alle(&stapel, &netz);
+            let ergebnisse = myl_consensus::block::pruefe_alle_mit(&stapel, &netz, &|a| schluessel.get(a).cloned());
             for (marke, ergebnis) in marken.into_iter().zip(&ergebnisse) {
                 if let Some(marke) = marke {
                     let urteil = if ergebnis.is_some() { myl_net::Urteil::Annehmen } else { myl_net::Urteil::Verwerfen };
@@ -4937,6 +5110,51 @@ impl Knoten {
             let _ = kanal.send(gut);
             drop(platz);
         });
+    }
+
+    /// ⚑ **Sondert die Transaktionen ohne Schlüssel aus, deren Schlüssel
+    /// dieser Knoten nicht kennt** (CONSENSUS 9.4), mit dem Urteil
+    /// „Ignorieren", und gibt die Schlüssel der übrigen mit: Die Prüfung
+    /// läuft in einer Rechenaufgabe ohne Zugriff auf den Zustand.
+    fn bekannte_aussondern(
+        &self,
+        stapel: Vec<myl_consensus::block::Transaktion>,
+        marken: Vec<Option<myl_net::Pruefmarke>>,
+    ) -> (
+        Vec<myl_consensus::block::Transaktion>,
+        Vec<Option<myl_net::Pruefmarke>>,
+        std::collections::HashMap<myl_types::ids::Address, myl_types::pq::Doppelschluessel>,
+    ) {
+        let mut schluessel = std::collections::HashMap::new();
+        let (mut s, mut m) = (Vec::with_capacity(stapel.len()), Vec::with_capacity(marken.len()));
+        for (tx, marke) in stapel.into_iter().zip(marken) {
+            if tx.zeuge.ist_bekannt() {
+                match self.kette.konto(&tx.absender).schluessel {
+                    Some(k) => {
+                        schluessel.insert(tx.absender, k);
+                    }
+                    None => {
+                        self.urteilen(marke, myl_net::Urteil::Ignorieren);
+                        continue;
+                    }
+                }
+            }
+            s.push(tx);
+            m.push(marke);
+        }
+        (s, m, schluessel)
+    }
+
+    /// Die Schlüssel der Absender ohne Schlüssel im Zeugen, soweit dieser
+    /// Knoten sie kennt (CONSENSUS 9.4).
+    fn schluessel_der_bekannten(
+        &self,
+        txs: &[myl_consensus::block::Transaktion],
+    ) -> std::collections::HashMap<myl_types::ids::Address, myl_types::pq::Doppelschluessel> {
+        txs.iter()
+            .filter(|t| t.zeuge.ist_bekannt())
+            .filter_map(|t| self.kette.konto(&t.absender).schluessel.map(|k| (t.absender, k)))
+            .collect()
     }
 
     /// Ein geprüfter Stapel von der Relaisleitung: aufnehmen, verbreiten,
@@ -5108,6 +5326,7 @@ impl Knoten {
                     Some(
                         Nachforderung::Wechselbelege { .. }
                         | Nachforderung::WechselbelegeKompakt { .. }
+                        | Nachforderung::Teilweise { .. }
                         | Nachforderung::Datei { .. }
                         | Nachforderung::Spur(_)
                         | Nachforderung::Verlauf(_)
@@ -5339,7 +5558,9 @@ impl Knoten {
                                     pipeline: *p,
                                     pod: myl_types::ids::PodId::new(pod),
                                 },
-                                _ => Nachlieferung::Nichts,
+                                // ⚑ G.1: ohne Ankündigung eine unterschriebene
+                                //   Absage statt Schweigen.
+                                _ => self.einstiegsabsage_fuer(epoche).map_or(Nachlieferung::Nichts, |absage| Nachlieferung::EinstiegAbgesagt { absage }),
                             },
                             0,
                         ))
@@ -5473,8 +5694,11 @@ impl Knoten {
                         Some((Nachlieferung::Nichts, 0))
                     }
                     // ⚑ Leichter Abzug: Anker, Stücke, Kontobeweise (2026-10-29).
-                    Some(Nachforderung::LeichterAnker) => Some((Nachlieferung::LeichterAnker(self.kette.leichter_anker().map(Box::new)), 0)),
-                    Some(Nachforderung::VollerAnker) => Some((Nachlieferung::VollerAnker(self.kette.voller_anker().map(Box::new)), 0)),
+                    // ⚑ CONSENSUS 9.1: Was nicht in eine Antwort passt, geht in
+                    //   Stücken (das erste statt der Antwort).
+                    Some(Nachforderung::LeichterAnker) => Some((self.oder_in_stuecken(crate::teilweise::Teilfrage::LeichterAnker), 0)),
+                    Some(Nachforderung::VollerAnker) => Some((self.oder_in_stuecken(crate::teilweise::Teilfrage::VollerAnker), 0)),
+                    Some(Nachforderung::Teilweise { frage, von }) => Some((self.teilantwort_stueck(frage, von), 0)),
                     Some(Nachforderung::LeichterAbzug { hoehe, ab }) => {
                         let stueck = self.kette.ablage().and_then(|a| a.leicht().stueck_lesen(hoehe, ab).ok().flatten());
                         Some((
@@ -5490,10 +5714,9 @@ impl Knoten {
                     )),
                     // ⚑ Gefaltet (A44): dieselbe Grenze fuer die Bytes; was der
                     //   Empfaenger entfalten darf, haelt `falten_bis` ein.
-                    Some(Nachforderung::WechselbelegeKompakt { ab }) => Some((
-                        Nachlieferung::WechselbelegeKompakt(self.kette.wechselbelege_kompakt_ab(ab, myl_types::protocol::MAX_ANFRAGE_BYTES / 2)),
-                        0,
-                    )),
+                    Some(Nachforderung::WechselbelegeKompakt { ab }) => {
+                        Some((self.oder_in_stuecken(crate::teilweise::Teilfrage::WechselbelegeKompakt { ab }), 0))
+                    }
                     Some(Nachforderung::Kontobeweise(adressen)) => {
                         let adressen: Vec<_> = adressen.into_iter().take(crate::nachschub::KONTOBEWEISE_JE_ANFRAGE).collect();
                         // Ohne Beweise eine leere Lieferung, nie `Nichts`.
@@ -5681,6 +5904,9 @@ impl Knoten {
                     }
                     Some(Nachlieferung::Kontobeweise { hoehe, beweise }) => return self.kontobeweise_erhalten(hoehe, beweise),
                     Some(Nachlieferung::Wechselbelege(belege)) => return self.wechselbelege_erhalten(von, belege),
+                    Some(Nachlieferung::Teilweise { frage, gesamt, abdruck, von: stelle, daten }) => {
+                        return self.teilstueck_erhalten(von, frage, gesamt, abdruck, stelle, &daten);
+                    }
                     Some(Nachlieferung::WechselbelegeKompakt(folge)) => {
                         if self.belege_kompakt_bei.is_some_and(|(p, _)| p == von) {
                             self.belege_kompakt_bei = None;
@@ -7571,12 +7797,15 @@ impl Knoten {
             return;
         }
         self.nach_dem_ruhen_anmelden(ich);
-        let neueste = self.kette.zustand().zusagen.get(ich).and_then(|l| l.last()).and_then(|z| z.modell(&soll.abdruck).copied());
-        if neueste == Some(soll) || self.schon_gesendet("zusage") {
+        // ⚑ Neu zugesagt wird auch, wenn sich die Kosten geändert haben
+        //   (2026-12-09).
+        let kosten = self.konfig.kosten.unwrap_or(0);
+        let neueste = self.kette.zustand().zusagen.get(ich).and_then(|l| l.last()).and_then(|z| z.modell(&soll.abdruck).copied().map(|m| (m, z.kosten_je_credit)));
+        if neueste == Some((soll, kosten)) || self.schon_gesendet("zusage") {
             return;
         }
         let ab = myl_types::ids::EpochId(self.kette.zustand().epoch.0 + 1);
-        let mut zusage = myl_types::zusage::Kapazitaetszusage::neu(*ich, ab, self.zugesagt_bytes).mit_modell(soll);
+        let mut zusage = myl_types::zusage::Kapazitaetszusage::neu(*ich, ab, self.zugesagt_bytes).mit_modell(soll).mit_kosten(kosten);
         let Some(k) = self.netzschluessel.as_ref() else {
             return;
         };
@@ -7940,6 +8169,10 @@ impl Knoten {
                     grundpreis_milli: z.grundpreis_milli.max(self.konfig.netz.gebuehren.boden_milli),
                     bekannt: z.accounts.contains_key(&adresse),
                     aufschlag_konto: self.konfig.netz.gebuehren.aufschlag_konto,
+                    schluessel_im_konto: konto.schluessel.is_some(),
+                    deckung_frei: myl_ledger::getrennt::gateway(z, &adresse).map_or(0, |_| {
+                        myl_ledger::getrennt::deckung(z, &adresse).saturating_sub(myl_ledger::getrennt::offen_bei(z, &adresse))
+                    }),
                 }));
             }
             // ⚑ **Der Stand einer Sitzung** (Fund 707): was ein Klient
@@ -7985,7 +8218,8 @@ impl Knoten {
                     return;
                 };
                 let nonce = t.nonce;
-                let g = match t.pruefe(&self.kette.netzwert()) {
+                let schluessel = if t.zeuge.ist_bekannt() { self.kette.konto(&t.absender).schluessel } else { None };
+                let g = match t.pruefe_mit(&self.kette.netzwert(), schluessel.as_ref()) {
                     Ok(g) => g,
                     Err(e) => {
                         let _ = rueck.send(Relaisantwort::Fehler(format!("Transaktion ungültig: {e:?}")));
@@ -8013,11 +8247,15 @@ impl Knoten {
                 let n = txs.len();
                 let netz = self.kette.netzwert();
                 let kanal = self.relais_geprueft_kanal.clone();
+                let gelesen: Vec<myl_consensus::block::Transaktion> =
+                    txs.iter().filter_map(|b| borsh::from_slice::<myl_consensus::block::Transaktion>(b).ok()).collect();
+                let schluessel = self.schluessel_der_bekannten(&gelesen);
                 tokio::task::spawn_blocking(move || {
-                    let gelesen: Vec<myl_consensus::block::Transaktion> =
-                        txs.iter().filter_map(|b| borsh::from_slice::<myl_consensus::block::Transaktion>(b).ok()).collect();
                     let gut: Vec<myl_consensus::block::GepruefteTransaktion> =
-                        myl_consensus::block::pruefe_alle(&gelesen, &netz).into_iter().flatten().collect();
+                        myl_consensus::block::pruefe_alle_mit(&gelesen, &netz, &|a| schluessel.get(a).cloned())
+                            .into_iter()
+                            .flatten()
+                            .collect();
                     let _ = kanal.send((gut, n, rueck));
                 });
             }
@@ -9676,14 +9914,6 @@ fn ist_waehlfehler(grund: &str) -> bool {
 fn ist_staufehler(grund: &str) -> bool {
     myl_net::stau::ist_stau(grund)
 }
-
-/// ⚑ **So viele Spurablagen hält ein Knoten** (Stufe 2, 2026-10-28): je
-/// Bündel eine, über wenige Epochen; die Ziehung kommt eine Epoche nach dem
-/// Bündel. Seit 2026-11-05 nur mit dem unterschriebenen Bündel, je Bündel
-/// eine, und die älteste Epoche fällt zuerst. Seit 2026-11-23 auf der
-/// Platte und nach Epochen aufgehoben ([`crate::spurlager`]); bis dahin 32
-/// im Arbeitsspeicher.
-pub const SPURABLAGEN_HOECHSTENS: usize = crate::spurlager::ABLAGEN_HOECHSTENS;
 
 /// ⚑ **So viele Spurablagen kommen zugleich in Stücken an** (2026-11-23):
 /// vier, je bis zur Grenze aus dem Deckel ([`myl_types::spurablage_hoechstens_bytes`],

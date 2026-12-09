@@ -345,20 +345,6 @@ pub enum Parameter {
     Abstimmungsmehrheit,
     /// Zahl der Epochen, die eine Abstimmung offen steht.
     Abstimmungsfenster,
-    /// ⚑ **Welche Signaturverfahren gerade gelten** (0, 1 oder 2).
-    ///
-    /// Der Schalter für den Wechsel auf ein quantensicheres Verfahren.
-    /// Drei Stufen und nicht zwei, weil ein Sprung von „nur klassisch"
-    /// auf „nur quantensicher" jeden Validator ungültig machte, der
-    /// seinen zweiten Schlüssel noch nicht veröffentlicht hat, und damit
-    /// die Kette anhielte. Die Folge ist einbahnig: Ein Rückschritt
-    /// öffnete das gebrochene Verfahren wieder, und genau dann, wenn
-    /// jemand es gebrochen hat.
-    ///
-    /// **Änderbar, aber nur um einen Schritt nach vorn.** Die zweite
-    /// Bedingung, dass alle Validatoren bereit sind, prüft der Konsens:
-    /// Die Registry kennt Parameter, nicht Validatoren.
-    Signaturstufe,
     /// ⚑ **Archivbudget je berechtigtem Miner, in Bytes** (2026-12-05,
     /// Konzept Archiv D). Die Kapazität des Archivs ist Berechtigte mal
     /// Budget; was der Löschcode darüber hinaus belegen würde, verfällt,
@@ -454,7 +440,7 @@ impl Parameter {
     /// kanonischen Hash** über die Registry, und jede Prüfung läuft
     /// über diese Liste statt über die Kartenreihenfolge. Käme eines
     /// der drei hinzu, wäre das Einschieben eine Protokolländerung.
-    pub fn alle() -> [Parameter; 36] {
+    pub fn alle() -> [Parameter; 35] {
         use Parameter::*;
         [
             Stichprobenrate,
@@ -490,7 +476,6 @@ impl Parameter {
             GesamtangebotFestgelegtDurchBurnAndMint,
             BurnAndMintPrinzip,
             DeterminismusPflicht,
-            Signaturstufe,
             Archivbudget,
             Gatewayanteil,
         ]
@@ -531,7 +516,6 @@ impl Parameter {
             Abstimmungsquorum => "Abstimmungsquorum",
             Abstimmungsmehrheit => "Abstimmungsmehrheit",
             Abstimmungsfenster => "Abstimmungsfenster",
-            Signaturstufe => "Signaturstufe",
             Archivbudget => "Archivbudget je Miner",
             Gatewayanteil => "Anteil der Gateways an der Prägung",
             Blockzeit => "Blockzeit",
@@ -637,7 +621,7 @@ impl ParameterRegistry {
         werte.insert(KernelWhitelist, Wert::Hashmenge(BTreeSet::new()));
         // Kap. 5.4: Auslastungsziel 0,8. 📌 Bis zum 2026-11-10 stand hier
         // 0,7 mit derselben Quellenangabe (Fund 668); das Papier und die
-        // Preisbildung im Knoten (`CREDIT_PREIS_ZIEL`) sagen 0,8.
+        // Preisbildung (`myl_tokenomics::credit_preis::ZIEL`) sagen 0,8.
         werte.insert(Auslastungsziel, Wert::Bruch { zaehler: 8, nenner: 10 });
         // Design-Entscheidung 2026-08-13: 7 Tage.
         werte.insert(Streitfrist, Wert::Ganzzahl(7 * 24 * 60 * 60));
@@ -667,15 +651,6 @@ impl ParameterRegistry {
         werte.insert(
             Abstimmungsfenster,
             Wert::Ganzzahl(crate::abstimmung::FENSTER_VORGABE),
-        );
-        // ⚑ **`Beide` ab Genesis** (2026-12-04): Prüfpunktstimmen,
-        // Erzeugerunterschriften, Transaktionen und Ankündigungen tragen BLS
-        // **und** ML-DSA-87, beide Pflicht. Bis dahin stand hier „nur
-        // klassisch“, weil es kein zweites Verfahren gab. Der einzige
-        // erlaubte Schritt ist jetzt der nach `NurQuantensicher`.
-        werte.insert(
-            Signaturstufe,
-            Wert::Ganzzahl(myl_types::pq::Signaturstufe::Beide.zahl()),
         );
         // Konzept Archiv D, 2026-12-05: 20 GiB je Berechtigtem; ein Test
         // hält es gegen `myl_ledger::archiv::ARCHIV_BUDGET_BYTES`.

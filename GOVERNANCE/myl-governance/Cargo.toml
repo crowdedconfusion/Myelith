@@ -1,6 +1,6 @@
 [package]
 name = "myl-governance"
-version = "0.21.0"
+version = "0.22.1"
 edition = "2021"
 rust-version = "1.99"
 description = "Parameter-Governance für Myelith (Whitepaper Kap. 10.3): Registry aller Governance-Parameter mit Änderbarkeits-Rang, technische Durchsetzung des Verfassungsrangs und Prüfung der Sicherheitsinvarianten aus Anhang B bereits am Vorschlag."
@@ -11,11 +11,6 @@ publish = false
 myl-types = { path = "../../SHARED_TYPES/myl-types" }
 myl-tokenomics = { path = "../../TOKENOMICS/myl-tokenomics" }
 myl-consensus = { path = "../../CONSENSUS/myl-consensus" }
-# Für die Kontrollsegment-Schranke aus Fund 58: Die Formel steht dort, wo
-# der Mechanismus steht, und wird hier **benutzt** statt wiederholt —
-# dieselbe Arbeitsteilung wie bei `myl_tokenomics::s_min`. Kein Zyklus:
-# `myl-verifier` kennt diese Komponente nicht.
-myl-verifier = { path = "../../VERIFICATION/myl-verifier" }
 
 [dev-dependencies]
 # Nur für `tests/gleichstand.rs`: Die drei Zehn-Epochen-Fenster

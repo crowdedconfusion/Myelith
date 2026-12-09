@@ -1,7 +1,7 @@
 # TESTCLIENT: das Messgerät (`myl-testclient`, Programm `myl-test`)
 
-> **Version:** 0.83.2
-> **Datum:** 2026-12-08
+> **Version:** 0.86.1
+> **Datum:** 2026-12-09
 > **Status:** `myl-test` fährt Hardware-, Determinismus- und
 > Konformitätsläufe mit einem Protokoll, das zwischen Maschinen und
 > Modellständen vergleichbar bleibt; `vergleich` urteilt über zwei
@@ -537,6 +537,35 @@ COMPUTE_PIPELINE Phase 1: erstmals über einen aufrufbaren Befehl statt
 über einen Integrationstest.
 
 ## Changelog
+
+### v0.86.1 (2026-12-09): Ziehungen ohne Checker sind ein Befund (`myl-testclient` 0.86.1)
+
+- `podlauf.py` meldet jede Epoche, deren Ziehung keinen Checker bekam. Vorher stand das nur als Zahl in der Zeile `Stichprobe`.
+
+### v0.86.0 (2026-12-09): Miner mit Kosten, der Credit-Preis je Epoche geprüft (`myl-testclient` 0.86.0)
+
+- ⚑ **`podlauf.py`:** Jeder Miner nennt `--kosten` zwischen 50 und 70 (fest je Name). Die Auswertung zeigt den Preis je Epoche mit Untergrenze und Zuschlag und meldet einen Sprung über die Hälfte in einer Epoche, einen Preis unter der Untergrenze und einen Lauf ohne jede Untergrenze.
+
+### v0.85.1 (2026-12-09): Fälscherprüfung nur, wo verglichen wurde; die Agentin bekommt vor jedem Auftrag Geld (`myl-testclient` 0.85.1)
+
+- 📌 **`podlauf.py`, Fälscher:** Uneinig muss sein Paar nur in Epochen sein, in denen das Netz überhaupt ein Paar verglichen hat; Epochen ohne Vergleich stehen im Bericht. In `kurz-n4` und `kurz-n5` war es jeweils die erste Epoche mit Pods, netzweit (0, 0).
+- 📌 **`podlauf.py`, Agentenaufträge:** eine Runde Vorrat statt drei, und vor jedem Auftrag nach dem ersten 3 MYL Probegeld ins Wallet der Agentin; geben die Probekonten das nicht her, steht es im Bericht und nicht als Befund. Der Credit-Preis stieg in `kurz-n5` und `kurz-n6` von rund 90 auf über 1 000, ein Vorrat von drei Runden (14 420 Credits) kostete zuletzt über 8 MYL, und die Aufträge endeten an der Tür mit 402 („deckt den Nachkauf nicht“). Das war auch der Grund für die Aufträge ohne Runde im Nachtlauf.
+- `probegeld(…, pflicht=False)`: Ein Fehlschlag wird berichtet, ohne Befund.
+- 📌 **Gateway mit `--deckung 4096`** statt 2 048: In `kurz-n6` blieben bei drei offenen Kanälen 477 Credits frei, der vierte (512) wurde abgewiesen, mit Grund („das Gateway ist nicht gedeckt“).
+### v0.85.0 (2026-12-09): Probegeld weicht vergebenen Nummern aus, Trennung je Epoche, Gateway mit Deckung (`myl-testclient` 0.85.0)
+
+- 📌 **`probegeld`:** Ist die Nummer einer Quelle schon vergeben (eine Überweisung des Probehahns derselben Probekonten wartet noch), nimmt es die nächste Quelle und liest nach einer Pause neu. Gefunden im Nachtlauf `nacht-n2`.
+- ⚑ **`podlauf.py`, Trennung:** Erwartet wird ein Prüfpunkt nur, wenn in jeder berührten Epoche drei Viertel ihrer Stimmenden beim Erzeuger lagen; der Satz wechselt am Epochenrand. 📌 In `nacht-n2` lag eine Trennung über Höhe 9 000, die Schätzung vom alten Satz sagte 7 von 8.
+- ⚑ **Gateway mit `--deckung 2048`**, und vor jeder Runde der getrennten Kenntnis Probegeld, wenn sein Guthaben das Nachziehen nicht trägt (F14).
+
+### v0.84.1 (2026-12-09): Probegeld meldet seinen Fehlschlag sofort (`myl-testclient` 0.84.1)
+
+- `netzbedingungen/podlauf.py`: Scheitert `probegeld`, meldet der Lauf es sofort mit der Ausgabe des Programms. 📌 Vorher stand der Grund nur im Schlussbericht, und der Folgeschritt (das Gateway hinterlegt seinen Einsatz) wartete still 1 080 s bis zu seiner Frist; im Vorlauf vom 2026-12-09 brach der Lauf so ohne Grund ab.
+
+### v0.84.0 (2026-12-08): Krypto-Stufe mit ML-DSA, Saat ohne VRF, Last gemischt (`myl-testclient` 0.84.0)
+
+- Die Stufe `krypto` des Selbsttests prüft statt der entfernten VRF eine ML-DSA-87-Unterschrift (deterministisch, mit Gegenproben für fremde Botschaft und fremden Kontext); `stufe_epochenseed` prüft `epochenseed` auf Bestimmtheit und Abhängigkeit von Saat und Epoche.
+- ⚑ Der Lastgeber sendet ab dem Zeitpunkt, an dem ein Konto seine Schlüssel im Zustand trägt, ohne Schlüssel im Zeugen (CONSENSUS 9.4); die Last läuft so gemischt aus beiden Formen.
 
 ### v0.83.2 (2026-12-08): Kompaktblöcke im Podlauf (`myl-testclient` 0.83.2)
 

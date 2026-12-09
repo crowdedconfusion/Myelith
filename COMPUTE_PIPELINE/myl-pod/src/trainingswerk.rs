@@ -41,7 +41,7 @@ use std::sync::Arc;
 use integer_llm_runtime::loader::load_model_fuer_netz;
 use integer_llm_runtime::model::IntegerModel;
 use integer_llm_runtime::shardtraining::{
-    rueckwaerts, vorwaerts, Shardfehler, Shardgewichte, Shardvorgaben,
+    rueckwaerts, vorwaerts, Shardgewichte, Shardvorgaben,
 };
 use integer_llm_runtime::trainingsschleife::Trainingsvorgaben;
 
@@ -297,9 +297,6 @@ fn hex_zu_hash(hex: &str) -> myl_types::hash::Hash {
     }
     myl_types::hash::Hash(b)
 }
-
-/// Der Fehlerfall eines Shards, für Aufrufer sichtbar gemacht.
-pub type Werkfehler = Shardfehler;
 
 #[cfg(test)]
 mod tests {

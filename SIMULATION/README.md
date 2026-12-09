@@ -1,6 +1,6 @@
 # Protokollsimulation und Sicherheitsaudit
 
-> **Version:** `myl-simulation` 0.2.5
+> **Version:** `myl-simulation` 0.2.6
 > **Datum:** 2026-12-08
 > **Status:** Ein Szenario läuft (Segmentweg über alle Schichten) mit
 > Abdeckungsbericht. `latency_sim.py` und `security_sim.py` laufen seit
@@ -45,6 +45,10 @@ Aufschaukeln über Layer in B.5.6, und B.8 seit dem Entfernen von
 `genesis_supply_sim.py`.
 
 ## Changelog
+
+### v0.2.6 (2026-12-08): Nur noch die Komponenten, deren Nähte geprüft werden (`myl-simulation` 0.2.6)
+
+- `myl-consensus` und `myl-pod` aus dem Manifest: Kein Szenario rief sie. Die Kistenbeschreibung sagt jetzt, dass die Kiste an den Komponenten hängt, deren Nähte sie prüft, nicht an allen.
 
 ### v0.2.5 (2026-12-08): `serde_json` 1.0.157 (`myl-simulation` 0.2.5)
 

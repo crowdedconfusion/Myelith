@@ -25,8 +25,8 @@
 //!
 //! # ⚑ Die Saat, und woher sie kommt
 //!
-//! Gemischt wird mit [`crate::vrf_seed::seed_alpha`] aus der übergebenen
-//! Saat und der Epoche, mit eigenem Trennstring.
+//! Gemischt wird mit [`seed_alpha`] aus der übergebenen Saat und der
+//! Epoche, mit eigenem Trennstring.
 //!
 //! ⚑ **Seit dem 2026-11-03 ist die Saat `β`** der Vorepoche: eine
 //! Schwellen-BLS-Signatur des Stimmsatzes über die Epochennummer, also
@@ -51,7 +51,6 @@ use myl_types::node_metadata::GeoRegion;
 
 use crate::miner_filter::filter_miners;
 use crate::shard_assignment::{assign_pods, pod_groesse, MinerCluster, Zuteilung};
-use crate::vrf_seed::seed_alpha;
 use myl_types::seed_rng::deterministic_shuffle;
 use sha2::{Digest, Sha256};
 
@@ -154,6 +153,31 @@ pub fn zonen_cluster(
         });
     }
     cluster
+}
+
+/// Kanonische Bytefolge, aus der der Seed einer Epoche gehasht wird.
+///
+/// **Aufbau:** `"MYELITH_EPOCH_SEED_v1" ‖ saat ‖ u64_le(epoch)`
+///
+/// **Warum die Epoche mit hinein muss (Fund A20):** Bis
+/// `myl-scheduler` v0.2.10 hing die Ausgabe nur an der Saat. Zwei Epochen
+/// mit derselben Saat (Reorganisation, leere Epoche, Neustart aus einem
+/// Snapshot) hätten exakt dieselbe Pod-Bildung, Shard-Zuweisung und
+/// Stichprobenauswahl ergeben, und ein Seed für Epoche 42 hätte als Seed
+/// für Epoche 99 gegolten.
+///
+/// Hier seit dem 2026-12-08; bis dahin stand die Funktion neben der VRF
+/// (`vrf_seed`, entfernt: die Saat kommt seit dem 2026-11-03 aus der
+/// Schwellensignatur, gemischt mit Festlegen und Aufdecken).
+///
+/// **Konsens-Feld:** Änderungen verschieben jede abgeleitete Zuteilung.
+pub fn seed_alpha(saat: &Hash, epoch: u64) -> Vec<u8> {
+    const DOMAIN: &[u8] = b"MYELITH_EPOCH_SEED_v1";
+    let mut alpha = Vec::with_capacity(DOMAIN.len() + 32 + 8);
+    alpha.extend_from_slice(DOMAIN);
+    alpha.extend_from_slice(saat.as_bytes());
+    alpha.extend_from_slice(&epoch.to_le_bytes());
+    alpha
 }
 
 /// Der Seed einer Epoche, aus der Saat des Zustands und der Epoche.

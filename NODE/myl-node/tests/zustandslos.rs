@@ -71,6 +71,8 @@ fn konfig(verzeichnis: &std::path::Path, name: &str, bootstrap: Vec<String>) -> 
         // Kein Testverkehr: Die Tests hier schicken gezielt, damit
         // sichtbar bleibt, welche Nachricht wessen ist.
         testverkehr_sekunden: None,
+        deckung: None,
+        kosten: None,
         einsatz: None,
         zustandslos: false,
         anker_von_aussen: None,

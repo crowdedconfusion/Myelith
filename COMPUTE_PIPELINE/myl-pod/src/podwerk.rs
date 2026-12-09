@@ -44,39 +44,9 @@ use crate::coordinator::Coordinator;
 use crate::entsiegelung::{Gebunden, Klartextwerk};
 use crate::shardweg::{Ausweis, Shardanfrage, Shardantwort, Shardweg, UeberDenKnoten};
 
-/// ⚑ **Der Rand vor dem Wechsel, in dem das Bündel eingereicht wird**
-/// (2026-11-18): mindestens ein Dreißigstel der Epoche und
-/// mindestens [`EINREICHEN_RAND_MS`] nach der gemessenen Blockzeit, höchstens
-/// ein Sechstel ([`einreichen_ab`]).
-///
-/// 📌 Bis hierher galt fest das letzte Sechstel: Was danach gerechnet
-/// wurde, stand in keinem Bündel, bis zu einem Sechstel der Arbeit ohne
-/// Vergütung. Der Rand war nicht für den Weg in den Block nötig, sondern weil
-/// das Einreichen auf laufende Sitzungen wartete (seit Fund 713 nicht mehr).
-/// Gemessen im gezielten Auftragslauf vom 2026-11-17 unter Last 22 (acht
-/// Shards des 35B auf einer Maschine, Runden liefen): Unterschreiben und
-/// Abgeben in 0,4 bis 4,2 s, das Bündel 1 bis 3 Blöcke danach in der Kette.
-pub const EINREICHEN_RAND_DREISSIGSTEL: u64 = 1;
-
-/// Die zeitliche Untergrenze des Rands: 30 s, rund das Siebenfache des
-/// Längsten, was Unterschreiben und Abgeben unter Last brauchten. Sie zählt
-/// bei schnellem Blocktakt (60 ms im Podlauf: ein Dreißigstel wären 3,6 s).
-pub const EINREICHEN_RAND_MS: u64 = 30_000;
-
-/// **Ab welcher Stelle der Epoche das Bündel fällig ist**, bei `laenge`
-/// Blöcken je Epoche und `ms_je_block` gemessener Blockzeit. Ohne Messung
-/// das letzte Sechstel, wie bisher.
-pub fn einreichen_ab(laenge: u64, ms_je_block: Option<u64>) -> u64 {
-    let sechstel = laenge / 6;
-    let rand = match ms_je_block {
-        None => sechstel,
-        Some(ms) => {
-            let zeit = EINREICHEN_RAND_MS.div_ceil(ms.max(1));
-            (laenge * EINREICHEN_RAND_DREISSIGSTEL / 30).max(zeit).min(sechstel)
-        }
-    };
-    laenge.saturating_sub(rand.max(1))
-}
+/// ⚑ Der Rand vor dem Wechsel liegt seit dem 2026-12-08 in SHARED_TYPES,
+/// weil der Knoten den Annahmeschluss daraus rechnet (F11).
+pub use myl_types::freigabe::{einreichen_ab, EINREICHEN_RAND_DREISSIGSTEL, EINREICHEN_RAND_MS};
 
 /// **Die Blockzeit, wie dieser Pod sie sieht**: aus der ersten gesehenen
 /// Höhe und der jetzigen, über mindestens [`Blocktakt::MINDESTENS`] Blöcke.

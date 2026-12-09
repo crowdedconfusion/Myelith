@@ -17,12 +17,12 @@
 //! ## Der Seed kommt von außen
 //!
 //! Dieses Modul erzeugt **keinen** Seed. Es nimmt die 32 Bytes entgegen,
-//! die `myl_scheduler::vrf_seed::EpochSeed::as_random_bytes()` liefert,
-//! und leitet daraus die Zuweisung ab. Der Grund ist derselbe wie bei
-//! Fund 34: Eine zweite Stelle, die Seeds erzeugt, wäre eine zweite
-//! Quelle für dieselbe Aussage. Der Seed ist über eine VRF an den
-//! finalisierten Block der Vorepoche und die Epochennummer gebunden
-//! (Fund A20), und diese Bindung gehört genau einmal in den Scheduler.
+//! die `myl_scheduler::epochenseed` liefert, und leitet daraus die
+//! Zuweisung ab. Der Grund ist derselbe wie bei Fund 34: Eine zweite
+//! Stelle, die Seeds erzeugt, wäre eine zweite Quelle für dieselbe
+//! Aussage. Der Seed ist an die Saat der Epoche und die Epochennummer
+//! gebunden (Fund A20), und diese Bindung gehört genau einmal in den
+//! Scheduler.
 //!
 //! Die Abhängigkeit steht deshalb bewusst **nicht** im Manifest: Die
 //! Schnittstelle sind 32 Bytes.

@@ -204,15 +204,6 @@ impl Node {
         Err(format!("Senden an {} nach {} Versuchen aufgegeben", addr, SEND_ATTEMPTS))
     }
 
-    /// Sendet einen Rahmen an die naechste Stage (Kompatibilitäts-API).
-    pub fn send_downstream(&self, blob: &[u8]) -> Result<(), String> {
-        let addr = self
-            .downstream
-            .as_ref()
-            .ok_or("No downstream configured – this is the final stage")?;
-        self.send_with_retry(addr, blob)
-    }
-
     /// Sendet einen Request an die erste Stage (Client-API).
     pub fn send_request(&self, addr: &str, blob: &[u8]) -> Result<Vec<u8>, String> {
         let mut stream = TcpStream::connect(addr)

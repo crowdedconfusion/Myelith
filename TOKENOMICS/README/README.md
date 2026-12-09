@@ -1,7 +1,7 @@
 # TOKENOMICS: wie MYL entstehen und vergehen (`myl-tokenomics`)
 
-> **Version:** 0.29.0
-> **Datum:** 2026-12-05
+> **Version:** 0.30.0
+> **Datum:** 2026-12-09
 > **Status:** In Gebrauch in der Kette: Prägung nach geprüfter Arbeit mit
 > Anlaufplan und Subvention, Burn gegen Inferenz-Credits mit Deckel,
 > Credit-Preis aus der Nachfrage, Einsatz und Bestrafung in Stufen nach
@@ -93,6 +93,12 @@ volle Gutschrift bekommen. Eine Funktion, die immer null liefert,
 verletzt keine Obergrenze.
 
 ## Changelog
+
+### v0.30.0 (2026-12-09): Credit-Preis aus Basis, Spitzenzuschlag und Kostenuntergrenze (`myl-tokenomics` 0.30.0)
+
+- ⚑ **`credit_preis::schritt`** (Festlegung des Projektinhabers vom 2026-12-09): Die Basis folgt der über rund sechs Epochen geglätteten Auslastung zum Ziel 0,8, höchstens ·2 je Tag nach oben und ·½ nach unten; der Spitzenzuschlag folgt der letzten Epoche (`z ← z · √u`, zwischen 1 und 2); die Untergrenze ist der gewichtete Median der Kosten der Miner, ebenfalls höchstens ·2 je Tag beweglich. Preis `max(Basis, Untergrenze) · Zuschlag`. Je Epoche höchstens rund +46 %, je Tag höchstens das Vierfache.
+- 📌 Vorher `P · exp(κ (u − u*))` mit κ = 1/6: bis +22 % je Epoche, das 118-fache an einem Tag, keine Untergrenze aus den Kosten; im Testnetz in 14 Epochen von 90 auf 1 032.
+- `credit_preis::gewichteter_median`: der kleinste Wert, bis zu dem die Hälfte des Gewichts reicht. Acht Proben, ohne Gleitkomma.
 
 ### v0.29.0 (2026-12-05): 2 % der Prägung an die Gateways (`myl-tokenomics` 0.29.0)
 

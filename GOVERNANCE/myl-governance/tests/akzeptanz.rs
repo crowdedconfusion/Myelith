@@ -85,7 +85,7 @@ fn jeder_parameter_hat_einen_wert() {
     // ⚑ **Fuenfunddreissig seit dem 2026-12-05:** das Archivbudget
     // (Konzept Archiv D) haengt an Plattenpreisen; sechsunddreissig mit dem
     // Anteil der Gateways (getrennte Kenntnis).
-    assert_eq!(Parameter::alle().len(), 36);
+    assert_eq!(Parameter::alle().len(), 35);
 }
 
 // ---------------------------------------------------------------------

@@ -58,6 +58,8 @@ fn konfig(ordner: &std::path::Path, name: &str, bootstrap: Vec<String>) -> Knote
         podrelais: None,
         podrelaisausweis: None,
         testverkehr_sekunden: None,
+        deckung: None,
+        kosten: None,
         einsatz: None,
         zustandslos: false,
         anker_von_aussen: None,

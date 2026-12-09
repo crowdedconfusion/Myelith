@@ -106,30 +106,51 @@ fn lauf(a: &[String]) -> Result<(), String> {
 
     // Die reichsten Probekonten zuerst; jedes gibt nur, was über seiner
     // Reserve liegt.
-    let mut quellen = Vec::new();
-    for q in 0..myl_node::kette::PROBEKONTEN {
-        let sk = myl_node::kette::probeschluessel(q);
-        let a = myl_node::kette::probekonto(q);
-        quellen.push((sk, a, l.stand(&a)?));
-    }
-    quellen.sort_by_key(|(_, _, s)| std::cmp::Reverse(s.guthaben));
+    // 📌 **Nummer schon vergeben** (Nachtlauf `nacht-n2`, 2026-12-09): Der
+    //    Probehahn der Knoten zahlt aus denselben Konten. Liegt dessen
+    //    Überweisung noch im Mempool, trägt die bestätigte Nummer schon eine,
+    //    und der Mempool weist die zweite ab. Dann die nächste Quelle, und
+    //    reicht keine, nach einer Pause neu lesen.
     let mut rest = betrag;
     let mut benutzt: Vec<(myl_types::ids::Address, u64)> = Vec::new();
-    for (sk, quelle, stand) in &quellen {
+    for runde in 0..6 {
         if rest == 0 {
             break;
         }
-        let zusage = gebuehrenzusage(stand.grundpreis_milli);
-        let frei = stand.guthaben.saturating_sub(RESERVE_JE_KONTO + zusage);
-        if frei == 0 {
-            continue;
+        if runde > 0 {
+            std::thread::sleep(Duration::from_secs(3));
         }
-        let teil = frei.min(rest);
-        let tx = Transaktion::signiere_mit_grenze(&stand.netzwert, sk, stand.nonce, zusage, Anweisung::Ueberweisung { nach: an, betrag: teil })
-            .map_err(|e| format!("unterschreiben: {e:?}"))?;
-        l.senden(&tx)?;
-        benutzt.push((*quelle, stand.nonce));
-        rest -= teil;
+        let mut quellen = Vec::new();
+        for q in 0..myl_node::kette::PROBEKONTEN {
+            let sk = myl_node::kette::probeschluessel(q);
+            let a = myl_node::kette::probekonto(q);
+            quellen.push((sk, a, l.stand(&a)?));
+        }
+        quellen.sort_by_key(|(_, _, s)| std::cmp::Reverse(s.guthaben));
+        for (sk, quelle, stand) in &quellen {
+            if rest == 0 {
+                break;
+            }
+            if benutzt.iter().any(|(q, n)| q == quelle && *n >= stand.nonce) {
+                continue;
+            }
+            let zusage = gebuehrenzusage(stand.grundpreis_milli);
+            let frei = stand.guthaben.saturating_sub(RESERVE_JE_KONTO + zusage);
+            if frei == 0 {
+                continue;
+            }
+            let teil = frei.min(rest);
+            let tx = Transaktion::signiere_mit_grenze(&stand.netzwert, sk, stand.nonce, zusage, Anweisung::Ueberweisung { nach: an, betrag: teil })
+                .map_err(|e| format!("unterschreiben: {e:?}"))?;
+            match l.senden(&tx) {
+                Ok(()) => {
+                    benutzt.push((*quelle, stand.nonce));
+                    rest -= teil;
+                }
+                Err(e) if e.contains("derselben Nummer") => eprintln!("[probegeld] Nummer {} der Quelle schon vergeben, weiter", stand.nonce),
+                Err(e) => return Err(e),
+            }
+        }
     }
     if rest > 0 {
         return Err(format!("die Probekonten geben über ihrer Reserve nur {} von {betrag} her", betrag - rest));

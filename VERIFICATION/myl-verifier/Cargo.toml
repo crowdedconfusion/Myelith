@@ -1,6 +1,6 @@
 [package]
 name = "myl-verifier"
-version = "0.30.3"
+version = "0.30.4"
 edition = "2021"
 rust-version = "1.99"
 description = "Verifikations-Subsystem für Myelith (Whitepaper Kap. 6.4–6.9, Anhang A.4): Redundanzvergleich, Bisektions-Spiel, Kontrollsegmente. Nutzt INTEGER_LLMs Determinismus-Eigenschaft für wirtschaftliche Manipulationssicherung."
@@ -22,7 +22,6 @@ integer-llm-runtime = { path = "../../INTEGER_LLM/runtime" }
 # ihn hier nachbaute, bekaeme einen anderen Abdruck ueber dieselbe
 # Arbeit, und jeder Streit waere unentscheidbar.
 integer-llm-kernels = { path = "../../INTEGER_LLM/kernels" }
-sha2 = "0.10"
 borsh = { version = "1.6", features = ["derive"] }
 
 [lib]

@@ -207,6 +207,8 @@ fn konfig(ordner: &Path, name: &str, bootstrap: Vec<String>, miner: Option<&Roll
         podrelais: None,
         podrelaisausweis: None,
         testverkehr_sekunden: None,
+        deckung: None,
+        kosten: None,
         einsatz: None,
         zustandslos: false,
         anker_von_aussen: None,

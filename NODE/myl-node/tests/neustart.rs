@@ -338,6 +338,8 @@ async fn ein_neu_gestarteter_knoten_stimmt_mit_dem_durchlaufenden_ueberein() {
         podrelais: None,
         podrelaisausweis: None,
         testverkehr_sekunden: None,
+        deckung: None,
+        kosten: None,
         einsatz: None,
         zustandslos: false,
         anker_von_aussen: None,

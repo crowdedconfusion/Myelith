@@ -706,6 +706,7 @@ mod tests {
         for w in 0..6u8 {
             k.aufnehmen(crate::kette::probeanmeldung(w));
             k.aufnehmen(crate::kette::probezusage(w, EpochId(1), 1));
+            k.aufnehmen(crate::kette::probeeinsatz(w, 2));
         }
         k.baue_block();
         while k.zustand().epoch.0 < 3 {

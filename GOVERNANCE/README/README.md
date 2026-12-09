@@ -1,7 +1,7 @@
 # GOVERNANCE: wer was ändern darf (`myl-governance`)
 
-> **Version:** 0.21.0
-> **Datum:** 2026-12-07
+> **Version:** 0.22.1
+> **Datum:** 2026-12-09
 > **Status:** Parameter-Registry mit Rang (änderbar oder Verfassungsrang,
 > technisch durchgesetzt), Invarianten zwischen Parametern,
 > Abstimmungsmechanik und Modellmanifest. **Offen:** die Shadow-Phase und
@@ -127,6 +127,18 @@ richtige Fassung vorhanden und lief nicht.
 Er hat sich beim ersten Lauf bezahlt gemacht, siehe Fund 50.
 
 ## Changelog
+
+### v0.22.1 (2026-12-09): Verweis auf das Auslastungsziel nachgezogen (`myl-governance` 0.22.1)
+
+- Der Kommentar zu `Auslastungsziel` nennt `myl_tokenomics::credit_preis::ZIEL`; die Konstante im Knoten ist mit der alten Preisregel gegangen. ⚠️ `PreisSensitivitaet` (κ = 0,1) beschreibt die alte Regel; neu zu fassen, wenn das Whitepaper 5.4 nachzieht.
+
+### v0.22.0 (2026-12-08): Kein Parameter für die Signaturstufe (`myl-governance` 0.22.0)
+
+- ⛔️ **`Parameter::Signaturstufe` entfernt** (Festlegung des Projektinhabers vom 2026-12-08), samt Genesiswert, `VerfahrenswechselUnzulaessig`, `pruefe_verfahrenswechsel` und Schritt 3 der Vorschlagsprüfung. Die Konsensprüfung verlangt fest beide Verfahren; ein Parameter, den keine Prüfung liest, wäre eine Zusage ohne Deckung. Das Register hat jetzt 35 Parameter (Proben `akzeptanz` und `herkunft` nachgezogen).
+
+### v0.21.1 (2026-12-08): `myl-verifier` nicht mehr abhängig (`myl-governance` 0.21.1)
+
+- Die Abhängigkeit diente der Schranke der Kontrollsegmente (Fund 58), die mit Entscheidung A1 am 2026-09-02 entfiel; seitdem rief der Code nichts mehr daraus. Die Sperrdatei verliert dadurch die ganze Inferenzkette (rund 900 Zeilen), der Bau wird entsprechend kürzer.
 
 ### v0.21.0 (2026-12-07): Die Blockzeit ist 6 s (`myl-governance` 0.21.0)
 

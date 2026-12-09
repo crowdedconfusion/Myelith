@@ -373,6 +373,7 @@ mod tests {
         for w in 0..6u8 {
             k.aufnehmen(crate::kette::probeanmeldung(w));
             k.aufnehmen(crate::kette::probezusage(w, myl_types::ids::EpochId(1), 1));
+            k.aufnehmen(crate::kette::probeeinsatz(w, 2));
         }
         k.baue_block();
         for _ in 0..(3 * BLOECKE_JE_EPOCHE) {
@@ -401,6 +402,7 @@ mod tests {
         for w in 0..6u8 {
             k.aufnehmen(crate::kette::probeanmeldung(w));
             k.aufnehmen(crate::kette::probezusage(w, myl_types::ids::EpochId(1), 1));
+            k.aufnehmen(crate::kette::probeeinsatz(w, 2));
         }
         k.baue_block();
         for _ in 0..(3 * BLOECKE_JE_EPOCHE) {
@@ -432,6 +434,7 @@ mod tests {
         for w in 0..8u8 {
             k.aufnehmen(crate::kette::probeanmeldung(w));
             k.aufnehmen(crate::kette::probezusage(w, myl_types::ids::EpochId(1), 1));
+            k.aufnehmen(crate::kette::probeeinsatz(w, 2));
         }
         k.baue_block();
         for _ in 0..(3 * myl_consensus::block::BLOECKE_JE_EPOCHE) {
@@ -498,6 +501,7 @@ mod tests {
         for w in 0..8u8 {
             k.aufnehmen(crate::kette::probeanmeldung(w));
             k.aufnehmen(crate::kette::probezusage(w, myl_types::ids::EpochId(1), 1));
+            k.aufnehmen(crate::kette::probeeinsatz(w, 2));
         }
         k.baue_block();
         for _ in 0..(3 * myl_consensus::block::BLOECKE_JE_EPOCHE) {

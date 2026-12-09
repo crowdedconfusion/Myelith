@@ -19,32 +19,11 @@ pub const PROTOCOL_HASH_ALGORITHM: &str = "SHA-256";
 /// ML-DSA/Dilithium, SPHINCS+, Hybrid).
 pub const PROTOCOL_SIGNATURE_ALGORITHM: &str = "BLS12-381";
 
-/// VRF-Konstruktion: ECVRF-EDWARDS25519-SHA512-TAI (RFC 9381, §5.5) —
-/// die standardisierte ECVRF-Suite für Edwards25519 (Suite-String 0x03,
-/// SHA-512, cLen 16, Cofactor 8, deterministische Nonce nach RFC 8032).
-/// Shor-anfällig — dokumentierter Migrationspfad über das
-/// Algorithms-Versionsfeld in `VrfOutput`.
-pub const PROTOCOL_VRF_ALGORITHM: &str = "ECVRF-EDWARDS25519-SHA512-TAI (RFC 9381)";
-
 /// Kanonische Serialisierung aller konsensrelevanten Strukturen.
 /// Borsh ist deterministisch ohne Encoding-Spielraum — Voraussetzung
 /// dafür, dass Hashes über serialisierte Strukturen bitstabil sind
 /// (Bitgleichheit, Whitepaper Kap. 6.2).
 pub const PROTOCOL_SERIALIZATION: &str = "Borsh";
-
-/// VRF-Algorithms-Versionen für das `VrfOutput`-Versionsfeld.
-/// Ein späterer Post-Quantum-Tausch bekommt eine neue Versionsnummer, ohne
-/// die Blockstruktur zu brechen.
-///
-/// ⚠️ **Kein Kandidat ist eine ML-DSA- oder SLH-DSA-Signatur über einen
-/// Hash** (berichtigt 2026-12-04; hier stand das als Kandidat). Beide sind
-/// keine eindeutigen Signaturen: Der Prüfer sieht nicht, mit welchem Zufall
-/// signiert wurde, und der Signierer kann unter vielen gültigen Ausgaben
-/// wählen. Ein VRF braucht genau diese Eindeutigkeit. Ein genormtes
-/// quantensicheres VRF gibt es nicht (Stand 2026-12); die Saat der Epoche
-/// hängt ohnehin nicht mehr an der VRF, sondern an der Schwellen-Signatur
-/// (`schwelle`).
-pub const VRF_ALGO_ECVRF_CURVE25519: u8 = 0;
 
 /// Signatur-Algorithms-Versionen für zukünftige Signaturtypen.
 /// BLS12-381 ist die Ausgangsversion; PQ-Nachfolger bekommen neue
@@ -79,9 +58,7 @@ mod tests {
     fn konstanten_sind_fest() {
         assert_eq!(PROTOCOL_HASH_ALGORITHM, "SHA-256");
         assert_eq!(PROTOCOL_SIGNATURE_ALGORITHM, "BLS12-381");
-        assert_eq!(PROTOCOL_VRF_ALGORITHM, "ECVRF-EDWARDS25519-SHA512-TAI (RFC 9381)");
         assert_eq!(PROTOCOL_SERIALIZATION, "Borsh");
-        assert_eq!(VRF_ALGO_ECVRF_CURVE25519, 0);
         assert_eq!(SIG_ALGO_BLS12_381, 0);
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::kette::{probeanmeldung, probezusage, Kette};
+use crate::kette::{probeanmeldung, probeeinsatz, probezusage, Kette};
 use myl_types::ids::{EpochId, MinerId};
 
 /// Der Ordner einer Probe, unter dem Zwischenordner.
@@ -33,6 +33,7 @@ async fn knoten_mit_pod(marke: &str) -> Knoten {
     for w in 0..6u8 {
         kette.aufnehmen(probeanmeldung(w));
         kette.aufnehmen(probezusage(w, EpochId(1), 1));
+        kette.aufnehmen(probeeinsatz(w, 2));
     }
     kette.baue_block();
     while kette.zustand().epoch.0 < 3 {

@@ -1,15 +1,15 @@
 # CONSENSUS: Abstimmung, Kette und Epochenplan (`myl-consensus`, `myl-ledger`, `myl-scheduler`)
 
-> **Version:** 0.104.0 (`myl-consensus` 0.60.0, `myl-scheduler` 0.19.3,
-> `myl-ledger` 0.72.0)
-> **Datum:** 2026-12-08
+> **Version:** 0.108.0 (`myl-consensus` 0.61.2, `myl-scheduler` 0.20.0,
+> `myl-ledger` 0.76.0)
+> **Datum:** 2026-12-09
 > **Status:** In Gebrauch im Knoten: BFT mit Gewicht nach Einsatz,
 > Rundenwechsel mit Sperre und Zertifikat, Beweis für Doppelsignaturen,
 > ein Erzeugerplan je Slot, Prüfpunkte und Wechselbelege für die
 > Finalität; der Ledger mit Konten, Einsätzen, Sitzungskontrakten,
 > unterschriebenen Anweisungen (Fund 85) und einer Verstoßhistorie je Konto; der
 > Epochenplan, der Miner zu Pods fügt; PoI-Bündel, Epochenabschluss und
-> Verfügbarkeitsschicht. Festgelegt sind Blockzeit 2 s, Streitfrist
+> Verfügbarkeitsschicht. Festgelegt sind Blockzeit 6 s, Streitfrist
 > 7 Tage und Reed-Solomon mit k = 8, m = 4.
 
 Wer darf den nächsten Block schreiben, wann ist er endgültig, und was
@@ -90,6 +90,48 @@ myl-consensus/tests/
 ```
 
 ## Changelog
+
+### v0.108.0 (2026-12-09): Der Stand der Preisbildung im Zustand (`myl-ledger` 0.76.0)
+
+- ⚑ **`LedgerState::preisbildung`** (`Preisbildung`: geglättete Auslastung, Spitzenzuschlag, Untergrenze aus den Kosten), in der Wurzel bei den Einzelwerten. `credit_preis_fein` ist seitdem die Basis; der abgerechnete Preis ist `max(Basis, Untergrenze) · Zuschlag` (TOKENOMICS 0.30.0).
+- Kommentare zu `OffeneStichprobe::ersatz` und `auftraege_anlegen`: ohne zweite Zwillingsgruppe ist der Ersatz die Reserve der übrigen Pods (NODE 0.165.0).
+
+### v0.107.0 (2026-12-09): Ohne Einsatz kein Pod (`myl-ledger` 0.75.0)
+
+- ⛔️ **`transitions::einsatzsperren_setzen`:** Am Wechsel in eine Epoche bekommt jeder angemeldete Miner unter dem Mindesteinsatz für diese Epoche eine Fristsperre; seine Zusage gilt nicht, und er kommt in keinen Pod. Gelesen wird der Spiegel `einsaetze` im kleinen Baum wie beim Stimmsatz, damit der Wechselblock keinen Kontozeugen braucht. 📌 Gefunden bei der Auswertung des Nachtlaufs `nacht-n2`: Nichts hielt einen Miner ohne Einsatz von einer Position fern, und ohne Einsatz trägt die Anreiz-Ungleichung (Whitepaper 5.5) nicht. Die 32 Buchungen mit `NoStake` dort sind dafür kein Beleg: Es sind überzählige Urteile über dieselbe Tat im selben Block, nachdem die ersten den Einsatz geleert hatten (nachgesehen in `kurz-n5`).
+- ⚑ **Am Wechsel, nicht beim Lesen:** Die Zuteilung gilt die ganze Epoche; ein Urteil mitten in der Epoche mischt keine Pods neu. Wer nachlegt, ist am Wechsel danach wieder dabei.
+- Probe `ohne_einsatz_gilt_die_zusage_in_der_neuen_epoche_nicht`.
+
+### v0.106.2 (2026-12-09): Die erste Transaktion steht am Nonce-Boden (`myl-consensus` 0.61.2)
+
+- ⛔️ **`Transaktion::ist_erste_des_kontos`:** die unteren 32 Bit der Nonce null. 📌 v0.106.1 nahm `nonce == 0`; ein Konto beginnt aber beim Nonce-Boden `Epoche · 2³²` (`AccountState::neu`), und nur Konten aus Epoche 0 haben dort 0. Jedes später entstandene Konto hätte seine Schlüssel nie abgelegt und immer voll senden müssen (gefunden im Vorlauf: das Konto des Gateways mit Nonce 5 · 2³²). `Transaktion::gekuerzt` und der Knoten (NODE 0.162.2) fragen beide diese eine Regel.
+- Probe `beide_unterschriften_einer_transaktion_sind_pflicht`: ein Konto aus Epoche 5, erste mit, zweite ohne Schlüssel.
+
+### v0.106.1 (2026-12-08): Die erste Transaktion behält beim Kürzen ihre Schlüssel (`myl-consensus` 0.61.1)
+
+- ⛔️ **Neue Zeugenform `TxZeuge::GekuerztMitSchluessel`** (hinten angefügt): die beiden Schlüssel und der Zeugenhash. `Transaktion::gekuerzt` wählt sie für eine volle Transaktion mit Nonce 0, jede spätere verliert die Schlüssel wie bisher. 📌 Seit v0.106.0 legt die erste Transaktion eines Kontos seine Schlüssel in den Zustand; gekürzte Geschichte rechnete ohne sie zu einer anderen Zustandswurzel nach (Knotenprobe `eine_gekuerzte_datei_rechnet_zum_selben_stand_nach`: 50 von 3 700 Blöcken übernommen). Nur Nonce 0, damit die Archivform klein bleibt (sonst 2 730 statt rund 90 Byte je Überweisung); die Regel im Knoten ist daran gebunden (NODE 0.162.1).
+- Die Kennung deckt in jeder Form denselben Kern: `TxZeuge::kern` (nur der Zeugenhash). Die Gebühr hängt weiter an der Form, in der gesendet wurde.
+- `pruefe_alle_ausser_mit` prüft nur die ungekürzte Form ohne Schlüssel immer nach; eine gekürzte gilt beim Nachrechnen unter dem Anker über `schon`, wie bisher.
+- Proben: `ein_gekuerzter_block_hat_denselben_hash` (Schlüssel bleiben, Kennung und Gebühr gleich, nicht prüfbar) und `beide_unterschriften_einer_transaktion_sind_pflicht` (Nonce 0 mit, Nonce 1 ohne Schlüssel).
+
+### v0.106.0 (2026-12-08): Der Schlüssel einmal im Konto, die Saat ohne VRF, kein Notschalter (`myl-consensus` 0.61.0, `myl-ledger` 0.74.0, `myl-scheduler` 0.20.0)
+
+Festlegungen des Projektinhabers vom 2026-12-08 (PQ-Härtung):
+
+- ⚑ **9.4: Die beiden Schlüssel einmal im Konto.** ⛔️ Formatänderung des Konsenses.
+  - `AccountState::schluessel: Option<Doppelschluessel>` (angehängt; Wurzel und Archivform ändern sich). Gesetzt von der ersten vollen Transaktion des Kontos, die ihre Nummer verbraucht. Ein leeres Konto fällt mit ihnen weg; danach sendet es wieder voll.
+  - `TxZeuge::Bekannt { signatur, signatur_pq }` und `TxZeuge::BekanntGekuerzt` (angehängt): nur die beiden Unterschriften, 2 640 Byte weniger je Transaktion (rund 35 % von Bytes und Gebühr). Geprüft gegen die Schlüssel des Kontos: `Transaktion::pruefe_mit`, `pruefe_alle_mit`, `pruefe_alle_ausser_mit` nehmen sie über eine Nachschlagefunktion; `pruefe` und `pruefe_alle` bleiben für die volle Form. Fehler `SchluesselNichtImKonto`.
+  - ⛔️ **Es gelten die Schlüssel zu Beginn des Blocks.** Eine volle Transaktion desselben Kontos weiter vorn im Block genügt nicht, sonst hinge die Gültigkeit an der Reihenfolge der Prüfung. Eine bekannte Transaktion wird beim Anwenden immer geprüft, auch wenn der Knoten sie im Mempool schon sah.
+  - Der Zeugenhash der neuen Form bindet die Schlüssel nicht eigens: Die unterschriebenen Bytes tragen den Kennschlüssel, und die Adresse folgt aus ihm. Die gekürzte Form zählt bei der Gebühr, was die bekannte wog.
+  - `Transaktion::signiere_bekannt_mit_grenze` für Wallets. Eine Anmeldung als Miner geht weiter voll.
+  - Proben: `bekannt_gilt_nur_mit_den_schluesseln_des_kontos`, `der_stapel_traegt_volle_und_bekannte`, `eine_bekannte_wird_auch_im_mempool_fall_geprueft`, `bekannt_ist_kleiner_und_kuerzt_wie_die_volle`.
+- ⛔️ **Die VRF-Saat entfernt** (`myl-scheduler`: `vrf_seed.rs` mit `derive_epoch_seed` und `verify_epoch_seed`). `seed_alpha` (die Kodierung von Saat und Epoche) lebt in `zonenzuteilung.rs` weiter. Probe `komitee_rotiert_mit_der_saat` (vorher nach der VRF benannt).
+- ⛔️ **Kein Notschalter**: `validator::alle_bereit_fuer` und `noch_nicht_bereit` entfernt; sie prüften für einen Wechsel der Signaturstufe, die es nicht mehr gibt.
+
+### v0.105.0 (2026-12-08): Toter Code im Ledger entfernt (`myl-ledger` 0.73.0)
+
+- ⛔️ **`transitions::schuldspruch_einreichen` entfernt.** Seit Fund 679 (2026-10-29) wirkt die Anweisung `SchuldspruchEinreichen` nicht mehr (geschlachtet wird nur über eine entschiedene Schiedsrunde); die Funktion schlachtete ohne Beweis der falschen Rechnung und hatte keinen Aufrufer mehr. Die Anweisung bleibt in der Kodierung.
+- `transitions::trainingssegmente_der_epoche` und `Sammlung::alle_als_geaendert` ohne Aufrufer entfernt.
 
 ### v0.104.0 (2026-12-08): Der Grundpreis zählt in Tausendsteln (`myl-consensus` 0.60.0, `myl-ledger` 0.72.0)
 

@@ -218,6 +218,16 @@ pub struct KnotenKonfig {
     /// In einem echten Netz gehört das aus: Ein Knoten, der
     /// bedeutungslose Blöcke einspeist, ist dort ein Störer.
     pub testverkehr_sekunden: Option<u64>,
+    /// ⚑ **Die Deckung, die ein Gateway hält**, in Credits (2026-12-09,
+    /// F14): Es hinterlegt so viel Einsatz, dass er beim laufenden
+    /// Credit-Preis so viele Credits deckt, und zieht mit dem Preis nach.
+    /// `None` heisst nur `--einsatz`.
+    pub deckung: Option<u64>,
+    /// ⚑ **Die eigenen Kosten je Credit**, in Kleinstbeträgen (2026-12-09):
+    /// was der Betrieb der Hardware je Vorwärtspass kostet. Geht in die
+    /// Kapazitätszusage; der nach Kapazität gewichtete Median aller ist die
+    /// Untergrenze des Credit-Preises. `None` heisst null.
+    pub kosten: Option<u64>,
     /// ⚑ **Der Einsatz, den der Knoten als Miner hinterlegt**, in
     /// Kleinstbeträgen (2026-10-29): nach der Anmeldung, bis er erreicht
     /// ist. `None` heisst keiner. Bis hierher gab es im Betrieb keinen Weg,
@@ -512,6 +522,8 @@ impl Default for KnotenKonfig {
             podrelais: None,
             podrelaisausweis: None,
             testverkehr_sekunden: None,
+            deckung: None,
+            kosten: None,
             einsatz: None,
             zustandslos: false,
             anker_von_aussen: None,

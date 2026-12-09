@@ -139,11 +139,6 @@ impl Fuehler {
         self.offen.insert(id, (peer, jetzt));
     }
 
-    /// Ist diese Verbindung ein Fuehler, und zu wem?
-    pub fn ist_fuehler(&self, id: &ConnectionId) -> Option<PeerId> {
-        self.offen.get(id).map(|(p, _)| *p)
-    }
-
     /// Der Fuehler ist fertig (gelungen oder gescheitert).
     pub fn beendet(&mut self, id: &ConnectionId) -> Option<PeerId> {
         self.offen.remove(id).map(|(p, _)| p)
