@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.94.1"
+version = "0.95.0"
 dependencies = [
  "itertools",
  "objc2",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.92.1"
+version = "0.92.2"
 dependencies = [
  "blst",
  "borsh",

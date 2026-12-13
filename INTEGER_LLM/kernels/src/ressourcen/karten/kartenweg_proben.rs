@@ -1,0 +1,1274 @@
+//! **Die Proben der Kerne des Kartenwegs** (12.99i, Stufe 2b, 2026-12-13).
+//!
+//! Je Kern Faelle aus Puffern, Zahlen und Gitter, dazu je Ausgabepuffer die
+//! Erwartung der CPU aus genau der Funktion, die der Kern nachbildet. Jeder
+//! Fall laeuft auf jeder echten Karte in der Selbstpruefung
+//! ([`kernproben_pruefen`]) und im C++-Nachbau (`nachbau.rs`, Fallart 10).
+//! Die nachgebildeten Karten rechnen diese Kerne nicht; sie pruefen die
+//! Ablaeufe, nicht die Kerne.
+
+use super::treiber::Allgemein;
+
+/// Ein Fall: Puffer, dann ein oder mehrere Starts nacheinander auf ihnen,
+/// und je Ausgabepuffer (Index) die erwarteten Bytes.
+pub(super) struct Kernprobe {
+    pub name: String,
+    pub puffer: Vec<Vec<u8>>,
+    pub schritte: Vec<Kernschritt>,
+    pub erwartet: Vec<(usize, Vec<u8>)>,
+    /// Adresseintraege: in Puffer `.0` ab Byte `.1` die Adresse von Puffer
+    /// `.2` plus `.3` Byte (fuer Tabellen, die Adressen tragen).
+    pub adressen: Vec<(usize, usize, usize, u64)>,
+}
+
+/// Ein Start: der Kern, die Puffer seiner Adressen (Indizes, in der
+/// Reihenfolge der Signatur), seine int32-Zahlen, Gitter und Fadengruppe.
+pub(super) struct Kernschritt {
+    pub kern: Allgemein,
+    pub adressen: Vec<usize>,
+    pub zahlen: Vec<i32>,
+    pub gitter: (u32, u32),
+    pub gruppe: (u32, u32),
+}
+
+impl Kernprobe {
+    /// Ein Fall mit einem Start ueber alle Puffer der Reihe nach.
+    fn eins(
+        name: String,
+        kern: Allgemein,
+        puffer: Vec<Vec<u8>>,
+        zahlen: Vec<i32>,
+        gitter: (u32, u32),
+        gruppe: (u32, u32),
+        erwartet: Vec<(usize, Vec<u8>)>,
+    ) -> Self {
+        let adressen = (0..puffer.len()).collect();
+        Kernprobe {
+            name,
+            puffer,
+            schritte: vec![Kernschritt { kern, adressen, zahlen, gitter, gruppe }],
+            erwartet,
+            adressen: Vec::new(),
+        }
+    }
+}
+
+struct Zufall(u64);
+
+impl Zufall {
+    fn naechste(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn bereich(&mut self, unten: i64, oben: i64) -> i64 {
+        unten + (self.naechste() % (oben - unten + 1) as u64) as i64
+    }
+}
+
+fn b16(v: &[i16]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+fn b32(v: &[i32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+fn b8(v: &[i8]) -> Vec<u8> {
+    v.iter().map(|&x| x as u8).collect()
+}
+
+/// Eine Tafel mit Werten wie eine echte (positiv, fallend), Laenge `n`.
+fn tafel(z: &mut Zufall, n: usize) -> Vec<i16> {
+    (0..n).map(|i| (32767 - (i as i64 * 30000 / n as i64) - z.bereich(0, 9)) as i16).collect()
+}
+
+/// Werte mit Nullen und Extremwerten.
+fn werte(z: &mut Zufall, n: usize, grenze: i64) -> Vec<i16> {
+    (0..n)
+        .map(|i| match i % 37 {
+            0 => 0,
+            1 => i16::MAX,
+            2 => i16::MIN,
+            _ => z.bereich(-grenze, grenze) as i16,
+        })
+        .collect()
+}
+
+/// **Alle Faelle**, in fester Reihenfolge.
+pub(super) fn kernproben() -> Vec<Kernprobe> {
+    let mut z = Zufall(0x2545_f491_4f6c_dd1d);
+    let mut f = Vec::new();
+    rmsnorm_proben(&mut z, &mut f);
+    residual_proben(&mut z, &mut f);
+    silu_proben(&mut z, &mut f);
+    tor_proben(&mut z, &mut f);
+    faltung_proben(&mut z, &mut f);
+    zustand_vor_proben(&mut z, &mut f);
+    umskalieren_proben(&mut z, &mut f);
+    router_proben(&mut z, &mut f);
+    mischen_proben(&mut z, &mut f);
+    rope_proben(&mut z, &mut f);
+    kopieren_proben(&mut z, &mut f);
+    aufmerksamkeit_proben(&mut z, &mut f);
+    residual_norm_proben(&mut z, &mut f);
+    zustand_spalten_proben(&mut z, &mut f);
+    zustand_vorbereiten_proben(&mut z, &mut f);
+    achtung_vorbereiten_proben(&mut z, &mut f);
+    mischen_teil_proben(&mut z, &mut f);
+    sammel_teilsummen_proben(&mut z, &mut f);
+    kopf12_proben(&mut z, &mut f);
+    f
+}
+
+/// Der Kopf in 12 Bit: Werte +-m * 2^e mit allen Exponenten und den Grenzen
+/// (+-32640, +-16384, +-255, +-1, 0), Eingaben mit den Grenzen von int16,
+/// Abstaende mit Rechts- und Linksschieben, Kappen beidseitig; Zeilen, die
+/// keine volle Fadengruppe fuellen. Erwartung wie `nachbaukarte::kopf_zeile`
+/// ueber die ungepackten Werte.
+fn kopf12_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    for (zeilen, spalten, zusatz) in [(77usize, 256usize, -12i32), (13, 2048, 0), (9, 40, 9)] {
+        let mut w: Vec<i16> = (0..zeilen * spalten)
+            .map(|_| {
+                let m = z.bereich(0, 255) as i32;
+                let e = z.bereich(0, 7) as u32;
+                let v = (m << e) as i16;
+                if z.bereich(0, 1) == 1 { -v } else { v }
+            })
+            .collect();
+        for (k, g) in [32640i16, -32640, 16384, -16384, 255, -255, 1, -1, 0].into_iter().enumerate() {
+            w[k] = g;
+        }
+        // Zeile 1 ganz gross, damit die Summe kappt.
+        for k in 0..spalten {
+            w[spalten + k] = if k % 2 == 0 { 32640 } else { -32640 };
+        }
+        let mut x = werte(z, spalten, 32767);
+        x[0] = i16::MIN;
+        x[1] = i16::MAX;
+        let abst: Vec<u8> = (0..zeilen).map(|r| if r == 1 { 0 } else { (r % 41) as u8 }).collect();
+        let (m, se) = super::kopf12_packen(&w, spalten).expect("darstellbar");
+        let erwartet: Vec<i32> = (0..zeilen)
+            .map(|r| super::nachbaukarte::kopf_zeile(&w[r * spalten..(r + 1) * spalten], &x, abst[r], zusatz))
+            .collect();
+        f.push(Kernprobe::eins(
+            format!("Kopf12 {zeilen} x {spalten}, Zusatz {zusatz}"),
+            Allgemein::Kopf12,
+            vec![m, se, b16(&x), abst, vec![0u8; zeilen * 4]],
+            vec![zeilen as i32, spalten as i32, zusatz],
+            (zeilen.div_ceil(8) as u32, 1),
+            (32, 8),
+            vec![(4, b32(&erwartet))],
+        ));
+    }
+    // Nicht darstellbar: zu viele signifikante Bits, -32768, Spalten nicht
+    // durch 8 teilbar.
+    assert!(super::kopf12_packen(&[257, 0, 0, 0, 0, 0, 0, 0], 8).is_none());
+    assert!(super::kopf12_packen(&[i16::MIN, 0, 0, 0, 0, 0, 0, 0], 8).is_none());
+    assert!(super::kopf12_packen(&[1, 2, 3, 4], 4).is_none());
+}
+
+/// RMSNorm: eine lange Zeile mit Skalen je Kanal und eps; Koepfe in einer
+/// verschraenkten Ablage mit Skalen je Element (wie die Einheitslaenge); Koepfe
+/// mit einer Skala je Zeile (wie die getorte Norm), darunter eine Nullzeile;
+/// und eine feine Ausgangsskala, die links schiebt.
+fn rmsnorm_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::rmsnorm::rmsnorm_i16_mit_eps;
+    let lut = tafel(z, 1024);
+    let (lut_ein, lut_aus) = (14u8, 13u8);
+    // (Name, Zeilen, n, x_zeile, Skalenart, inv_n, eps, aus_frac)
+    type Fall = (&'static str, usize, usize, usize, u8, i64, i64, u8);
+    let faelle: [Fall; 4] = [
+        ("eine Zeile", 1, 2048, 2048, 0, crate::rmsnorm::inv_n_q20(2048), 1_099_511, 12),
+        ("verschraenkte Koepfe", 6, 128, 256, 0, 128 << 20, 0, 12),
+        ("Skala je Zeile", 4, 96, 96, 1, crate::rmsnorm::inv_n_q20(96), 1_099_511, 9),
+        ("feine Ausgabe", 3, 200, 200, 0, crate::rmsnorm::inv_n_q20(200), 0, 30),
+    ];
+    for (name, zeilen, n, x_zeile, art, inv_n, eps, aus_frac) in faelle {
+        let mut x = werte(z, zeilen * x_zeile, 30000);
+        if art == 1 {
+            for v in &mut x[x_zeile..2 * x_zeile] {
+                *v = 0;
+            }
+        }
+        let (xs, xs_zeile, xs_elem): (Vec<i32>, i32, i32) = if art == 1 {
+            ((0..zeilen).map(|_| z.bereich(8, 26) as i32).collect(), 1, 0)
+        } else {
+            ((0..zeilen * n).map(|_| z.bereich(12, 19) as i32).collect(), n as i32, 1)
+        };
+        let gamma_zeile = if zeilen > 1 { 0 } else { n };
+        let gamma: Vec<i8> = (0..n).map(|_| z.naechste() as i8).collect();
+        let gs: Vec<u8> = (0..n).map(|_| z.bereich(0, 7) as u8).collect();
+        let mut aus = vec![0i16; zeilen * n];
+        for r in 0..zeilen {
+            let xr = &x[r * x_zeile..r * x_zeile + n];
+            let sr: Vec<u8> = (0..n).map(|i| xs[r * xs_zeile as usize + i * xs_elem as usize] as u8).collect();
+            let y = rmsnorm_i16_mit_eps(xr, &sr, &gamma, &gs, &lut, lut_ein, lut_aus, inv_n, aus_frac, eps);
+            aus[r * n..(r + 1) * n].copy_from_slice(&y);
+        }
+        f.push(Kernprobe::eins(
+            format!("RMSNorm {name}"),
+            Allgemein::Rmsnorm,
+            vec![b16(&x), b32(&xs), b8(&gamma), gs.clone(), b16(&lut), vec![0u8; zeilen * n * 2]],
+            vec![
+                n as i32,
+                x_zeile as i32,
+                xs_zeile,
+                xs_elem,
+                gamma_zeile as i32,
+                n as i32,
+                lut.len() as i32,
+                i32::from(lut_ein),
+                i32::from(lut_aus),
+                inv_n as i32,
+                eps as i32,
+                i32::from(aus_frac),
+            ],
+            (zeilen as u32, 1),
+            (256, 1),
+            vec![(5, b16(&aus))],
+        ));
+    }
+}
+
+/// Residual: Skalen je Kanal mit Rechts- und Linksschieben und Kappen.
+fn residual_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::fixed_point::{clamp_i16_from_i64, rescale_i64};
+    let n = 1000usize;
+    let a = werte(z, n, 32767);
+    let b = werte(z, n, 32767);
+    let fa: Vec<u8> = (0..n).map(|_| z.bereich(10, 20) as u8).collect();
+    let facc: Vec<u8> = (0..n).map(|_| z.bereich(10, 20) as u8).collect();
+    let fo: Vec<u8> = (0..n).map(|_| z.bereich(10, 20) as u8).collect();
+    let aus: Vec<i16> = (0..n)
+        .map(|i| {
+            let h = rescale_i64(i64::from(a[i]), fa[i], facc[i]);
+            clamp_i16_from_i64(rescale_i64(h + i64::from(b[i]), facc[i], fo[i]))
+        })
+        .collect();
+    f.push(Kernprobe::eins(
+            "Residual".into(),
+            Allgemein::Residual,
+            vec![b16(&a), fa, facc, b16(&b), fo, vec![0u8; n * 2]],
+            vec![n as i32],
+            (n.div_ceil(256) as u32, 1),
+            (256, 1),
+            vec![(5, b16(&aus))],
+        ));
+}
+
+/// SiLU-Produkt in drei Abschnitten mit eigenen Skalen; Eingaben ueber den
+/// ganzen Bereich, also auch ober- und unterhalb der Tafel.
+fn silu_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let (abschnitt, teile) = (300usize, 3usize);
+    let n = abschnitt * teile;
+    let lut = tafel(z, 4096);
+    let (silu_ein, versatz, silu_aus) = (8u8, 2048i16, 12u8);
+    let g = werte(z, n, 32767);
+    let u = werte(z, n, 32767);
+    let skalen: Vec<i32> = (0..teile).flat_map(|s| [10 + s as i32, 9 + 2 * s as i32, 11 - s as i32]).collect();
+    let aus: Vec<i16> = (0..n)
+        .map(|i| {
+            let s = &skalen[3 * (i / abschnitt)..];
+            crate::mlp::silu_element(g[i], u[i], &lut, s[0] as u8, s[1] as u8, s[2] as u8, silu_ein, versatz, silu_aus)
+        })
+        .collect();
+    f.push(Kernprobe::eins(
+            "SiLU-Produkt".into(),
+            Allgemein::SiluProdukt,
+            vec![b16(&g), b16(&u), b32(&skalen), b16(&lut), vec![0u8; n * 2]],
+            vec![
+            n as i32,
+            abschnitt as i32,
+            lut.len() as i32,
+            i32::from(silu_ein),
+            i32::from(versatz),
+            i32::from(silu_aus),
+        ],
+            (n.div_ceil(256) as u32, 1),
+            (256, 1),
+            vec![(4, b16(&aus))],
+        ));
+}
+
+/// Das Tor: vier Koepfe zu 100, das Tor verschraenkt hinter der Abfrage.
+fn tor_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let (koepfe, d) = (4usize, 100usize);
+    let n = koepfe * d;
+    let lut = tafel(z, 2048);
+    let (tor_frac, versatz, ein_frac, aus_frac) = (11u8, 1024i16, 8u8, 15u8);
+    let a = werte(z, n, 32767);
+    let roh = werte(z, 2 * n, 32767);
+    let tor: Vec<i16> = (0..koepfe).flat_map(|k| roh[k * 2 * d + d..(k + 1) * 2 * d].to_vec()).collect();
+    let aus = crate::integer_math::tor_anwenden(&a, &tor, tor_frac, &lut, versatz, ein_frac, aus_frac);
+    // Der Kern liest das Tor aus `roh` ab Wert d mit Zeilenabstand 2d.
+    let mut tor_puffer = b16(&roh);
+    tor_puffer.drain(..2 * d);
+    f.push(Kernprobe::eins(
+            "Tor".into(),
+            Allgemein::Tor,
+            vec![b16(&a), tor_puffer, b16(&lut), vec![0u8; n * 2]],
+            vec![
+            n as i32,
+            d as i32,
+            2 * d as i32,
+            lut.len() as i32,
+            i32::from(tor_frac),
+            i32::from(versatz),
+            i32::from(ein_frac),
+            i32::from(aus_frac),
+        ],
+            (n.div_ceil(256) as u32, 1),
+            (256, 1),
+            vec![(3, b16(&aus))],
+        ));
+}
+
+fn b64(v: &[i64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn ganz(n: usize) -> u32 {
+    u32::try_from(n).expect("passt")
+}
+
+/// Faltung: 300 Kanaele, Fenster und Eingang ueber den ganzen Bereich.
+fn faltung_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::faltung::{Faltungsfenster, KERN};
+    let c = 300usize;
+    let lut = tafel(z, 4096);
+    let (versatz, sig_ein, sig_aus, ein_frac) = (2048i16, 8u8, 15u8, 10u8);
+    let gewicht: Vec<i8> = (0..c * KERN).map(|_| z.naechste() as i8).collect();
+    let w_schieb: Vec<u8> = (0..c).map(|_| z.bereich(3, 9) as u8).collect();
+    let aus_fracs: Vec<u8> = (0..c).map(|_| z.bereich(8, 14) as u8).collect();
+    let alt = werte(z, c * (KERN - 1), 32767);
+    let x = werte(z, c, 32767);
+    let mut fenster = Faltungsfenster::leer(c, KERN);
+    for k in 0..c {
+        for j in 0..KERN - 1 {
+            fenster.set(k, j, alt[k * (KERN - 1) + j]);
+        }
+    }
+    let aus = crate::faltung::schritte_fenster(
+        &mut fenster, &[&x], &gewicht, &w_schieb, ein_frac, &lut, versatz, sig_ein, sig_aus, &aus_fracs, 1,
+    );
+    let neu: Vec<i16> = (0..c).flat_map(|k| (0..KERN - 1).map(move |j| (k, j))).map(|(k, j)| fenster.get(k, j)).collect();
+    f.push(Kernprobe::eins(
+            "Faltung".into(),
+            Allgemein::Faltung,
+            vec![b8(&gewicht), w_schieb, aus_fracs, b16(&lut), b16(&alt), b16(&x), vec![0u8; c * 2]],
+            vec![c as i32, i32::from(ein_frac), lut.len() as i32, i32::from(versatz), i32::from(sig_ein), i32::from(sig_aus)],
+            (ganz(c.div_ceil(256)), 1),
+            (256, 1),
+            vec![(6, b16(&aus[0])), (4, b16(&neu))],
+        ));
+}
+
+/// Die Tore der Zustandsschicht: 40 Koepfe, Eingaben ueber den ganzen
+/// Bereich, also auch jenseits der Tafeln.
+fn zustand_vor_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let koepfe = 40usize;
+    let sig = tafel(z, 4096);
+    let softplus_rest: Vec<i32> = (0..3000).map(|i| (3000 - i) * 37 + z.bereich(0, 5) as i32).collect();
+    let zerfall_exp: Vec<i32> = (0..48).map(|i| (1i32 << 28) >> (i / 3) as u32).collect();
+    let dt_bias = werte(z, koepfe, 4000);
+    let dt_s: Vec<u8> = (0..koepfe).map(|_| z.bereich(8, 12) as u8).collect();
+    let exp_a: Vec<i16> = (0..koepfe).map(|_| z.bereich(1, 30000) as i16).collect();
+    let exp_s: Vec<u8> = (0..koepfe).map(|_| z.bereich(12, 18) as u8).collect();
+    let b_roh = werte(z, koepfe, 32767);
+    let a_roh = werte(z, koepfe, 32767);
+    let tore = crate::zustandsschicht::Zustandstore {
+        sigmoid_lut: &sig,
+        sigmoid_versatz: 2048,
+        sigmoid_ein_frac: 8,
+        sigmoid_aus_frac: 15,
+        b_frac: 10,
+        a_frac: 11,
+        softplus_rest: &softplus_rest,
+        softplus_ein_frac: 8,
+        softplus_aus_frac: 20,
+        zerfall_exp: &zerfall_exp,
+        zerfall_raster_frac: 4,
+        zerfall_aus_frac: 16,
+        dt_bias: &dt_bias,
+        dt_bias_shifts: &dt_s,
+        exp_a: &exp_a,
+        exp_a_shifts: &exp_s,
+    };
+    let w: Vec<crate::zustandsschicht::Torwerte> = (0..koepfe).map(|h| tore.werte(h, b_roh[h], a_roh[h])).collect();
+    let beta: Vec<i16> = w.iter().map(|t| t.beta).collect();
+    let g: Vec<i64> = w.iter().map(|t| t.g).collect();
+    f.push(Kernprobe::eins(
+            "Tore der Zustandsschicht".into(),
+            Allgemein::ZustandVor,
+            vec![
+            b16(&b_roh),
+            b16(&a_roh),
+            b16(&sig),
+            b32(&softplus_rest),
+            b32(&zerfall_exp),
+            b16(&dt_bias),
+            dt_s,
+            b16(&exp_a),
+            exp_s,
+            vec![0u8; koepfe * 2],
+            vec![0u8; koepfe * 8],
+        ],
+            vec![
+            koepfe as i32,
+            sig.len() as i32,
+            2048,
+            8,
+            15,
+            10,
+            11,
+            softplus_rest.len() as i32,
+            8,
+            20,
+            zerfall_exp.len() as i32,
+            4,
+            16,
+            crate::zustandsschicht::WERT_FRAC as i32,
+        ],
+            (1, 1),
+            (64, 1),
+            vec![(9, b16(&beta)), (10, b64(&g))],
+        ));
+}
+
+/// Umskalieren: je Wert breit (wie `rescale_i64`) und fest schmal (wie
+/// `rescale`).
+fn umskalieren_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::fixed_point::{clamp_i16, clamp_i16_from_i64, rescale, rescale_i64};
+    let n = 700usize;
+    let x = werte(z, n, 32767);
+    let ein: Vec<u8> = (0..n).map(|_| z.bereich(4, 16) as u8).collect();
+    let breit: Vec<i16> = (0..n).map(|i| clamp_i16_from_i64(rescale_i64(i64::from(x[i]), ein[i], 8))).collect();
+    let schmal: Vec<i16> = x.iter().map(|&v| clamp_i16(rescale(i32::from(v), 9, 12))).collect();
+    for (name, je, fest, aus, b, soll) in [("breit", 1, 0, 8, 1, breit), ("schmal", 0, 9, 12, 0, schmal)] {
+        f.push(Kernprobe::eins(
+            format!("Umskalieren {name}"),
+            Allgemein::Umskalieren,
+            vec![b16(&x), ein.clone(), vec![0u8; n * 2]],
+            vec![n as i32, je, fest, aus, b],
+            (ganz(n.div_ceil(256)), 1),
+            (256, 1),
+            vec![(2, b16(&soll))],
+        ));
+    }
+}
+
+/// Der Router: 256 Logits mit Gleichstaenden, k = 8, normiert und nicht;
+/// dazu die Auftraege der gewaehlten Experten.
+fn router_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use super::Sammelauftrag;
+    let (n, k) = (256usize, 8usize);
+    let lut = tafel(z, 1024);
+    let (schieb, frac) = (3u8, 15u8);
+    let logits: Vec<i16> = (0..n).map(|i| if i % 50 == 7 { 9000 } else { z.bereich(-12000, 9000) as i16 }).collect();
+    let vorlagen: Vec<Sammelauftrag> = (0..3 * n)
+        .map(|i| Sammelauftrag {
+            w: 1000 + i as u64,
+            hilf: 2000 + i as u64,
+            x: 0,
+            abstaende: 3000 + i as u64,
+            aus: 0,
+            zeilen: 500 + i as i32,
+            spalten: 700 + i as i32,
+            art: (i % 3) as i32,
+            block0: 0,
+        })
+        .collect();
+    let runde = |anzahl: usize, basis: u64| -> Vec<Sammelauftrag> {
+        (0..anzahl)
+            .map(|j| Sammelauftrag {
+                w: 0,
+                hilf: 0,
+                x: basis + j as u64,
+                abstaende: 0,
+                aus: basis + 100 + j as u64,
+                zeilen: 0,
+                spalten: 0,
+                art: 9,
+                block0: 64 * j as i32,
+            })
+            .collect()
+    };
+    let roh = |v: &[Sammelauftrag]| -> Vec<u8> {
+        let mut b = vec![0u8; v.len() * Sammelauftrag::BYTES];
+        for (a, ziel) in v.iter().zip(b.as_chunks_mut::<{ Sammelauftrag::BYTES }>().0) {
+            a.schreiben(ziel);
+        }
+        b
+    };
+    for (normieren, teil, teile) in [(true, 0usize, 1usize), (false, 0, 1), (true, 1, 2)] {
+        let r = crate::moe::route_top_k(&logits.iter().map(|&l| i32::from(l)).collect::<Vec<_>>(), k, &lut, schieb, frac, normieren);
+        let (mut r1, mut r2) = (runde(2 * k, 50_000), runde(k, 60_000));
+        let (v1, v2) = (roh(&r1), roh(&r2));
+        for (j, &e) in r.experten.iter().enumerate() {
+            // Nur die Plaetze des Anteils, dicht gelegt.
+            if j % teile != teil {
+                continue;
+            }
+            let j = j / teile;
+            let e = e as usize;
+            let uebernehmen = |ziel: &mut Sammelauftrag, v: &Sammelauftrag| {
+                (ziel.w, ziel.hilf, ziel.abstaende, ziel.zeilen, ziel.spalten, ziel.art) =
+                    (v.w, v.hilf, v.abstaende, v.zeilen, v.spalten, v.art);
+            };
+            uebernehmen(&mut r1[2 * j], &vorlagen[3 * e]);
+            uebernehmen(&mut r1[2 * j + 1], &vorlagen[3 * e + 1]);
+            uebernehmen(&mut r2[j], &vorlagen[3 * e + 2]);
+        }
+        let experten: Vec<i32> = r.experten.iter().map(|&e| i32::from(e)).collect();
+        f.push(Kernprobe::eins(
+            format!("Router, normiert {normieren}, Anteil {teil} von {teile}"),
+            Allgemein::Router,
+            vec![b16(&logits), b16(&lut), vec![0u8; k * 4], vec![0u8; k * 4], roh(&vorlagen), v1, v2],
+            vec![
+                n as i32,
+                k as i32,
+                lut.len() as i32,
+                i32::from(schieb),
+                i32::from(frac),
+                i32::from(normieren),
+                teil as i32,
+                teile as i32,
+            ],
+            (1, 1),
+            (256, 1),
+            vec![(2, b32(&experten)), (3, b32(&r.gewichte)), (5, roh(&r1)), (6, roh(&r2))],
+        ));
+    }
+}
+
+/// Mischen: acht Experten, mit und ohne geteilten Experten.
+fn mischen_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let (n, k, frac) = (2048usize, 8usize, 15u8);
+    let lut = tafel(z, 2048);
+    let (tor_frac, versatz, sig_ein, sig_aus) = (12u8, 1024i16, 8u8, 15u8);
+    let ausgaben: Vec<Vec<i16>> = (0..k).map(|_| werte(z, n, 32767)).collect();
+    let mut gewichte: Vec<i32> = (0..k).map(|_| z.bereich(1, 6000) as i32).collect();
+    gewichte[0] = (1 << frac) - gewichte[1..].iter().sum::<i32>();
+    let geteilt = werte(z, n, 32767);
+    let tor_roh = [z.bereich(-30000, 30000) as i16];
+    let gemischt = crate::moe::mische_experten(&ausgaben, &gewichte, frac);
+    let tor = crate::integer_math::sigmoid_nachschlagen(
+        crate::fixed_point::rescale(i32::from(tor_roh[0]), tor_frac, sig_ein),
+        &lut,
+        versatz,
+        sig_ein,
+        sig_aus,
+    );
+    let mit: Vec<i16> = gemischt
+        .iter()
+        .zip(&geteilt)
+        .map(|(&g, &s)| {
+            let beitrag = crate::fixed_point::rshift_round_i64(i64::from(s) * tor, sig_aus);
+            crate::fixed_point::clamp_i16_from_i64(i64::from(g) + beitrag)
+        })
+        .collect();
+    let flach: Vec<i16> = ausgaben.concat();
+    for (mit_geteilt, soll) in [(1, mit), (0, gemischt)] {
+        f.push(Kernprobe::eins(
+            format!("Mischen, geteilt {mit_geteilt}"),
+            Allgemein::Mischen,
+            vec![b16(&flach), b32(&gewichte), b16(&geteilt), b16(&tor_roh), b16(&lut), vec![0u8; n * 2]],
+            vec![
+                n as i32,
+                k as i32,
+                i32::from(frac),
+                mit_geteilt,
+                i32::from(tor_frac),
+                lut.len() as i32,
+                i32::from(versatz),
+                i32::from(sig_ein),
+                i32::from(sig_aus),
+            ],
+            (ganz(n.div_ceil(256)), 1),
+            (256, 1),
+            vec![(5, b16(&soll))],
+        ));
+    }
+}
+
+/// RoPE: sechs Koepfe zu 256 im Abstand 512, halbe Drehbreite 32, Tafeln
+/// mit Extremwerten (die Produkte laufen in int32 um).
+fn rope_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let (koepfe, d, zeile, halb, pos, frac) = (6usize, 256usize, 512usize, 32usize, 7usize, 14u8);
+    let v = werte(z, koepfe * zeile, 32767);
+    let cos = werte(z, 10 * halb, 32767);
+    let sin = werte(z, 10 * halb, 32767);
+    let mut soll = v.clone();
+    for h in 0..koepfe {
+        let kopf = &v[h * zeile..h * zeile + d];
+        let neu = crate::rope::rotate_half_split_i16(kopf, &cos[pos * halb..(pos + 1) * halb], &sin[pos * halb..(pos + 1) * halb], frac);
+        soll[h * zeile..h * zeile + d].copy_from_slice(&neu);
+    }
+    f.push(Kernprobe::eins(
+            "RoPE".into(),
+            Allgemein::Rope,
+            vec![b16(&v), b16(&cos), b16(&sin)],
+            vec![koepfe as i32, zeile as i32, halb as i32, pos as i32, i32::from(frac)],
+            (ganz((koepfe * halb).div_ceil(256)), 1),
+            (256, 1),
+            vec![(0, b16(&soll))],
+        ));
+}
+
+/// Kopieren: drei Zeilen zu 100 aus dem Abstand 300 in den Abstand 150.
+fn kopieren_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let quelle = werte(z, 900, 32767);
+    let ziel_vorher = werte(z, 450, 32767);
+    let mut soll = ziel_vorher.clone();
+    for r in 0..3 {
+        soll[r * 150..r * 150 + 100].copy_from_slice(&quelle[r * 300..r * 300 + 100]);
+    }
+    f.push(Kernprobe::eins(
+            "Kopieren".into(),
+            Allgemein::Kopieren,
+            vec![b16(&quelle), b16(&ziel_vorher)],
+            vec![3, 100, 300, 150],
+            (2, 1),
+            (256, 1),
+            vec![(1, b16(&soll))],
+        ));
+}
+
+/// Die Aufmerksamkeit: vier Abfragekoepfe auf zwei Schluesselkoepfen, 64
+/// Werte je Kopf, 37 von 50 Positionen belegt, die Abfragen verschraenkt.
+fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let (koepfe, kv, d, n, kap, q_zeile) = (4usize, 2usize, 64usize, 37usize, 50usize, 128usize);
+    let lut = tafel(z, 1024);
+    let (lut_schieb, frac) = (4u8, 15u8);
+    let q = werte(z, koepfe * q_zeile, 3000);
+    let k = werte(z, kv * kap * d, 3000);
+    let v = werte(z, kv * kap * d, 32767);
+    let mult = crate::fixed_point::inv_sqrt_q15(d);
+    let punkt_schieb = 20u8;
+    let mut soll = vec![0i16; koepfe * d];
+    for h in 0..koepfe {
+        let g = h / (koepfe / kv);
+        let ks = &k[g * kap * d..g * kap * d + n * d];
+        let vs = &v[g * kap * d..g * kap * d + n * d];
+        let a = crate::attention::aufmerksamkeit_einer_abfrage(
+            &q[h * q_zeile..h * q_zeile + d], ks, vs, mult, punkt_schieb, &lut, lut_schieb, frac, None,
+        );
+        soll[h * d..(h + 1) * d].copy_from_slice(&a);
+    }
+    f.push(Kernprobe::eins(
+            "Aufmerksamkeit".into(),
+            Allgemein::Aufmerksamkeit,
+            vec![b16(&q), b16(&k), b16(&v), b16(&lut), vec![0u8; koepfe * kap * 4], vec![0u8; koepfe * d * 2]],
+            vec![
+            q_zeile as i32,
+            (koepfe / kv) as i32,
+            d as i32,
+            n as i32,
+            kap as i32,
+            mult as i32,
+            i32::from(punkt_schieb),
+            lut.len() as i32,
+            i32::from(lut_schieb),
+            i32::from(frac),
+        ],
+            (koepfe as u32, 1),
+            (256, 1),
+            vec![(5, b16(&soll))],
+        ));
+}
+
+/// Residual und Norm in einem Start: ohne und mit Gemisch davor, mit und
+/// ohne Norm danach, Skalen je Kanal.
+fn residual_norm_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::fixed_point::{clamp_i16_from_i64, rescale_i64, rshift_round_i64};
+    let (n, k, frac) = (2048usize, 8usize, 15u8);
+    let sig = tafel(z, 2048);
+    let rsqrt = tafel(z, 1024);
+    let (tor_frac, versatz, sig_ein, sig_aus, lut_ein, lut_aus, aus_frac) = (12u8, 1024i16, 8u8, 15u8, 14u8, 13u8, 11u8);
+    let a = werte(z, n, 32767);
+    let fa: Vec<u8> = (0..n).map(|_| z.bereich(14, 19) as u8).collect();
+    let facc: Vec<u8> = (0..n).map(|_| z.bereich(13, 18) as u8).collect();
+    let fo: Vec<u8> = (0..n).map(|_| z.bereich(14, 19) as u8).collect();
+    let ausgaben: Vec<Vec<i16>> = (0..k).map(|_| werte(z, n, 32767)).collect();
+    let mut gewichte: Vec<i32> = (0..k).map(|_| z.bereich(1, 6000) as i32).collect();
+    gewichte[0] = (1 << frac) - gewichte[1..].iter().sum::<i32>();
+    let geteilt = werte(z, n, 32767);
+    let tor_roh = [z.bereich(-30000, 30000) as i16];
+    let gamma: Vec<i8> = (0..n).map(|_| z.naechste() as i8).collect();
+    let gs: Vec<u8> = (0..n).map(|_| z.bereich(0, 7) as u8).collect();
+    let direkt = werte(z, n, 32767);
+    let tor = crate::integer_math::sigmoid_nachschlagen(
+        crate::fixed_point::rescale(i32::from(tor_roh[0]), tor_frac, sig_ein),
+        &sig,
+        versatz,
+        sig_ein,
+        sig_aus,
+    );
+    let gemischt: Vec<i16> = crate::moe::mische_experten(&ausgaben, &gewichte, frac)
+        .iter()
+        .zip(&geteilt)
+        .map(|(&g, &s)| clamp_i16_from_i64(i64::from(g) + rshift_round_i64(i64::from(s) * tor, sig_aus)))
+        .collect();
+    let bezug = i32::from(*fo.iter().max().expect("Kanaele"));
+    // Teilsummen zweier Karten fuer die Formen 2 und 3.
+    let teil_abst: Vec<i8> = (0..n).map(|_| z.bereich(-3, 20) as i8).collect();
+    let teilsummen = |z: &mut Zufall| -> Vec<i64> { (0..2 * n).map(|_| z.bereich(-(1 << 34), 1 << 34)).collect() };
+    let (p_o, p_s, p_q) = (teilsummen(z), teilsummen(z), teilsummen(z));
+    let summe = |p: &[i64], i: usize| p[i] + p[n + i];
+    let schieben = |v: i64, a: i8| -> i16 {
+        clamp_i16_from_i64(rescale_i64(v, (i16::from(a) + 30) as u8, 30))
+    };
+    let form2: Vec<i16> = (0..n).map(|i| schieben(summe(&p_o, i), teil_abst[i])).collect();
+    let form3: Vec<i16> = (0..n)
+        .map(|i| {
+            let g = clamp_i16_from_i64(rshift_round_i64(summe(&p_s, i), frac));
+            let q = schieben(summe(&p_q, i), teil_abst[i]);
+            clamp_i16_from_i64(i64::from(g) + rshift_round_i64(i64::from(q) * tor, sig_aus))
+        })
+        .collect();
+    let i64b = |v: &[i64]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    for (misch, mit_norm, schnell) in
+        [(0i32, 1i32, false), (1, 1, false), (1, 0, false), (0, 1, true), (1, 1, true), (2, 1, true), (3, 1, true)]
+    {
+        let b = match misch {
+            1 => &gemischt,
+            2 => &form2,
+            3 => &form3,
+            _ => &direkt,
+        };
+        let r: Vec<i16> = (0..n)
+            .map(|i| {
+                let h = rescale_i64(i64::from(a[i]), fa[i], facc[i]);
+                clamp_i16_from_i64(rescale_i64(h + i64::from(b[i]), facc[i], fo[i]))
+            })
+            .collect();
+        let normiert = crate::rmsnorm::rmsnorm_i16(&r, &fo, &gamma, &gs, &rsqrt, lut_ein, lut_aus, crate::rmsnorm::inv_n_q20(n), aus_frac);
+        let b_puffer = match misch {
+            1 => b16(&ausgaben.concat()),
+            2 => i64b(&p_o),
+            3 => i64b(&p_s),
+            _ => b16(&direkt),
+        };
+        let geteilt_puffer = if misch == 3 { i64b(&p_q) } else { b16(&geteilt) };
+        let mut erwartet = vec![(9, b16(&r))];
+        if mit_norm == 1 {
+            erwartet.push((13, b16(&normiert)));
+        }
+        f.push(Kernprobe::eins(
+            format!("Residual und Norm, Gemisch {misch}, Norm {mit_norm}, schnell {schnell}"),
+            Allgemein::ResidualNorm,
+            vec![
+                b16(&a),
+                fa.clone(),
+                facc.clone(),
+                b_puffer,
+                b32(&gewichte),
+                geteilt_puffer,
+                b16(&tor_roh),
+                b16(&sig),
+                fo.clone(),
+                vec![0u8; n * 2],
+                b8(&gamma),
+                gs.clone(),
+                b16(&rsqrt),
+                vec![0u8; n * 2],
+                vec![0u8; 8],
+                vec![0u8; 8],
+                b8(&teil_abst),
+            ],
+            vec![
+                n as i32,
+                misch,
+                k as i32,
+                i32::from(frac),
+                i32::from(tor_frac),
+                sig.len() as i32,
+                i32::from(versatz),
+                i32::from(sig_ein),
+                i32::from(sig_aus),
+                mit_norm,
+                rsqrt.len() as i32,
+                i32::from(lut_ein),
+                i32::from(lut_aus),
+                crate::rmsnorm::inv_n_q20(n) as i32,
+                i32::from(aus_frac),
+                if schnell { bezug } else { -1 },
+                2,
+            ],
+            // Mehrere Fadengruppen: Die letzte rechnet die Norm.
+            (n.div_ceil(256) as u32, 1),
+            (256, 1),
+            erwartet,
+        ));
+    }
+}
+
+/// Der Zustand in Spaltenbloecken und sein Ausgang: der Fall der
+/// Selbstpruefung ([`super::pruefung::zustandsfall`]), drei Token
+/// nacheinander, je Token beide Kerne; gegen `schritte_fenster`, die getorte
+/// Norm und `silu_produkt` der CPU, dazu der Zustand am Ende.
+fn zustand_spalten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::zustandsschicht as zk;
+    let zf = super::pruefung::zustandsfall();
+    let (koepfe, sd, wd) = (zf.koepfe, zf.sd, zf.wd);
+    let (erwartet, ende) = zf.erwartet();
+    let rsqrt = tafel(z, 1024);
+    let silu = tafel(z, 4096);
+    let (lut_ein, lut_aus, eps, zwischen, z_frac, norm_aus) = (14u8, 13u8, 1_099_511i64, 12u8, 11u8, 10u8);
+    let (silu_ein, silu_versatz, silu_aus) = (8u8, 2048i16, 12u8);
+    let gamma: Vec<i8> = (0..wd).map(|_| z.naechste() as i8).collect();
+    let gs: Vec<u8> = (0..wd).map(|_| z.bereich(0, 6) as u8).collect();
+    let tore: Vec<Vec<i16>> = (0..zf.schritte.len()).map(|_| werte(z, koepfe * wd, 32767)).collect();
+    let mut puffer: Vec<Vec<u8>> = vec![
+        zf.anfang.iter().flat_map(|s| s.werte().iter().flat_map(|w| w.to_le_bytes())).collect(),
+        vec![0u8; koepfe * wd * 16],
+        b8(&gamma),
+        gs.clone(),
+        b16(&rsqrt),
+        b16(&silu),
+        b32(&[i32::from(z_frac), i32::from(zwischen), i32::from(norm_aus)]),
+        vec![0u8; koepfe * 4],
+    ];
+    let mut schritte = Vec::new();
+    let mut ziele = Vec::new();
+    for (t, ((q, k, v, g, beta), (aus, fracs))) in zf.schritte.iter().zip(&erwartet).enumerate() {
+        let basis = puffer.len();
+        puffer.extend([b16(q), b16(k), b16(v), b64(g), b16(beta), b16(&tore[t]), vec![0u8; koepfe * wd * 2]]);
+        schritte.push(Kernschritt {
+            kern: Allgemein::ZustandSpalten,
+            adressen: vec![0, basis, basis + 1, basis + 2, basis + 3, basis + 4, 1],
+            zahlen: vec![
+                sd as i32,
+                wd as i32,
+                zf.faecher as i32,
+                zk::ZERFALL_FRAC as i32,
+                (zk::ZUSTAND_FRAC + zk::NORM_FRAC - zk::INTERN_FRAC) as i32,
+                (zk::INTERN_FRAC - zk::WERT_FRAC) as i32,
+                zk::WERT_FRAC as i32,
+                (zk::ZUSTAND_FRAC - zk::NORM_FRAC - zk::INTERN_FRAC) as i32,
+            ],
+            gitter: (koepfe as u32, (wd / 32) as u32),
+            gruppe: (32, 16),
+        });
+        schritte.push(Kernschritt {
+            kern: Allgemein::ZustandAus,
+            adressen: vec![1, basis + 5, 2, 3, 4, 5, 6, basis + 6, 7],
+            zahlen: vec![
+                wd as i32,
+                (zk::ZUSTAND_FRAC + zk::NORM_FRAC) as i32,
+                rsqrt.len() as i32,
+                i32::from(lut_ein),
+                i32::from(lut_aus),
+                crate::rmsnorm::inv_n_q20(wd) as i32,
+                eps as i32,
+                silu.len() as i32,
+                i32::from(silu_ein),
+                i32::from(silu_versatz),
+                i32::from(silu_aus),
+            ],
+            gitter: (koepfe as u32, 1),
+            gruppe: (128, 1),
+        });
+        let mut getort = Vec::with_capacity(koepfe * wd);
+        for h in 0..koepfe {
+            let normiert = crate::rmsnorm::rmsnorm_i16_mit_eps(
+                &aus[h * wd..(h + 1) * wd],
+                &vec![fracs[h]; wd],
+                &gamma,
+                &gs,
+                &rsqrt,
+                lut_ein,
+                lut_aus,
+                crate::rmsnorm::inv_n_q20(wd),
+                zwischen,
+                eps,
+            );
+            getort.extend(crate::mlp::silu_produkt(
+                &tore[t][h * wd..(h + 1) * wd],
+                &normiert,
+                &silu,
+                z_frac,
+                zwischen,
+                norm_aus,
+                silu_ein,
+                silu_versatz,
+                silu_aus,
+            ));
+        }
+        ziele.push((basis + 6, b16(&getort)));
+    }
+    ziele.push((0, ende.iter().flat_map(|s| s.werte().iter().flat_map(|w| w.to_le_bytes())).collect()));
+    f.push(Kernprobe {
+        name: "Zustand in Spaltenbloecken und Ausgang".into(),
+        puffer,
+        schritte,
+        erwartet: ziele,
+        adressen: Vec::new(),
+    });
+}
+
+/// Die Vorbereitung der Zustandsschicht in einem Start: vier
+/// Schluesselkoepfe zu 40, acht Wertkoepfe zu 50 (zwei Bloecke Wertkanaele mit
+/// Rest); gegen Faltung, Einheitslaenge, Tore und Wertskala der CPU, dazu das
+/// Fenster danach.
+fn zustand_vorbereiten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::faltung::{Faltungsfenster, KERN};
+    let (sk, sd, wk, wd) = (4usize, 40usize, 8usize, 50usize);
+    let kb = sk * sd;
+    let c = 2 * kb + wk * wd;
+    let sig = tafel(z, 4096);
+    let rsqrt = tafel(z, 1024);
+    let (versatz, sig_ein, sig_aus, qkv_frac, lut_ein, lut_aus, norm_frac) = (2048i16, 8u8, 15u8, 10u8, 14u8, 13u8, 12u8);
+    let gewicht: Vec<i8> = (0..c * KERN).map(|_| z.naechste() as i8).collect();
+    let w_schieb: Vec<u8> = (0..c).map(|_| z.bereich(3, 9) as u8).collect();
+    let aus_fracs: Vec<u8> = (0..c).map(|_| z.bereich(8, 14) as u8).collect();
+    let alt = werte(z, c * (KERN - 1), 32767);
+    let x = werte(z, c, 32767);
+    let v_fin: Vec<u8> = aus_fracs[2 * kb..].to_vec();
+    let mut fenster = Faltungsfenster::leer(c, KERN);
+    for k in 0..c {
+        for j in 0..KERN - 1 {
+            fenster.set(k, j, alt[k * (KERN - 1) + j]);
+        }
+    }
+    let gefaltet = crate::faltung::schritte_fenster(
+        &mut fenster, &[&x], &gewicht, &w_schieb, qkv_frac, &sig, versatz, sig_ein, sig_aus, &aus_fracs, 1,
+    )
+    .pop()
+    .expect("ein Token");
+    let neu: Vec<i16> = (0..c).flat_map(|k| (0..KERN - 1).map(move |j| (k, j))).map(|(k, j)| fenster.get(k, j)).collect();
+    let einheit = |teil: &[i16], fracs: &[u8], inv: i64| -> Vec<i16> {
+        (0..sk)
+            .flat_map(|h| {
+                crate::rmsnorm::rmsnorm_i16(
+                    &teil[h * sd..(h + 1) * sd],
+                    &fracs[h * sd..(h + 1) * sd],
+                    &vec![1i8; sd],
+                    &vec![0u8; sd],
+                    &rsqrt,
+                    lut_ein,
+                    lut_aus,
+                    inv,
+                    norm_frac,
+                )
+            })
+            .collect()
+    };
+    let qn = einheit(&gefaltet[..kb], &aus_fracs[..kb], (sd as i64) << 20);
+    let kn = einheit(&gefaltet[kb..2 * kb], &aus_fracs[kb..2 * kb], 1 << 20);
+    let wf = crate::zustandsschicht::WERT_FRAC as u8;
+    let vw: Vec<i16> = gefaltet[2 * kb..]
+        .iter()
+        .zip(&v_fin)
+        .map(|(&g, &fr)| crate::fixed_point::clamp_i16_from_i64(crate::fixed_point::rescale_i64(i64::from(g), fr, wf)))
+        .collect();
+    let softplus_rest: Vec<i32> = (0..3000).map(|i| (3000 - i) * 37 + z.bereich(0, 5) as i32).collect();
+    let zerfall_exp: Vec<i32> = (0..48).map(|i| (1i32 << 28) >> (i / 3) as u32).collect();
+    let dt_bias = werte(z, wk, 4000);
+    let dt_s: Vec<u8> = (0..wk).map(|_| z.bereich(8, 12) as u8).collect();
+    let exp_a: Vec<i16> = (0..wk).map(|_| z.bereich(1, 30000) as i16).collect();
+    let exp_s: Vec<u8> = (0..wk).map(|_| z.bereich(12, 18) as u8).collect();
+    let b_roh = werte(z, wk, 32767);
+    let a_roh = werte(z, wk, 32767);
+    let tore = crate::zustandsschicht::Zustandstore {
+        sigmoid_lut: &sig,
+        sigmoid_versatz: versatz,
+        sigmoid_ein_frac: sig_ein,
+        sigmoid_aus_frac: sig_aus,
+        b_frac: 10,
+        a_frac: 11,
+        softplus_rest: &softplus_rest,
+        softplus_ein_frac: 8,
+        softplus_aus_frac: 20,
+        zerfall_exp: &zerfall_exp,
+        zerfall_raster_frac: 4,
+        zerfall_aus_frac: 16,
+        dt_bias: &dt_bias,
+        dt_bias_shifts: &dt_s,
+        exp_a: &exp_a,
+        exp_a_shifts: &exp_s,
+    };
+    let torwerte: Vec<crate::zustandsschicht::Torwerte> = (0..wk).map(|h| tore.werte(h, b_roh[h], a_roh[h])).collect();
+    let beta: Vec<i16> = torwerte.iter().map(|t| t.beta).collect();
+    let g: Vec<i64> = torwerte.iter().map(|t| t.g).collect();
+    let xs32 = |v: &[u8]| -> Vec<i32> { v.iter().map(|&x| i32::from(x)).collect() };
+    let zahlen = vec![
+        c as i32,
+        i32::from(qkv_frac),
+        sig.len() as i32,
+        i32::from(versatz),
+        i32::from(sig_ein),
+        i32::from(sig_aus),
+        sk as i32,
+        sd as i32,
+        wk as i32,
+        rsqrt.len() as i32,
+        i32::from(lut_ein),
+        i32::from(lut_aus),
+        i32::from(norm_frac),
+        softplus_rest.len() as i32,
+        8,
+        20,
+        zerfall_exp.len() as i32,
+        4,
+        16,
+        i32::from(wf),
+        10,
+        11,
+    ];
+    let vbloecke = (wk * wd).div_ceil(256);
+    f.push(Kernprobe::eins(
+        "Vorbereitung der Zustandsschicht".into(),
+        Allgemein::ZustandVorbereiten,
+        vec![
+            b8(&gewicht),
+            w_schieb,
+            aus_fracs.clone(),
+            b16(&sig),
+            b16(&alt),
+            b16(&x),
+            b32(&xs32(&aus_fracs[..kb])),
+            b32(&xs32(&aus_fracs[kb..2 * kb])),
+            b8(&vec![1i8; sd]),
+            vec![0u8; sd],
+            b16(&rsqrt),
+            vec![0u8; kb * 2],
+            vec![0u8; kb * 2],
+            v_fin,
+            vec![0u8; wk * wd * 2],
+            b16(&b_roh),
+            b16(&a_roh),
+            b32(&softplus_rest),
+            b32(&zerfall_exp),
+            b16(&dt_bias),
+            dt_s,
+            b16(&exp_a),
+            exp_s,
+            vec![0u8; wk * 2],
+            vec![0u8; wk * 8],
+            b32(&zahlen),
+        ],
+        Vec::new(),
+        ((2 * sk + vbloecke + 1) as u32, 1),
+        (256, 1),
+        vec![(11, b16(&qn)), (12, b16(&kn)), (14, b16(&vw)), (23, b16(&beta)), (24, b64(&g)), (4, b16(&neu))],
+    ));
+}
+
+/// Die Vorbereitung der Aufmerksamkeit: vier Abfragekoepfe (verschraenkt mit
+/// dem Tor), zwei KV-Koepfe, 64 Werte je Kopf, halbe Drehbreite 16, Position
+/// 5 von 8; gegen q/k-Norm, RoPE und das Ablegen der CPU.
+fn achtung_vorbereiten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let (koepfe, kv, d, q_zeile, halb, pos, kap) = (4usize, 2usize, 64usize, 128usize, 16usize, 5usize, 8usize);
+    let (q_frac, k_frac, q_out, k_out, rope_frac, lut_ein, lut_aus) = (11u8, 12u8, 13u8, 12u8, 14u8, 14u8, 13u8);
+    let rsqrt = tafel(z, 1024);
+    let qr = werte(z, koepfe * q_zeile, 32767);
+    let kr = werte(z, kv * d, 32767);
+    let vr = werte(z, kv * d, 32767);
+    let qg: Vec<i8> = (0..d).map(|_| z.naechste() as i8).collect();
+    let qgs: Vec<u8> = (0..d).map(|_| z.bereich(0, 6) as u8).collect();
+    let kg: Vec<i8> = (0..d).map(|_| z.naechste() as i8).collect();
+    let kgs: Vec<u8> = (0..d).map(|_| z.bereich(0, 6) as u8).collect();
+    let cos = werte(z, 10 * halb, 32767);
+    let sin = werte(z, 10 * halb, 32767);
+    let kc_vorher = werte(z, kv * kap * d, 32767);
+    let vc_vorher = werte(z, kv * kap * d, 32767);
+    let inv = crate::rmsnorm::inv_n_q20(d);
+    let vor = |x: &[i16], g: &[i8], gs: &[u8], fr: u8, aus: u8| -> Vec<i16> {
+        let n = crate::rmsnorm::rmsnorm_i16(x, &vec![fr; d], g, gs, &rsqrt, lut_ein, lut_aus, inv, aus);
+        crate::rope::rotate_half_split_i16(&n, &cos[pos * halb..(pos + 1) * halb], &sin[pos * halb..(pos + 1) * halb], rope_frac)
+    };
+    let qn: Vec<i16> = (0..koepfe).flat_map(|h| vor(&qr[h * q_zeile..h * q_zeile + d], &qg, &qgs, q_frac, q_out)).collect();
+    let mut kc = kc_vorher.clone();
+    let mut vc = vc_vorher.clone();
+    let mut ablage = vec![0i16; 2 * kv * d];
+    for h in 0..kv {
+        let k = vor(&kr[h * d..(h + 1) * d], &kg, &kgs, k_frac, k_out);
+        let stelle = h * kap * d + pos * d;
+        kc[stelle..stelle + d].copy_from_slice(&k);
+        vc[stelle..stelle + d].copy_from_slice(&vr[h * d..(h + 1) * d]);
+        ablage[h * d..(h + 1) * d].copy_from_slice(&k);
+        ablage[(kv + h) * d..(kv + h + 1) * d].copy_from_slice(&vr[h * d..(h + 1) * d]);
+    }
+    f.push(Kernprobe::eins(
+        "Vorbereitung der Aufmerksamkeit".into(),
+        Allgemein::AchtungVorbereiten,
+        vec![
+            b16(&qr),
+            b16(&kr),
+            b16(&vr),
+            b8(&qg),
+            qgs,
+            b8(&kg),
+            kgs,
+            b16(&rsqrt),
+            b16(&cos),
+            b16(&sin),
+            vec![0u8; koepfe * d * 2],
+            b16(&kc_vorher),
+            b16(&vc_vorher),
+            vec![0u8; 2 * kv * d * 2],
+        ],
+        vec![
+            koepfe as i32,
+            kv as i32,
+            d as i32,
+            q_zeile as i32,
+            i32::from(q_frac),
+            i32::from(k_frac),
+            i32::from(q_out),
+            i32::from(k_out),
+            halb as i32,
+            pos as i32,
+            i32::from(rope_frac),
+            kap as i32,
+            rsqrt.len() as i32,
+            i32::from(lut_ein),
+            i32::from(lut_aus),
+            inv as i32,
+        ],
+        ((koepfe + kv) as u32, 1),
+        (256, 1),
+        vec![(10, b16(&qn)), (11, b16(&kc)), (12, b16(&vc)), (13, b16(&ablage))],
+    ));
+}
+
+/// Der Anteil einer Karte am Gemisch: acht Plaetze, Anteil 1 von 2.
+fn mischen_teil_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let (n, k, teil, teile) = (1000usize, 8usize, 1usize, 2usize);
+    let eigene: Vec<Vec<i16>> = (0..k / teile).map(|_| werte(z, n, 32767)).collect();
+    let gewichte: Vec<i32> = (0..k).map(|_| z.bereich(1, 9000) as i32).collect();
+    let soll: Vec<i64> = (0..n)
+        .map(|i| (0..k / teile).map(|jj| i64::from(eigene[jj][i]) * i64::from(gewichte[jj * teile + teil])).sum())
+        .collect();
+    let i64b = |v: &[i64]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    f.push(Kernprobe::eins(
+        "Anteil am Gemisch".into(),
+        Allgemein::MischenTeil,
+        vec![b16(&eigene.concat()), b32(&gewichte), vec![0u8; n * 8], vec![0u8; n * 8]],
+        vec![n as i32, k as i32, teil as i32, teile as i32],
+        (ganz(n.div_ceil(256)), 1),
+        (256, 1),
+        vec![(2, i64b(&soll)), (3, i64b(&soll))],
+    ));
+}
+
+/// Der Sammelkern mit Teilsummen: int8 (70 x 200) und vier Bit (40 x 256),
+/// die rohe Summe je Zeile an zwei Ziele.
+fn sammel_teilsummen_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use super::Sammelauftrag;
+    let (z8, s8, z4, s4) = (70usize, 200usize, 40usize, 256usize);
+    let w8: Vec<i8> = (0..z8 * s8).map(|_| z.naechste() as i8).collect();
+    let x8 = werte(z, s8, 32767);
+    // Je Gruppe zu 128 Werten a * q + b mit 16 Stufen, wie `packen` es verlangt.
+    let mut w4: Vec<i8> = Vec::with_capacity(z4 * s4);
+    for _ in 0..z4 * s4 / crate::vierbit::GRUPPE {
+        let schritt = z.bereich(1, 7);
+        let versatz = z.bereich(-120, 127 - 15 * schritt);
+        w4.extend((0..crate::vierbit::GRUPPE).map(|_| (versatz + schritt * z.bereich(0, 15)) as i8));
+    }
+    let gepackt = crate::vierbit::packen(&w4, s4).expect("packen");
+    let x4 = werte(z, s4, 32767);
+    let soll8: Vec<i64> = (0..z8).map(|r| crate::dot::dot_i8_i16(&w8[r * s8..(r + 1) * s8], &x8)).collect();
+    let g4 = s4 / crate::vierbit::GRUPPE * crate::vierbit::GITTER_JE_GRUPPE;
+    let soll4: Vec<i64> = (0..z4)
+        .map(|r| crate::vierbit::zeile_skalar(&gepackt.codes[r * s4 / 2..(r + 1) * s4 / 2], &gepackt.gitter[r * g4..(r + 1) * g4], &x4))
+        .collect();
+    let b1 = super::treiber::sammel_zeilen(0, s8);
+    let bloecke1 = z8.div_ceil(b1);
+    let b2 = super::treiber::sammel_zeilen(2, s4);
+    let gesamt = bloecke1 + z4.div_ceil(b2);
+    let leer = |zeilen: usize, spalten: usize, art: i32, block0: usize| Sammelauftrag {
+        w: 0,
+        hilf: 0,
+        x: 0,
+        abstaende: 0,
+        aus: 0,
+        zeilen: zeilen as i32,
+        spalten: spalten as i32,
+        art: art | 0x100,
+        block0: block0 as i32,
+    };
+    let tabelle = [leer(z8, s8, 0, 0), leer(z4, s4, 2, bloecke1)];
+    let mut roh = vec![0u8; 2 * Sammelauftrag::BYTES];
+    for (a, ziel) in tabelle.iter().zip(roh.as_chunks_mut::<{ Sammelauftrag::BYTES }>().0) {
+        a.schreiben(ziel);
+    }
+    let i64b = |v: &[i64]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let bb = Sammelauftrag::BYTES;
+    f.push(Kernprobe {
+        name: "Sammelkern mit Teilsummen".into(),
+        puffer: vec![
+            roh,
+            b8(&w8),
+            b16(&x8),
+            vec![0u8; z8 * 8],
+            vec![0u8; z8 * 8],
+            gepackt.codes.clone(),
+            gepackt.gitter.clone(),
+            b16(&x4),
+            vec![0u8; z4 * 8],
+            vec![0u8; z4 * 8],
+        ],
+        schritte: vec![Kernschritt {
+            kern: Allgemein::Sammel,
+            adressen: vec![0],
+            zahlen: vec![2, gesamt as i32],
+            gitter: (gesamt as u32, 1),
+            gruppe: (32, 8),
+        }],
+        erwartet: vec![(3, i64b(&soll8)), (4, i64b(&soll8)), (8, i64b(&soll4)), (9, i64b(&soll4))],
+        adressen: vec![
+            (0, 0, 1, 0),
+            (0, 16, 2, 0),
+            (0, 24, 4, 0),
+            (0, 32, 3, 0),
+            (0, bb, 5, 0),
+            (0, bb + 8, 6, 0),
+            (0, bb + 16, 7, 0),
+            (0, bb + 24, 9, 0),
+            (0, bb + 32, 8, 0),
+        ],
+    });
+}
+
+/// **Jeder Fall auf der Karte `k`**: Puffer belegen und hinauf, starten,
+/// warten, die Ausgaben herunter und gegen die CPU.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub(super) fn kernproben_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
+    for p in kernproben() {
+        let mut belegt = Vec::new();
+        let ergebnis = (|| -> Result<(), String> {
+            let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            k.aktivieren()?;
+            for b in &p.puffer {
+                belegt.push(k.belegen(b.len().max(8))?);
+            }
+            let mut inhalt = p.puffer.clone();
+            for &(puffer, versatz, ziel, dazu) in &p.adressen {
+                inhalt[puffer][versatz..versatz + 8].copy_from_slice(&(belegt[ziel] + dazu).to_le_bytes());
+            }
+            for (z, b) in belegt.iter().zip(&inhalt) {
+                k.hoch(*z, b)?;
+            }
+            for st in &p.schritte {
+                let adressen: Vec<u64> = st.adressen.iter().map(|&i| belegt[i]).collect();
+                k.starten_allgemein(st.kern, &adressen, &st.zahlen, st.gitter, st.gruppe)?;
+            }
+            k.warten()?;
+            for (i, soll) in &p.erwartet {
+                let mut ist = vec![0u8; soll.len()];
+                k.runter(&mut ist, belegt[*i])?;
+                if let Some(stelle) = ist.iter().zip(soll).position(|(a, b)| a != b) {
+                    return Err(format!("{}: Puffer {i}, zuerst Byte {stelle}", p.name));
+                }
+            }
+            Ok(())
+        })();
+        for z in belegt {
+            k.freigeben(z);
+        }
+        ergebnis?;
+    }
+    Ok(())
+}

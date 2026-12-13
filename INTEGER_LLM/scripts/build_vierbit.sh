@@ -35,6 +35,7 @@
 set -euo pipefail
 
 INTEGER_LLM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "${INTEGER_LLM_DIR}/scripts/nixos_bibliotheken.sh"  # unter NixOS: Bibliotheken von nix-ld fuer die pip-Raeder
 WURZEL="$(cd "${INTEGER_LLM_DIR}/.." && pwd)"
 QUELLE_NAME="${1:-raven-35b-a3b-int8}"
 ZIEL_NAME="${2:-raven-35b-a3b-int4}"

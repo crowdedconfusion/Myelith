@@ -1,0 +1,299 @@
+{
+  "model": "Qwen/Qwen3.8-27B (HF, BF16)",
+  "dataset": "wikitext-2-raw-v1 (Testsplit)",
+  "n_sequences": 48,
+  "seq_len": 128,
+  "evaluated_tokens": 5398,
+  "sum_logp": -13038.561981201172,
+  "perplexity": 11.194729907659772,
+  "sequences": [
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -253.1207733154297,
+      "perplexity": 7.33807799826573
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -345.8274230957031,
+      "perplexity": 15.226701670941793
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -235.39505004882812,
+      "perplexity": 6.382145531918358
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -298.91845703125,
+      "perplexity": 10.524318617484312
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -344.49676513671875,
+      "perplexity": 15.067994937192575
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -327.64837646484375,
+      "perplexity": 13.195930361392131
+    },
+    {
+      "tokens": 95,
+      "evaluated": 94,
+      "sum_logp": -137.49464416503906,
+      "perplexity": 4.317640102732224
+    },
+    {
+      "tokens": 73,
+      "evaluated": 72,
+      "sum_logp": -190.4069061279297,
+      "perplexity": 14.076973296548744
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -291.261474609375,
+      "perplexity": 9.908544224151507
+    },
+    {
+      "tokens": 63,
+      "evaluated": 62,
+      "sum_logp": -254.4081573486328,
+      "perplexity": 60.5432131245196
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -259.18817138671875,
+      "perplexity": 7.697162413419093
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -254.77944946289062,
+      "perplexity": 7.434545121533359
+    },
+    {
+      "tokens": 114,
+      "evaluated": 113,
+      "sum_logp": -208.74777221679688,
+      "perplexity": 6.342832389682773
+    },
+    {
+      "tokens": 125,
+      "evaluated": 124,
+      "sum_logp": -192.48170471191406,
+      "perplexity": 4.722185925466707
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -429.1934814453125,
+      "perplexity": 29.355391666906844
+    },
+    {
+      "tokens": 116,
+      "evaluated": 115,
+      "sum_logp": -254.41220092773438,
+      "perplexity": 9.136524011710543
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -401.39752197265625,
+      "perplexity": 23.584988030551596
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -299.9008483886719,
+      "perplexity": 10.606043742898262
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -241.56658935546875,
+      "perplexity": 6.699943736224439
+    },
+    {
+      "tokens": 88,
+      "evaluated": 87,
+      "sum_logp": -254.15330505371094,
+      "perplexity": 18.5654505652106
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -409.2241516113281,
+      "perplexity": 25.08418114680824
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -319.1887512207031,
+      "perplexity": 12.345569499209494
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -275.0888366699219,
+      "perplexity": 8.723790484377924
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -312.03570556640625,
+      "perplexity": 11.669447010074492
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -262.5828857421875,
+      "perplexity": 7.905682284981908
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -334.6161193847656,
+      "perplexity": 13.940142024906935
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -237.06048583984375,
+      "perplexity": 6.466390037234438
+    },
+    {
+      "tokens": 102,
+      "evaluated": 101,
+      "sum_logp": -249.6890106201172,
+      "perplexity": 11.848110720265256
+    },
+    {
+      "tokens": 82,
+      "evaluated": 81,
+      "sum_logp": -246.91964721679688,
+      "perplexity": 21.08139096135374
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -388.8634033203125,
+      "perplexity": 21.368471933936394
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -282.3299560546875,
+      "perplexity": 9.235645608765012
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -359.0440673828125,
+      "perplexity": 16.89670514030893
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -281.63983154296875,
+      "perplexity": 9.185594749613934
+    },
+    {
+      "tokens": 124,
+      "evaluated": 123,
+      "sum_logp": -239.87387084960938,
+      "perplexity": 7.030051784052779
+    },
+    {
+      "tokens": 73,
+      "evaluated": 72,
+      "sum_logp": -197.949462890625,
+      "perplexity": 15.631656106077754
+    },
+    {
+      "tokens": 85,
+      "evaluated": 84,
+      "sum_logp": -202.9342041015625,
+      "perplexity": 11.199659568410517
+    },
+    {
+      "tokens": 71,
+      "evaluated": 70,
+      "sum_logp": -141.05679321289062,
+      "perplexity": 7.501455331352322
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -339.08148193359375,
+      "perplexity": 14.439000716490524
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -253.1359405517578,
+      "perplexity": 7.338954415663181
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -260.12066650390625,
+      "perplexity": 7.753886677602746
+    },
+    {
+      "tokens": 117,
+      "evaluated": 116,
+      "sum_logp": -312.44580078125,
+      "perplexity": 14.783301734132603
+    },
+    {
+      "tokens": 100,
+      "evaluated": 99,
+      "sum_logp": -290.9620056152344,
+      "perplexity": 18.89713187169572
+    },
+    {
+      "tokens": 114,
+      "evaluated": 113,
+      "sum_logp": -281.2703857421875,
+      "perplexity": 12.050648282841538
+    },
+    {
+      "tokens": 110,
+      "evaluated": 109,
+      "sum_logp": -225.29193115234375,
+      "perplexity": 7.900281967612954
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -386.0149230957031,
+      "perplexity": 20.89453378615842
+    },
+    {
+      "tokens": 34,
+      "evaluated": 33,
+      "sum_logp": -126.08663940429688,
+      "perplexity": 45.64103739446659
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -198.6623992919922,
+      "perplexity": 4.77918897003568
+    },
+    {
+      "tokens": 48,
+      "evaluated": 47,
+      "sum_logp": -150.5935516357422,
+      "perplexity": 24.633766406495656
+    }
+  ]
+}

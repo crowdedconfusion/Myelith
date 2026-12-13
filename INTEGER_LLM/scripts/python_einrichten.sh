@@ -19,6 +19,7 @@
 set -euo pipefail
 
 INTEGER_LLM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "${INTEGER_LLM_DIR}/scripts/nixos_bibliotheken.sh"  # unter NixOS: Bibliotheken von nix-ld fuer die pip-Raeder
 KALIBRIERUNG="${INTEGER_LLM_DIR}/calibrate"
 UMGEBUNG="${KALIBRIERUNG}/.venv"
 FEST="${KALIBRIERUNG}/requirements-fest.txt"

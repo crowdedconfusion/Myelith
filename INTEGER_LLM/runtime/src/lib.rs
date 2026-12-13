@@ -15,6 +15,8 @@ pub mod expertenumwandlung;
 pub mod trainingsschleife;
 pub mod zustandstraining;
 pub mod model;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub mod kartenweg;
 pub mod vorlader;
 pub mod paths;
 pub mod pruefstand;

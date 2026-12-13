@@ -64,6 +64,7 @@ pub fn ternaer_runden(werte: Vec<i8>, shifts: Vec<u8>, spalten: usize) -> (Vec<i
         shape: vec![zeilen, spalten],
         shifts,
         drehung: None,
+        karte: Default::default(),
     };
     let master = crate::trainingsschleife::master_aus_gewicht(&t);
     integer_llm_kernels::trainingsschritt::ternaer_aus_master(&master, spalten, MASTER_FRAC)
@@ -268,6 +269,7 @@ mod tests {
             shape: vec![zeilen, spalten],
             shifts,
             drehung: None,
+            karte: Default::default(),
         };
         let soll = integer_llm_kernels::trainingsschritt::ternaer_aus_master(
             &crate::trainingsschleife::master_aus_gewicht(&t),

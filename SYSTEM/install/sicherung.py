@@ -64,6 +64,7 @@ import os
 import pathlib
 import plistlib
 import subprocess
+import unicodedata
 import sys
 import tarfile
 import tempfile
@@ -177,6 +178,31 @@ class Auswahl:
         self.dateien: list[tuple[str, pathlib.Path, int]] = []
         self.draussen: dict[str, list[int]] = {}
         self.verknuepfungen: list[str] = []
+        # Namen in zerlegter Form (NFD) und Namen, die erst in NFC gleich sind.
+        self.zerlegt: list[str] = []
+        self.doppelt: list[str] = []
+        self._namen: set[str] = set()
+
+    def aufnehmen(self, rel: str, p: pathlib.Path, groesse: int) -> None:
+        """Eine Datei in die Kopie, ihr Name in der Archivform NFC.
+
+        📌 **Zerlegte Dateinamen** (2026-12-13, Befund vom 2026-11-27):
+        Ein Name mit Umlaut (der Ordner der Testplaene) kann auf der Platte
+        zerlegt liegen (NFD: Vokal und Trema einzeln), git fuehrt ihn im
+        Index zusammengesetzt (NFC). Unter Linux sah git nach dem Auspacken
+        geloeschte und neue Dateien.
+        Die Kopie legt deshalb jeden Namen in NFC ab, in Archiv und
+        Pruefsummen gleich, und meldet, welche zerlegt waren. ⛔️ Werden zwei
+        verschiedene Dateien erst in NFC gleich, bricht `main` ab: Eine
+        ueberschriebe sonst die andere.
+        """
+        nfc = unicodedata.normalize("NFC", rel)
+        if nfc != rel:
+            self.zerlegt.append(rel)
+        if nfc in self._namen:
+            self.doppelt.append(nfc)
+        self._namen.add(nfc)
+        self.dateien.append((nfc, p, groesse))
 
     def weg(self, grund: str, groesse: int) -> None:
         z = self.draussen.setdefault(grund, [0, 0])
@@ -233,7 +259,7 @@ def auswaehlen(wurzel: pathlib.Path, ordner_messen: bool = True, artefakte_mit: 
             if grund:
                 a.weg(grund, groesse)
                 continue
-            a.dateien.append((rel, p, groesse))
+            a.aufnehmen(rel, p, groesse)
     return a
 
 
@@ -269,7 +295,7 @@ def secure_auswaehlen(ordner: pathlib.Path) -> Auswahl:
             if any(fnmatch.fnmatch(name, m) for m in SECURE_DRAUSSEN):
                 a.weg("Bauabfall", groesse)
                 continue
-            a.dateien.append((rel, p, groesse))
+            a.aufnehmen(rel, p, groesse)
     return a
 
 
@@ -722,6 +748,10 @@ def bericht(a: Auswahl) -> None:
     for grund, (n, g) in sorted(a.draussen.items()):
         print(f"[sicherung] draussen ({grund}): {n} Eintraege, {g / 1e9:.2f} GB")
     print(f"[sicherung] Verknuepfungen nicht kopiert: {len(a.verknuepfungen)}")
+    if a.zerlegt:
+        print(f"[sicherung] zerlegte Dateinamen (NFD), in der Kopie zusammengesetzt (NFC): {len(a.zerlegt)}")
+        for rel in a.zerlegt[:12]:
+            print(f"   {rel}")
     groesste = sorted(a.dateien, key=lambda d: -d[2])[:8]
     print("[sicherung] die groessten Dateien darin:")
     for rel, _, g in groesste:
@@ -783,6 +813,15 @@ def main(argv: list[str]) -> int:
         print(f"[sicherung]   eingehaengt: {pfad.name} unter {', '.join(punkte) or 'ohne Einhaengepunkt'}")
     if a.liste:
         return 0
+    # ⛔️ **Zwei Dateien, ein Name in NFC** (siehe `Auswahl.aufnehmen`): eine
+    #    ueberschriebe die andere. Erst umbenennen.
+    doppelt = auswahl.doppelt + (secure.doppelt if secure else [])
+    if doppelt:
+        print("[sicherung] FEHLER: Diese Namen gibt es zerlegt und zusammengesetzt zugleich; eine Datei ueberschriebe die andere:")
+        for rel in doppelt[:12]:
+            print(f"[sicherung]   {rel}")
+        print("[sicherung]   Erst eine der beiden umbenennen.")
+        return 1
     # ⛔️ **Eine Kopie ohne die Modelle, die sie mitnehmen soll, nur auf
     #    ausdruecklichen Wunsch.** Meist ist ein Name veraltet.
     if fehlend:
@@ -883,8 +922,22 @@ def selbsttest() -> int:
             verknuepft = True
         except (OSError, NotImplementedError):
             pass
+        # Ein zerlegter Name (NFD) kommt zusammengesetzt (NFC) hinein.
+        zerlegt_rel = unicodedata.normalize("NFD", "TESTCLIENT/Testpläne/standard.plan")
+        leg(zerlegt_rel)
+        hinein.append(unicodedata.normalize("NFC", zerlegt_rel))
         a = auswaehlen(w)
         drin = {rel for rel, _, _ in a.dateien}
+        if a.zerlegt != [zerlegt_rel] or a.doppelt:
+            fehler.append(f"zerlegter Name nicht gemeldet: {a.zerlegt}, doppelt {a.doppelt}")
+        # Dieselbe Datei auch zusammengesetzt: zwei Dateien, ein Name.
+        zweiter = pathlib.Path(t) / "zweiter"
+        for r in (zerlegt_rel, unicodedata.normalize("NFC", zerlegt_rel)):
+            (zweiter / r).parent.mkdir(parents=True, exist_ok=True)
+            (zweiter / r).write_bytes(b"x")
+        if sum(1 for _ in (zweiter / "TESTCLIENT").rglob("*.plan")) == 2 \
+                and auswaehlen(zweiter).doppelt != [unicodedata.normalize("NFC", zerlegt_rel)]:
+            fehler.append("zwei Dateien mit demselben Namen in NFC nicht erkannt")
         # Die Schluesselablage neben dem Baum: alles hinein ausser Finder-Resten.
         sec = secure_ordner(w)
         sec_hinein = ["README.md", "Secure.sparsebundle/Info.plist", "Secure.sparsebundle/bands/0"]
@@ -999,7 +1052,7 @@ def selbsttest() -> int:
             print(f"[sicherung] {f}")
         print("[sicherung] Selbsttest FAILED")
         return 1
-    print("[sicherung] Selbsttest PASSED: Auswahl, Verknuepfungen, Schluesselablage, tar und zip mit Pruefsummen,"
+    print("[sicherung] Selbsttest PASSED: Auswahl, Verknuepfungen, zerlegte Namen, Schluesselablage, tar und zip mit Pruefsummen,"
           " Uebertragen mit, bei knappem und ohne Platz, falsche Pruefsumme")
     return 0
 

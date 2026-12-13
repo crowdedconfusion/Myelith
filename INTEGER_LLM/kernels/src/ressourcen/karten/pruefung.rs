@@ -260,7 +260,350 @@ pub(super) fn selbstpruefung(k: &super::treiber::Karte) -> Result<(), String> {
             return Err(a);
         }
     }
+    vektoren_pruefen(k, &faelle, &erwartet)?;
+    sammel_pruefen(k, &faelle, &erwartet)?;
+    zustand_pruefen(k)?;
+    // Die Kerne des Kartenwegs haben keine Nachbildung auf der CPU; ihre
+    // Proben laufen auf echten Karten und im C++-Nachbau.
+    if !k.nachgebildet() {
+        super::kartenweg_proben::kernproben_pruefen(k)?;
+    }
+    kopf_pruefen(k)
+}
+
+/// **Die Vektorkerne** (`myl_mv8`, `myl_mv3`, `myl_mv4`): jeder Fall, jede
+/// Eingabe einzeln, gegen dieselbe Erwartung der CPU wie die Kachelkerne.
+fn vektoren_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<Vec<i16>>]) -> Result<(), String> {
+    use super::treiber::Kern;
+    for (f, cpu) in faelle.iter().zip(erwartet) {
+        let mut belegt = Vec::new();
+        let ergebnis = (|| -> Result<(), String> {
+            let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            k.aktivieren()?;
+            let mut neu = |daten: &[u8]| -> Result<super::treiber::Zeiger, String> {
+                let z = k.belegen(daten.len().max(1))?;
+                belegt.push(z);
+                k.hoch(z, daten)?;
+                Ok(z)
+            };
+            let (kern, gewichte) = match &f.daten {
+                Daten::Int8(w) => (Kern::Mv8, vec![neu(super::bytes_i8(w))?]),
+                Daten::Ternaer { muster, betraege } => (Kern::Mv3, vec![neu(muster)?, neu(super::bytes_i16(betraege))?]),
+                Daten::Vierbit { codes, gitter } => (Kern::Mv4, vec![neu(codes)?, neu(gitter)?]),
+            };
+            let pa = neu(super::bytes_i8(&f.abstaende()))?;
+            let po = neu(&vec![0u8; f.zeilen * 2])?;
+            for (b, x) in f.eingaben.iter().enumerate() {
+                let px = neu(super::bytes_i16(x))?;
+                let mut zeiger = gewichte.clone();
+                zeiger.extend([px, pa, po]);
+                k.starten(kern, &zeiger, f.zeilen, f.spalten, 1)?;
+                k.warten()?;
+                let mut karte = vec![0i16; f.zeilen];
+                k.runter(super::bytes_i16_mut(&mut karte), po)?;
+                if let Some(a) = abweichung(&format!("{} als Vektor, Eingabe {b}", f.name), &[karte], &cpu[b..b + 1]) {
+                    return Err(a);
+                }
+            }
+            Ok(())
+        })();
+        for z in belegt {
+            k.freigeben(z);
+        }
+        ergebnis?;
+    }
     Ok(())
+}
+
+/// **Der Sammelkern** (`myl_mv_sammel`): alle Faelle in einem Start, je
+/// Fall seine letzte Eingabe, dazu jeder zweimal hintereinander (dieselbe
+/// Matrix in zwei Auftraegen). Gegen dieselbe Erwartung der CPU.
+fn sammel_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<Vec<i16>>]) -> Result<(), String> {
+    let mut belegt = Vec::new();
+    let ergebnis = (|| -> Result<(), String> {
+        let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        k.aktivieren()?;
+        let mut neu = |daten: &[u8]| -> Result<super::treiber::Zeiger, String> {
+            let z = k.belegen(daten.len().max(1))?;
+            belegt.push(z);
+            k.hoch(z, daten)?;
+            Ok(z)
+        };
+        let mut tabelle: Vec<super::Sammelauftrag> = Vec::new();
+        let mut ziele: Vec<(super::treiber::Zeiger, usize, Vec<i16>, String)> = Vec::new();
+        let mut block0 = 0i32;
+        for runde in 0..2 {
+            for (f, cpu) in faelle.iter().zip(erwartet) {
+                let b = f.eingaben.len() - 1;
+                let (art, w, hilf) = match &f.daten {
+                    Daten::Int8(w) => (0, neu(super::bytes_i8(w))?, 0),
+                    Daten::Ternaer { muster, betraege } => (1, neu(muster)?, neu(super::bytes_i16(betraege))?),
+                    Daten::Vierbit { codes, gitter } => (2, neu(codes)?, neu(gitter)?),
+                };
+                let x = neu(super::bytes_i16(&f.eingaben[b]))?;
+                let abstaende = neu(super::bytes_i8(&f.abstaende()))?;
+                let aus = neu(&vec![0u8; f.zeilen * 2])?;
+                tabelle.push(super::Sammelauftrag {
+                    w,
+                    hilf,
+                    x,
+                    abstaende,
+                    aus,
+                    zeilen: f.zeilen as i32,
+                    spalten: f.spalten as i32,
+                    art,
+                    block0,
+                });
+                block0 += f.zeilen.div_ceil(super::treiber::sammel_zeilen(art, f.spalten)) as i32;
+                ziele.push((aus, f.zeilen, cpu[b].clone(), format!("{} im Sammelkern, Runde {runde}", f.name)));
+            }
+        }
+        let mut roh = vec![0u8; tabelle.len() * super::Sammelauftrag::BYTES];
+        for (a, ziel) in tabelle.iter().zip(roh.as_chunks_mut::<{ super::Sammelauftrag::BYTES }>().0) {
+            a.schreiben(ziel);
+        }
+        let pt = neu(&roh)?;
+        k.starten_sammel(pt, tabelle.len(), block0 as usize)?;
+        k.warten()?;
+        for (aus, zeilen, cpu, name) in ziele {
+            let mut karte = vec![0i16; zeilen];
+            k.runter(super::bytes_i16_mut(&mut karte), aus)?;
+            if let Some(a) = abweichung(&name, &[karte], &[cpu]) {
+                return Err(a);
+            }
+        }
+        Ok(())
+    })();
+    for z in belegt {
+        k.freigeben(z);
+    }
+    ergebnis
+}
+
+/// **Ein Fall des Zustandsschritts** (`myl_zustand_schritt`): ein
+/// Anfangszustand und mehrere Token hintereinander.
+pub(super) struct Zustandsfall {
+    pub koepfe: usize,
+    pub sd: usize,
+    pub wd: usize,
+    pub faecher: usize,
+    pub anfang: Vec<crate::zustandsschicht::Zustand>,
+    /// Je Token `(q, k, v, g, beta)`: `q` und `k` je Schluesselkopf
+    /// hintereinander, `v` je Wertkopf, `g` und `beta` je Wertkopf.
+    pub schritte: Vec<Zustandseingabe>,
+}
+
+/// Die Eingaben eines Tokens: `(q, k, v, g, beta)`.
+pub(super) type Zustandseingabe = (Vec<i16>, Vec<i16>, Vec<i16>, Vec<i64>, Vec<i16>);
+
+/// Je Token Ausgaben und Skalen, dazu der Zustand am Ende.
+pub(super) type Zustandserwartung = (Vec<(Vec<i16>, Vec<u8>)>, Vec<crate::zustandsschicht::Zustand>);
+
+impl Zustandsfall {
+    /// **Die Erwartung der CPU**: je Token Ausgaben und Skalen aus
+    /// `zustandsschicht::schritte_fenster`, dazu der Zustand am Ende.
+    pub fn erwartet(&self) -> Zustandserwartung {
+        let mut z = self.anfang.clone();
+        let mut je_token = Vec::new();
+        for (q, k, v, g, beta) in &self.schritte {
+            let (sd, wd, f) = (self.sd, self.wd, self.faecher);
+            let (mut aus, mut fracs) = crate::zustandsschicht::schritte_fenster(
+                &mut z,
+                1,
+                |h, _| {
+                    let s = h / f;
+                    (&q[s * sd..(s + 1) * sd], &k[s * sd..(s + 1) * sd], &v[h * wd..(h + 1) * wd], g[h], beta[h])
+                },
+                1,
+            );
+            je_token.push((aus.pop().expect("ein Token"), fracs.pop().expect("ein Token")));
+        }
+        (je_token, z)
+    }
+}
+
+/// **Der Fall des Zustandsschritts**: vier Wertkoepfe auf zwei
+/// Schluesselkoepfen, 40 Zeilen, 96 Spalten (kein Vielfaches von 32), drei
+/// Token. Zerfall exakt eins, knapp darunter, ueber eins (der breite Weg der
+/// CPU) und null; Schluessel mit Nullen und Extremwerten; Werte bis 2^44, bei
+/// denen die Umwandlungen nach int32 abschneiden. Ein Umlauf in int64 bleibt
+/// ungeprueft: `cargo test` uebersetzt ohne Optimierung, und dort bricht die
+/// CPU bei einem Ueberlauf ab, statt umzulaufen.
+pub(super) fn zustandsfall() -> Zustandsfall {
+    let mut z = Zufall(0x5851_f42d_4c95_7f2d);
+    let (koepfe, sd, wd, faecher) = (4usize, 40usize, 96usize, 2usize);
+    let mut anfang = Vec::new();
+    for _ in 0..koepfe {
+        let mut st = crate::zustandsschicht::Zustand::leer(sd, wd);
+        for a in 0..sd {
+            for b in 0..wd {
+                st.set(a, b, (z.naechste() % (1 << 45)) as i64 - (1i64 << 44));
+            }
+        }
+        anfang.push(st);
+    }
+    let extrem = |z: &mut Zufall, i: usize| -> i16 {
+        match i % 11 {
+            0 => 0,
+            1 => i16::MAX,
+            2 => i16::MIN,
+            _ => z.naechste() as i16,
+        }
+    };
+    let mut schritte = Vec::new();
+    for t in 0..3usize {
+        let n = koepfe / faecher * sd;
+        let q: Vec<i16> = (0..n).map(|i| extrem(&mut z, i + 3 * t)).collect();
+        let k: Vec<i16> = (0..n).map(|i| extrem(&mut z, i + 5 * t + 1)).collect();
+        let v: Vec<i16> = (0..koepfe * wd).map(|_| z.naechste() as i16).collect();
+        let g: Vec<i64> = (0..koepfe)
+            .map(|h| match (h + t) % 4 {
+                _ if h == 1 => 1i64 << 28,
+                0 => (1i64 << 28) - 777,
+                2 => 3i64 << 27,
+                3 => 0,
+                _ => (1i64 << 28) - 1,
+            })
+            .collect();
+        let beta: Vec<i16> = (0..koepfe).map(|h| extrem(&mut z, h + t)).collect();
+        schritte.push((q, k, v, g, beta));
+    }
+    Zustandsfall { koepfe, sd, wd, faecher, anfang, schritte }
+}
+
+/// **Der Zustandsschritt auf der Karte `k`**, gegen die CPU: Ausgaben und
+/// Skalen je Token und der Zustand am Ende.
+fn zustand_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
+    let f = zustandsfall();
+    let (erwartet, ende) = f.erwartet();
+    let mut roh: Vec<u8> = Vec::new();
+    for st in &f.anfang {
+        for w in st.werte() {
+            roh.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+    let werte = {
+        let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        k.aktivieren()?;
+        let p = k.belegen(roh.len())?;
+        if let Err(e) = k.hoch(p, &roh) {
+            k.freigeben(p);
+            return Err(e);
+        }
+        p
+    };
+    let ergebnis = (|| -> Result<(), String> {
+        for (t, ((q, kk, v, g, beta), (aus, fracs))) in f.schritte.iter().zip(&erwartet).enumerate() {
+            let (karte, kfracs) = super::zustand_schritt_auf(k, werte, (f.koepfe, f.sd, f.wd), q, kk, v, g, beta, f.faecher)?;
+            if kfracs != *fracs {
+                return Err(format!("Zustandsschritt, Token {t}: Skalen {kfracs:?} gegen CPU {fracs:?}"));
+            }
+            if let Some(a) = abweichung(&format!("Zustandsschritt, Token {t}"), &[karte], std::slice::from_ref(aus)) {
+                return Err(a);
+            }
+        }
+        let mut zurueck: Vec<crate::zustandsschicht::Zustand> = f.anfang.clone();
+        let n = f.sd * f.wd * 8;
+        let mut roh = vec![0u8; f.koepfe * n];
+        {
+            let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            k.aktivieren()?;
+            k.runter(&mut roh, werte)?;
+        }
+        for (st, stueck) in zurueck.iter_mut().zip(roh.chunks_exact(n)) {
+            for (w, b) in st.werte_mut().iter_mut().zip(stueck.as_chunks::<8>().0) {
+                *w = i64::from_le_bytes(*b);
+            }
+        }
+        for (h, (a, b)) in zurueck.iter().zip(&ende).enumerate() {
+            if let Some(i) = a.werte().iter().zip(b.werte()).position(|(x, y)| x != y) {
+                return Err(format!("Zustandsschritt: Kopf {h}, Wert {i} am Ende: Karte {} gegen CPU {}", a.werte()[i], b.werte()[i]));
+            }
+        }
+        Ok(())
+    })();
+    {
+        let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        if k.aktivieren().is_ok() {
+            k.freigeben(werte);
+        }
+    }
+    ergebnis
+}
+
+/// **Die Faelle des Kopfs**: Gewichte, Eingabe, Abstaende und Zusaetze mit
+/// Extremwerten, Zeilen ueber mehrere Fadengruppen mit Rest (301 = 37 * 8 +
+/// 5), Spalten, die kein Vielfaches der 32 Bahnen sind (203), Rechts- und
+/// Linksschieben und Kappen auf int32 in beide Richtungen. Zwei Masse
+/// ([`KOPFMASSE`]): 203 Spalten fuer den Weg Wert fuer Wert, 256 fuer den Weg
+/// mit vier Werten je Zugriff.
+pub(super) const KOPFMASSE: [(usize, usize); 2] = [(301, 203), (77, 256)];
+
+pub(super) fn kopffall(zeilen: usize, spalten: usize) -> (Vec<i16>, Vec<i16>, Vec<u8>, usize, usize) {
+    let mut zustand: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut zahl = || {
+        zustand ^= zustand << 13;
+        zustand ^= zustand >> 7;
+        zustand ^= zustand << 17;
+        zustand
+    };
+    let mut w: Vec<i16> = (0..zeilen * spalten).map(|_| zahl() as i16).collect();
+    // Zeile 0 ganz aus Extremwerten, Zeile 1 die Gegenrichtung.
+    for k in 0..spalten {
+        w[k] = i16::MIN;
+        w[spalten + k] = i16::MAX;
+    }
+    let mut x: Vec<i16> = (0..spalten).map(|_| zahl() as i16).collect();
+    x[0] = i16::MIN;
+    x[1] = i16::MAX;
+    let abstaende: Vec<u8> = (0..zeilen).map(|z| (z % 41) as u8).collect();
+    (w, x, abstaende, zeilen, spalten)
+}
+
+/// **Der Kopf auf dieser Karte**, mit dauerhaft belegten Puffern wie im
+/// Betrieb, gegen [`super::nachbaukarte::kopf_zeile`].
+fn kopf_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
+    for (z, s) in KOPFMASSE {
+        kopf_pruefen_mit(k, z, s)?;
+    }
+    Ok(())
+}
+
+fn kopf_pruefen_mit(k: &super::treiber::Karte, zeilen: usize, spalten: usize) -> Result<(), String> {
+    let (w, x, abstaende, zeilen, spalten) = kopffall(zeilen, spalten);
+    let mut belegt = Vec::new();
+    let ergebnis = (|| -> Result<(), String> {
+        let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        k.aktivieren()?;
+        let mut neu = |bytes: usize| -> Result<super::treiber::Zeiger, String> {
+            let z = k.belegen(bytes)?;
+            belegt.push(z);
+            Ok(z)
+        };
+        let (pw, px, pa, po) = (neu(w.len() * 2)?, neu(x.len() * 2)?, neu(zeilen)?, neu(zeilen * 4)?);
+        k.hoch(pw, super::bytes_i16(&w))?;
+        k.hoch(px, super::bytes_i16(&x))?;
+        k.hoch(pa, &abstaende)?;
+        for zusatz in [-12i32, 0, 9] {
+            k.starten_kopf([pw, px, pa, po], zeilen, spalten, zusatz)?;
+            k.warten()?;
+            let mut karte = vec![0i32; zeilen];
+            // SAFETY: `i32` hat keine ungueltigen Bitmuster.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(karte.as_mut_ptr() as *mut u8, zeilen * 4) };
+            k.runter(bytes, po)?;
+            for z in 0..zeilen {
+                let cpu = super::nachbaukarte::kopf_zeile(&w[z * spalten..(z + 1) * spalten], &x, abstaende[z], zusatz);
+                if karte[z] != cpu {
+                    return Err(format!("Kopf, Zusatz {zusatz}: zuerst Zeile {z}: Karte {} gegen CPU {cpu}", karte[z]));
+                }
+            }
+        }
+        Ok(())
+    })();
+    for z in belegt {
+        k.freigeben(z);
+    }
+    ergebnis
 }
 
 /// Macht aus `stapel * zeilen` Werten eine Zeile je Eingabe.

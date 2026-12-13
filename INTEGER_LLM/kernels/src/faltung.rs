@@ -77,6 +77,18 @@ impl Faltungsfenster {
         self.werte[kanal * (KERN - 1) + alter] = wert;
     }
 
+    /// Die Werte am Stueck, je Kanal `KERN - 1` (fuer die Karte).
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn werte(&self) -> &[i16] {
+        &self.werte
+    }
+
+    /// Dasselbe zum Ueberschreiben (Rueckweg von der Karte).
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn werte_mut(&mut self) -> &mut [i16] {
+        &mut self.werte
+    }
+
     /// Alles auf null, wie am Anfang einer Folge.
     pub fn leeren(&mut self) {
         self.werte.iter_mut().for_each(|w| *w = 0);

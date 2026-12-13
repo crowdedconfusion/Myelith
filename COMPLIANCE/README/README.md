@@ -1,6 +1,6 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.12.1
+> **Version:** 0.12.2
 > **Datum:** 2026-12-09
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
@@ -46,6 +46,11 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.12.2 (2026-12-13): `crow-27b-int8` in der Modellkarte, Freigabeweg im Kryptoinventar
+
+- `kryptoinventar.json`: `SYSTEM/install/freigeben.sh` aus der Stelle „Freigabeweg“ gestrichen; das Werkzeug zum Freigeben liegt nicht mehr im Repositorium. Geprüft werden die Freigaben weiter von `freigabe.sh` und `freigabe.ps1`.
+- `ethics/Modellkarte.md` neu erzeugt (`modellkarte.py`): Die Tabelle der Perplexität führt `crow-27b-int8` (Qwen3.8-27B, Projektmodell), 5 398 Positionen, ganzzahlig 11,24 gegen 11,19, +0,44 %. Am Werkzeug nichts geändert.
 
 ### v0.12.1 (2026-12-09): Lizenzlisten mit `serde` 1.0.230
 

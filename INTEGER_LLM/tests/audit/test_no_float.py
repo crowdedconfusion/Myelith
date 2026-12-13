@@ -172,12 +172,15 @@ HOT_PATH = [
     REPO / "kernels" / "src" / "ressourcen" / "karten" / "nachbau.rs",
     REPO / "kernels" / "src" / "ressourcen" / "karten" / "attrappe.rs",
     REPO / "kernels" / "src" / "ressourcen" / "karten" / "nachbaukarte.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "karten" / "weg.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "karten" / "kartenweg_proben.rs",
     REPO / "runtime" / "src" / "model.rs",
     # ⚑ Der Rechenweg der Bauart mit vier Stroemen (2026-10-19), ein
     # Untermodul von `model.rs`: Torbloecke, N-Gramm-Einbettung,
     # Blockauswahl. Die Vorlage rechnet ihre Mittel und Wurzeln in float32.
     REPO / "runtime" / "src" / "vierstrom_modell.rs",
     REPO / "runtime" / "src" / "kv_cache.rs",
+    REPO / "runtime" / "src" / "kartenweg.rs",
     REPO / "runtime" / "src" / "generate.rs",
     REPO / "runtime" / "src" / "lib.rs",
     REPO / "runtime" / "src" / "main.rs",

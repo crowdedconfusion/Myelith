@@ -101,6 +101,16 @@ pub struct Netz {
     /// Hinterlegung zahlen kann. ⛔️ **Aus in jedem Netz, dessen MYL etwas
     /// gelten sollen**: Dort gibt es keine Probekonten.
     pub probehahn: bool,
+    /// ⚑ **Guthaben je Probekonto zu Beginn und nach dem Nachfüllen**
+    /// (2026-12-13), je Netz: Der Probehahn zahlt einem Miner auch den
+    /// Einsatz, und seit der Einsatzsperre (2026-12-09) kommt nur in einen
+    /// Pod, wer den Mindesteinsatz hinterlegt. Auf der Probekette ist das
+    /// ein halbes MYL, im Testnetz `S_min` (200 MYL); mit zehn MYL je Konto
+    /// konnte dort kein Miner ihn decken, und es entstand kein Pod (Fund im
+    /// Auftragslauf vom 2026-12-13). ⛔️ Ein Konto muss mindestens zwei
+    /// Miner tragen; die Probe `jedes_netz_mit_probehahn_deckt_den_mindesteinsatz`
+    /// hält das fest. Spielgeld, ohne Probehahn bedeutungslos.
+    pub probeguthaben: u64,
     /// ⚑ **Ein eigener Mindesteinsatz fuer den Stimmsatz** (2026-11-03), nur
     /// auf der Probekette: Der abgeleitete (`S_min = g/p²`, 1 250 MYL) ist
     /// mit der Probepraegung von zehn MYL je Epoche in keinem Lauf zu
@@ -290,6 +300,7 @@ pub const PROBEKETTE: Netz = Netz {
     lernt_erzeuger: true,
     gebuehren: GEBUEHREN_VORLAEUFIG,
     probehahn: true,
+    probeguthaben: crate::kette::PROBEGUTHABEN,
     // Ein halbes MYL: der Einsatz, den die Miner im Netzlauf hinterlegen.
     stimmsatz_mindesteinsatz: Some(myl_tokenomics::UNITS_PER_MYL / 2),
     // Zwei Epochen: Ein Ausfall kehrt in einem Lauf von zwei Stunden zurück.
@@ -304,8 +315,10 @@ pub const PROBEKETTE: Netz = Netz {
 /// Der Startwert des Testnetzes. Wie bei der Probekette sagt der Text,
 /// was die Kette ist und was nicht.
 /// Seit der Historienwurzel (2026-10-23) mit neuer Kennung, aus demselben
-/// Grund wie bei [`crate::kette::PROBE_STARTWERT`].
-pub const TESTNETZ_STARTWERT: &[u8] = b"MYELITH-TESTNETZ-RAVEN-35B-A3B-INT4-KEINE-ECHTE-KETTE-H1";
+/// Grund wie bei [`crate::kette::PROBE_STARTWERT`]; ebenso seit dem
+/// Probeguthaben je Netz (2026-12-13, `H2`): Der Startzustand hat andere
+/// Guthaben, und ein älterer Knoten soll die Kette gleich als fremd abweisen.
+pub const TESTNETZ_STARTWERT: &[u8] = b"MYELITH-TESTNETZ-RAVEN-35B-A3B-INT4-KEINE-ECHTE-KETTE-H2";
 
 /// ⚑ **Das Testnetz mit dem int4-35B** (Festlegung des Projektinhabers vom
 /// 2026-10-22).
@@ -345,6 +358,9 @@ pub const TESTNETZ_INT4: Netz = Netz {
     gebuehren: GEBUEHREN_VORLAEUFIG,
     // Ein Testnetz: Seine Probekonten sind Spielgeld wie auf der Probekette.
     probehahn: true,
+    // Tausend MYL je Konto: Jedes trägt vier Miner mit `S_min` (200 MYL)
+    // und je einem MYL Polster; zwölf Konten tragen damit 48 Miner.
+    probeguthaben: 1_000 * myl_tokenomics::UNITS_PER_MYL,
     stimmsatz_mindesteinsatz: None,
     stimmsatz_inaktiv_epochen: None,
     // ⚑ Sechs Sekunden, die Blockzeit der Governance-Vorgabe (`Blockzeit`,
@@ -468,6 +484,30 @@ mod tests {
                 assert_eq!(n.stimmsatz_mindesteinsatz, None, "{} senkt den Mindesteinsatz", n.name);
                 assert_eq!(n.stimmsatz_inaktiv_epochen, None, "{} verkürzt die Frist bis zum Ruhen", n.name);
             }
+        }
+    }
+
+    /// ⛔️ **In jedem Netz mit Probehahn kann ein Miner den Mindesteinsatz
+    /// aus dem Hahn decken**, und ein Konto trägt mindestens zwei Miner
+    /// (2026-12-13). Sonst sperrt die Einsatzsperre jeden, und es entsteht
+    /// kein Pod: so im Testnetz bis 0.17.0 (`S_min` 200 MYL gegen zehn MYL
+    /// je Probekonto). Der Hahn zahlt einem neuen Miner den fehlenden Einsatz
+    /// und ein MYL Polster (`probehahn_pflegen` und `probehahn` in
+    /// `knoten.rs`) und nimmt nur ein Konto, in dem danach noch ein MYL bleibt.
+    #[test]
+    fn jedes_netz_mit_probehahn_deckt_den_mindesteinsatz() {
+        let polster = myl_tokenomics::UNITS_PER_MYL;
+        for n in NETZE.iter().filter(|n| n.probehahn) {
+            let mindest = n.stimmsatz_mindesteinsatz.unwrap_or_else(crate::kette::Kette::mindesteinsatz);
+            let je_miner = mindest + polster;
+            assert!(
+                n.probeguthaben >= 2 * je_miner + polster,
+                "{}: ein Probekonto ({}) trägt keine zwei Miner mit je {} (Mindesteinsatz {})",
+                n.name,
+                n.probeguthaben,
+                je_miner,
+                mindest
+            );
         }
     }
 

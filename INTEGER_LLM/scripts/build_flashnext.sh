@@ -39,6 +39,7 @@
 set -euo pipefail
 
 INTEGER_LLM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "${INTEGER_LLM_DIR}/scripts/nixos_bibliotheken.sh"  # unter NixOS: Bibliotheken von nix-ld fuer die pip-Raeder
 # Die Revision, gegen die `model_configs.py` den Eintrag verifiziert hat.
 REVISION="de4b8e4d43b917e7706784d8bb445c9af86a3540"
 

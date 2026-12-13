@@ -1,6 +1,6 @@
 # NODE: der Myelith-Knoten (`myl-node`)
 
-> **Version:** 0.165.1
+> **Version:** 0.165.2
 > **Datum:** 2026-12-09
 > **Status:** Läuft als Probekette und in Proben über mehrere Rechner.
 > Das geschlossene Testnetz `test-int4` ist im Knoten angelegt; es beginnt,
@@ -360,6 +360,16 @@ NODE/
 ```
 
 ## Changelog
+
+### v0.165.2 (2026-12-13): Im Testnetz entsteht wieder ein Pod, und eine Antwort der alten Epoche vergiftet die Tür nicht
+
+- ⛔️ **Fund (Auftragslauf K1 auf der Mietmaschine, 2026-12-13): Im Netz `test-int4` entstand seit 0.163.0 kein Pod.** Die Einsatzsperre (0.163.0) sperrt am Epochenwechsel jeden Miner unter dem Mindesteinsatz, und der ist in `test-int4` `S_min = g/p² = 0,5 MYL / 0,05² = 200 MYL` (die ⛔️-Regel `nur_die_probekette_senkt_den_mindesteinsatz` bleibt). Der Probehahn hatte aber nur zwölf Konten zu je zehn MYL: Kein Miner konnte die Schwelle erreichen, alle 13 bekamen in jeder Epoche eine `fristsperre`, die Zuteilung blieb leer. Die Probekette fiel nicht auf, weil sie eigens ein halbes MYL verlangt.
+- ⚑ **`Netz::probeguthaben`**, das Guthaben je Probekonto, jetzt je Netz (Festlegung des Projektinhabers, 2026-12-13: mehr Spielgeld im Testnetz statt einer gesenkten Schwelle). Probekette unverändert zehn MYL (`kette::PROBEGUTHABEN`), `test-int4` 1 000 MYL: Ein Konto trägt vier Miner mit `S_min` und einem MYL Polster, zwölf Konten 48. Genesis (`Kette::im_netz`) und das Nachfüllen am Wechsel (Fund 675) lesen den Wert des Netzes.
+- `TESTNETZ_STARTWERT` endet jetzt auf `H2`: Der Startzustand hat andere Guthaben, ein älterer Knoten weist die Kette damit beim Öffnen als fremd ab.
+- Probe `jedes_netz_mit_probehahn_deckt_den_mindesteinsatz`: In jedem Netz mit Probehahn trägt ein Probekonto mindestens zwei Miner mit Mindesteinsatz und Polster. Gegenprobe: `test-int4` mit zehn MYL je Konto, rot mit „ein Probekonto (10000000) trägt keine zwei Miner mit je 201000000“.
+- ⛔️ **Fund (Prüfstand K3c, 2026-12-13): Eine Antwort aus der alten Epoche vergiftete die Sitzungen der Tür.** Ein Lauf, der in Epoche 1 versiegelt war und erst nach dem Schlüsselwechsel der Tür zurückkam, öffnete seine Antwort mit den Punkten des Shards aus Epoche 1 (`rechenweg.rs`, `antwort_oeffnen`). `Umschlag::oeffnen` legte dabei in den neuen `Sitzungen` einen Kanal mit diesen alten Punkten an; `Sitzungen::kanal` sucht nur nach Pod und Gegenstelle, also bekam jede neue Anfrage der Epoche genau diesen Kanal, und der Shard wies sie alle mit `NichtEntsiegelbar` ab (Sitzungen 5 bis 9 im Lauf, die Tür meldete „kein Pod hat gerechnet“, der Klient gab auf), bis zum nächsten Wechsel. Ausgelöst über „dieselbe Anfrage lief schon“ (Fund 727) mit einem Lauf über den Wechsel hinweg. Mit dem Annahmeschluss hat es nichts zu tun (so die erste Vermutung der Nacht).
+- Jetzt merkt sich die Tür beim Versiegeln die Epoche ihrer `Sitzungen` und öffnet eine Antwort nur in derselben; sonst bleibt sie versiegelt wie bisher, und die neuen `Sitzungen` bleiben unberührt. Probe `eine_antwort_der_alten_epoche_vergiftet_die_neuen_sitzungen_nicht` (echte Umschläge, Tür und Shard in Epoche 2, Antwort mit den Punkten aus Epoche 1 geöffnet, danach eine frische Anfrage); Gegenprobe ohne die Prüfung: Der Shard öffnet die frische Anfrage nicht, rot.
+- Kommentar zu `GRUNDPREIS_ZIEL_EINHEITEN` berichtigt: Das Ziel entspricht seit der quantensicheren Unterschrift rund 88 statt 500 Überweisungen je Block; die Zahl bleibt (Festlegung vom 2026-12-13), die Prüfung begrenzt nicht, der Platz schon.
 
 ### v0.165.1 (2026-12-09): `serde` 1.0.230 (`myl-node` 0.165.1)
 

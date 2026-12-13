@@ -551,6 +551,7 @@ mod stapeltests {
                 } else {
                     Ausgangsskala::JeZeile(&je_zeile[i])
                 },
+                karte: None,
             })
             .collect();
 
@@ -873,6 +874,10 @@ pub struct Buendelteil<'a> {
     pub w_shifts: &'a [u8],
     pub act_frac_bits: u8,
     pub aus: Ausgangsskala<'a>,
+    /// ⚑ **Dieselbe Matrix dauerhaft auf einer Karte**, falls der Besitzer
+    /// sie dort angelegt hat (12.99i, Stufe 2a). Dann rechnet die Karte
+    /// diesen Teil, mit derselben Zeilenformel; `None` heisst CPU.
+    pub karte: Option<&'a crate::ressourcen::karten::Dauermatrix>,
 }
 
 impl Buendelteil<'_> {
@@ -921,6 +926,59 @@ impl Buendelteil<'_> {
 /// getrennt braucht, schneidet; eine Zerlegung in `Vec<Vec<i16>>` waere
 /// eine Allokation je Teil, und genau die zu sparen ist der Zweck.
 pub fn linear_w8a16_buendel(teile: &[Buendelteil<'_>]) -> Vec<i16> {
+    if teile.iter().all(|t| t.karte.is_none()) {
+        return buendel_auf_der_cpu(teile);
+    }
+    // ⚑ **Die Teile mit Dauermatrix auf den Karten** (12.99i, Stufe 2a), je
+    //   Karte gesammelt mit einem Abgleich; der Abstand je Zeile ist derselbe
+    //   wie unten in `rescale_i64`. Scheitert eine Karte, rechnet die CPU.
+    let mit_karte: Vec<usize> = (0..teile.len()).filter(|&i| teile[i].karte.is_some()).collect();
+    let auftraege: Option<Vec<crate::ressourcen::karten::Dauerauftrag<'_>>> = mit_karte
+        .iter()
+        .map(|&i| {
+            let t = &teile[i];
+            let abstaende: Option<Vec<i8>> = (0..t.zeilen())
+                .map(|z| {
+                    let ziel = match t.aus {
+                        Ausgangsskala::Eine(f) => f,
+                        Ausgangsskala::JeZeile(f) => f[z],
+                    };
+                    i8::try_from(t.w_shifts[z] as i16 + t.act_frac_bits as i16 - ziel as i16).ok()
+                })
+                .collect();
+            Some(crate::ressourcen::karten::Dauerauftrag { matrix: t.karte?, x: t.x, abstaende: abstaende? })
+        })
+        .collect();
+    let von_karte = match auftraege.map(|a| crate::ressourcen::karten::dauer_rechnen(&a)) {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => {
+            eprintln!("⚠️ Grafikkarte: ein Buendel rechnet auf der CPU: {e}");
+            return buendel_auf_der_cpu(teile);
+        }
+        None => return buendel_auf_der_cpu(teile),
+    };
+    let rest: Vec<Buendelteil<'_>> = teile
+        .iter()
+        .filter(|t| t.karte.is_none())
+        .map(|t| Buendelteil { w: t.w, x: t.x, in_features: t.in_features, w_shifts: t.w_shifts, act_frac_bits: t.act_frac_bits, aus: t.aus, karte: None })
+        .collect();
+    let cpu = buendel_auf_der_cpu(&rest);
+    let (mut karte_iter, mut cpu_rest) = (von_karte.into_iter(), cpu.as_slice());
+    let mut aus = Vec::with_capacity(teile.iter().map(|t| t.zeilen()).sum());
+    for t in teile {
+        if t.karte.is_some() {
+            aus.extend(karte_iter.next().expect("eine Ausgabe je Teil mit Karte"));
+        } else {
+            let (vorne, hinten) = cpu_rest.split_at(t.zeilen());
+            aus.extend_from_slice(vorne);
+            cpu_rest = hinten;
+        }
+    }
+    aus
+}
+
+/// [`linear_w8a16_buendel`] ganz auf der CPU.
+fn buendel_auf_der_cpu(teile: &[Buendelteil<'_>]) -> Vec<i16> {
     if teile.is_empty() {
         return Vec::new();
     }
@@ -1036,6 +1094,7 @@ pub fn linear_w8a16_stapel_viele_cpu(auftraege: &[Stapelauftrag<'_>]) -> Vec<Vec
                 w_shifts: a.w_shifts,
                 act_frac_bits: a.act_frac_bits,
                 aus: a.aus,
+                karte: None,
             })
         })
         .collect();

@@ -747,7 +747,7 @@ mod tests {
             linear_w8a16_pc_stapel(&scheiben, &w8, spalten, &shifts, 3, &je_kanal)
         );
         fn teil<'a>(w: Gewichtsmatrix<'a>, x: &'a [i16], shifts: &'a [u8], aus: Ausgangsskala<'a>) -> Buendelteil<'a> {
-            Buendelteil { w, x, in_features: x.len(), w_shifts: shifts, act_frac_bits: 3, aus }
+            Buendelteil { w, x, in_features: x.len(), w_shifts: shifts, act_frac_bits: 3, aus, karte: None }
         }
         let int8 = Gewichtsmatrix::Int8(&w8);
         let gemischt = linear_w8a16_buendel(&[

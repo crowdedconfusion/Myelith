@@ -38,6 +38,45 @@ pub(super) const KACHEL_ZEILEN: usize = 64;
 pub(super) const KACHEL_EINGABEN: usize = 16;
 const FAEDEN_X: u32 = 16;
 const FAEDEN_Y: u32 = 16;
+/// Das Raster des Kopfs (`kerne.cu`, `KOPF_ZEILEN`, `KOPF_BAHNEN`).
+pub(super) const KOPF_ZEILEN: usize = 8;
+const KOPF_BAHNEN: u32 = 32;
+/// Wie `MV_ZEILEN`, `MV_BAHNEN` und `MV_GRUPPE_Y` in `kerne.cu`: eine
+/// Fadengruppe zu 32 x 8 Faeden deckt 32 Zeilen.
+pub(super) const MV_ZEILEN: usize = 8;
+/// **Zeilen je Fadengruppe des Sammelkerns**, wie `sammel_zeilen` in
+/// `kerne.cu`: 2 x 8 Warps, je Warp 32 / L Zeilen zugleich, L Bahnen je Zeile
+/// nach der Zahl der Woerter einer Zeile (`art` 0 int8, 1 ternaer, 2 vier Bit).
+pub(super) fn sammel_zeilen(art: i32, spalten: usize) -> usize {
+    // Ohne Merkbits (0x100: Teilsummen).
+    let bytes = match art & 0xff {
+        0 => spalten,
+        1 => spalten / 4,
+        _ => spalten / 2,
+    };
+    let worte = bytes / 4;
+    let bahnen = if worte >= 256 {
+        32
+    } else if worte >= 128 {
+        16
+    } else {
+        8
+    };
+    sammel_je(worte) * MV_ZEILEN * (32 / bahnen)
+}
+
+/// Zeilen je Warp im Sammelkern nacheinander: lange Zeilen eine (mehr
+/// Fadengruppen, mehr Ladevorgaenge zugleich), kurze zwei. Dieselbe Regel
+/// steht in `kerne.cu` (`sammel_je`).
+fn sammel_je(worte: usize) -> usize {
+    if worte >= 512 {
+        1
+    } else {
+        2
+    }
+}
+const MV_BAHNEN: u32 = 32;
+const MV_GRUPPE_Y: u32 = 8;
 
 /// Wer die Karte gebaut hat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +134,15 @@ struct Cuda {
     warten: unsafe extern "C" fn() -> Ergebnis,
     fehlertext: unsafe extern "C" fn(Ergebnis, *mut *const c_char) -> Ergebnis,
     speicher: unsafe extern "C" fn(*mut usize, *mut usize) -> Ergebnis,
+    /// Ereignisse in den Stroemen (Kartenweg, 2026-12-13).
+    ereignis_anlegen: Option<unsafe extern "C" fn(*mut *mut c_void, c_uint) -> Ergebnis>,
+    ereignis_setzen: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> Ergebnis>,
+    ereignis_loeschen: Option<unsafe extern "C" fn(*mut c_void) -> Ergebnis>,
+    /// Zwei Karten: Zugriff auf den Speicher der anderen und Warten auf ein
+    /// Ereignis einer anderen Karte im eigenen Strom.
+    fremdzugriff: Option<unsafe extern "C" fn(*mut c_void, c_uint) -> Ergebnis>,
+    strom_wartet: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, c_uint) -> Ergebnis>,
+    strom_anlegen: Option<unsafe extern "C" fn(*mut *mut c_void, c_uint) -> Ergebnis>,
     rtc: Rtc,
 }
 
@@ -248,6 +296,12 @@ fn cuda_laden() -> Result<Cuda, String> {
         warten: hole!(t, "cuCtxSynchronize"),
         fehlertext: hole!(t, "cuGetErrorString"),
         speicher: hole!(t, "cuMemGetInfo_v2"),
+        ereignis_anlegen: vielleicht!(t, "cuEventCreate"),
+        ereignis_setzen: vielleicht!(t, "cuEventRecord"),
+        ereignis_loeschen: vielleicht!(t, "cuEventDestroy_v2"),
+        fremdzugriff: vielleicht!(t, "cuCtxEnablePeerAccess"),
+        strom_wartet: vielleicht!(t, "cuStreamWaitEvent"),
+        strom_anlegen: vielleicht!(t, "cuStreamCreate"),
         rtc: Rtc {
             anlegen: hole!(r, "nvrtcCreateProgram"),
             uebersetzen: hole!(r, "nvrtcCompileProgram"),
@@ -360,6 +414,112 @@ pub(super) enum Kern {
     W8a16,
     Ternaer,
     Vierbit,
+    /// Dieselben drei fuer genau eine Eingabe (`myl_mv8`, `myl_mv3`,
+    /// `myl_mv4`), in Fadengruppen zu 32 Bahnen mal 8 Zeilen.
+    Mv8,
+    Mv3,
+    Mv4,
+}
+
+/// Die Kerne der Stufe 2b, gestartet ueber `Karte::starten_allgemein`; die
+/// Nummer ist ihr Platz in [`Allgemein::ALLE`] (und die Fallnummer des
+/// C++-Nachbaus).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Allgemein {
+    Zustandsschritt,
+    Rmsnorm,
+    Residual,
+    SiluProdukt,
+    Tor,
+    Faltung,
+    ZustandVor,
+    Umskalieren,
+    Router,
+    Mischen,
+    Rope,
+    Kopieren,
+    Aufmerksamkeit,
+    ResidualNorm,
+    ZustandSpalten,
+    ZustandAus,
+    ZustandVorbereiten,
+    AchtungVorbereiten,
+    MischenTeil,
+    Sammel,
+    Kopf12,
+}
+
+impl Allgemein {
+    pub(super) const ALLE: [Allgemein; 21] = [
+        Allgemein::Zustandsschritt,
+        Allgemein::Rmsnorm,
+        Allgemein::Residual,
+        Allgemein::SiluProdukt,
+        Allgemein::Tor,
+        Allgemein::Faltung,
+        Allgemein::ZustandVor,
+        Allgemein::Umskalieren,
+        Allgemein::Router,
+        Allgemein::Mischen,
+        Allgemein::Rope,
+        Allgemein::Kopieren,
+        Allgemein::Aufmerksamkeit,
+        Allgemein::ResidualNorm,
+        Allgemein::ZustandSpalten,
+        Allgemein::ZustandAus,
+        Allgemein::ZustandVorbereiten,
+        Allgemein::AchtungVorbereiten,
+        Allgemein::MischenTeil,
+        Allgemein::Sammel,
+        Allgemein::Kopf12,
+    ];
+
+    /// Der Name in `kerne.cu`.
+    pub(super) fn name(self) -> &'static std::ffi::CStr {
+        match self {
+            Allgemein::Zustandsschritt => c"myl_zustand_schritt",
+            Allgemein::Rmsnorm => c"myl_rmsnorm",
+            Allgemein::Residual => c"myl_residual",
+            Allgemein::SiluProdukt => c"myl_silu_produkt",
+            Allgemein::Tor => c"myl_tor",
+            Allgemein::Faltung => c"myl_faltung",
+            Allgemein::ZustandVor => c"myl_zustand_vor",
+            Allgemein::Umskalieren => c"myl_umskalieren",
+            Allgemein::Router => c"myl_router",
+            Allgemein::Mischen => c"myl_mischen",
+            Allgemein::Rope => c"myl_rope",
+            Allgemein::Kopieren => c"myl_kopieren",
+            Allgemein::Aufmerksamkeit => c"myl_aufmerksamkeit",
+            Allgemein::ResidualNorm => c"myl_residual_norm",
+            Allgemein::ZustandSpalten => c"myl_zustand_spalten",
+            Allgemein::ZustandAus => c"myl_zustand_aus",
+            Allgemein::ZustandVorbereiten => c"myl_zustand_vorbereiten",
+            Allgemein::AchtungVorbereiten => c"myl_achtung_vorbereiten",
+            Allgemein::MischenTeil => c"myl_mischen_teil",
+            Allgemein::Sammel => c"myl_mv_sammel",
+            Allgemein::Kopf12 => c"myl_kopf12",
+        }
+    }
+
+    pub(super) fn nummer(self) -> usize {
+        Allgemein::ALLE.iter().position(|a| *a == self).expect("jeder Kern steht in ALLE")
+    }
+}
+
+impl Kern {
+    /// Der Kachelkern mit demselben Format und derselben Zeilenformel.
+    pub(super) fn grund(self) -> Kern {
+        match self {
+            Kern::W8a16 | Kern::Mv8 => Kern::W8a16,
+            Kern::Ternaer | Kern::Mv3 => Kern::Ternaer,
+            Kern::Vierbit | Kern::Mv4 => Kern::Vierbit,
+        }
+    }
+
+    /// Ein Kern fuer genau eine Eingabe.
+    pub(super) fn vektor(self) -> bool {
+        matches!(self, Kern::Mv8 | Kern::Mv3 | Kern::Mv4)
+    }
 }
 
 /// Ein behaltener Puffer auf der Karte.
@@ -405,6 +565,13 @@ pub(super) struct Karte {
     w8a16: usize,
     ternaer: usize,
     vierbit: usize,
+    kopf: usize,
+    mv: [usize; 3],
+    sammel: usize,
+    /// Zwei nicht blockierende Stroeme (`Karte::strom`).
+    stroeme: std::sync::OnceLock<[usize; 2]>,
+    /// Die Griffe der Kerne aus [`Allgemein::ALLE`], in dieser Reihenfolge.
+    allgemein: Vec<usize>,
     /// ⚑ **Ein Aufruf zur Zeit je Karte.** Haelt die Puffer.
     pub sperre: Mutex<Vorrat>,
     /// Gerechnete Teile und Zeilen, ohne die Selbstpruefung.
@@ -462,7 +629,7 @@ impl Karte {
         Ok(z)
     }
 
-    fn belegen(&self, bytes: usize) -> Result<Zeiger, String> {
+    pub(super) fn belegen(&self, bytes: usize) -> Result<Zeiger, String> {
         // SAFETY: Die Zielvariable lebt ueber den Aufruf hinaus.
         unsafe {
             match self.api {
@@ -481,7 +648,7 @@ impl Karte {
         }
     }
 
-    fn freigeben(&self, z: Zeiger) {
+    pub(super) fn freigeben(&self, z: Zeiger) {
         // SAFETY: `z` stammt aus `belegen` und wird danach nicht mehr benutzt.
         // Ein Fehler beim Freigeben laesst nur Speicher liegen.
         unsafe {
@@ -540,8 +707,14 @@ impl Karte {
     /// betraege, x, abstaende, aus, zeilen, spalten, stapel)` bzw.
     /// `myl_vierbit(codes, gitter, x, abstaende, aus, zeilen, spalten, stapel)`.
     pub fn starten(&self, kern: Kern, zeiger: &[Zeiger], zeilen: usize, spalten: usize, stapel: usize) -> Result<(), String> {
-        let gitter_x = zeilen.div_ceil(KACHEL_ZEILEN);
-        let gitter_y = stapel.div_ceil(KACHEL_EINGABEN);
+        if kern.vektor() && stapel != 1 {
+            return Err(format!("ein Vektorkern rechnet genau eine Eingabe, nicht {stapel}"));
+        }
+        let (gitter_x, gitter_y, fx, fy) = if kern.vektor() {
+            (zeilen.div_ceil(MV_ZEILEN), 1, MV_BAHNEN, MV_GRUPPE_Y as c_uint)
+        } else {
+            (zeilen.div_ceil(KACHEL_ZEILEN), stapel.div_ceil(KACHEL_EINGABEN), FAEDEN_X, FAEDEN_Y)
+        };
         if gitter_x == 0 || gitter_y == 0 {
             return Ok(());
         }
@@ -563,6 +736,9 @@ impl Karte {
             Kern::W8a16 => self.w8a16,
             Kern::Ternaer => self.ternaer,
             Kern::Vierbit => self.vierbit,
+            Kern::Mv8 => self.mv[0],
+            Kern::Mv3 => self.mv[1],
+            Kern::Mv4 => self.mv[2],
         } as *mut c_void;
         // SAFETY: `argumente` zeigt auf Werte, die bis nach dem Aufruf leben,
         // in der Reihenfolge und Groesse der Kernsignatur (Adressen 8 Byte,
@@ -574,8 +750,8 @@ impl Karte {
                     gitter_x as c_uint,
                     gitter_y as c_uint,
                     1,
-                    FAEDEN_X,
-                    FAEDEN_Y,
+                    fx,
+                    fy,
                     1,
                     0,
                     std::ptr::null_mut(),
@@ -587,8 +763,8 @@ impl Karte {
                     gitter_x as c_uint,
                     gitter_y as c_uint,
                     1,
-                    FAEDEN_X,
-                    FAEDEN_Y,
+                    fx,
+                    fy,
                     1,
                     0,
                     std::ptr::null_mut(),
@@ -599,6 +775,257 @@ impl Karte {
             }
         };
         self.api.pruefen("Kern starten", e)
+    }
+
+    /// **Startet den Kopf** `myl_kopf(w, x, abstaende, aus, zeilen, spalten,
+    /// zusatz)`: je Fadengruppe 8 Zeilen zu 32 Bahnen (`kerne.cu`,
+    /// `KOPF_ZEILEN`, `KOPF_BAHNEN`).
+    pub fn starten_kopf(&self, zeiger: [Zeiger; 4], zeilen: usize, spalten: usize, zusatz: i32) -> Result<(), String> {
+        self.starten_kopf_in(0, zeiger, zeilen, spalten, zusatz)
+    }
+
+    /// Wie [`Karte::starten_kopf`], im Strom `strom`.
+    pub(super) fn starten_kopf_in(&self, strom: usize, zeiger: [Zeiger; 4], zeilen: usize, spalten: usize, zusatz: i32) -> Result<(), String> {
+        let gitter_x = zeilen.div_ceil(KOPF_ZEILEN);
+        if gitter_x == 0 {
+            return Ok(());
+        }
+        if self.nachgebildet() {
+            return super::nachbaukarte::kopf_starten(zeiger, zeilen, spalten, zusatz);
+        }
+        let ganz = |n: usize| i32::try_from(n).map_err(|_| format!("{n} passt nicht in int32"));
+        let mut werte: Vec<u64> = zeiger.to_vec();
+        let mut zahlen: [i32; 3] = [ganz(zeilen)?, ganz(spalten)?, zusatz];
+        let mut argumente: Vec<*mut c_void> = Vec::with_capacity(7);
+        for w in werte.iter_mut() {
+            argumente.push(w as *mut u64 as *mut c_void);
+        }
+        for n in zahlen.iter_mut() {
+            argumente.push(n as *mut i32 as *mut c_void);
+        }
+        let f = self.kopf as *mut c_void;
+        // SAFETY: wie in `starten`; Reihenfolge und Groesse der Signatur von
+        // `myl_kopf` (vier Adressen, drei int32).
+        let e = unsafe {
+            match self.api {
+                Schnittstelle::Cuda(c) => (c.starten)(
+                    f,
+                    gitter_x as c_uint,
+                    1,
+                    1,
+                    KOPF_BAHNEN,
+                    KOPF_ZEILEN as c_uint,
+                    1,
+                    0,
+                    strom as *mut c_void,
+                    argumente.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                ),
+                Schnittstelle::Hip(h) => (h.starten)(
+                    f,
+                    gitter_x as c_uint,
+                    1,
+                    1,
+                    KOPF_BAHNEN,
+                    KOPF_ZEILEN as c_uint,
+                    1,
+                    0,
+                    strom as *mut c_void,
+                    argumente.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                ),
+                Schnittstelle::Nachbau => 0,
+            }
+        };
+        self.api.pruefen("Kopf starten", e)
+    }
+
+    /// **Startet einen Kern mit Adressen und int32-Zahlen**, in dieser
+    /// Reihenfolge wie in seiner Signatur, ueber `gitter` Fadengruppen zu
+    /// `gruppe` Faeden (je x und y). Fuer die Kerne der Stufe 2b; nachgebildet
+    /// rechnet die CPU mit ihren eigenen Kernen
+    /// (`nachbaukarte::allgemein_starten`).
+    pub(super) fn starten_allgemein(
+        &self,
+        kern: Allgemein,
+        zeiger: &[Zeiger],
+        zahlen: &[i32],
+        gitter: (u32, u32),
+        gruppe: (u32, u32),
+    ) -> Result<(), String> {
+        self.starten_allgemein_in(0, kern, zeiger, zahlen, gitter, gruppe)
+    }
+
+    /// Wie [`Karte::starten_allgemein`], im Strom `strom` (0: der alte
+    /// Standardstrom; sonst aus [`Karte::strom`]).
+    pub(super) fn starten_allgemein_in(
+        &self,
+        strom: usize,
+        kern: Allgemein,
+        zeiger: &[Zeiger],
+        zahlen: &[i32],
+        gitter: (u32, u32),
+        gruppe: (u32, u32),
+    ) -> Result<(), String> {
+        if gitter.0 == 0 || gitter.1 == 0 {
+            return Ok(());
+        }
+        if self.nachgebildet() {
+            return super::nachbaukarte::allgemein_starten(kern, zeiger, zahlen, gitter, gruppe);
+        }
+        let mut werte: Vec<u64> = zeiger.to_vec();
+        let mut ganze: Vec<i32> = zahlen.to_vec();
+        let mut argumente: Vec<*mut c_void> = Vec::with_capacity(werte.len() + ganze.len());
+        for w in werte.iter_mut() {
+            argumente.push(w as *mut u64 as *mut c_void);
+        }
+        for n in ganze.iter_mut() {
+            argumente.push(n as *mut i32 as *mut c_void);
+        }
+        let f = *self.allgemein.get(kern.nummer()).ok_or("Kern nicht geladen")? as *mut c_void;
+        // SAFETY: wie in `starten`; der Aufrufer gibt Adressen und Zahlen in
+        // der Reihenfolge und Groesse der Kernsignatur.
+        let e = unsafe {
+            match self.api {
+                Schnittstelle::Cuda(c) => (c.starten)(
+                    f, gitter.0, gitter.1, 1, gruppe.0, gruppe.1, 1, 0,
+                    strom as *mut c_void, argumente.as_mut_ptr(), std::ptr::null_mut(),
+                ),
+                Schnittstelle::Hip(h) => (h.starten)(
+                    f, gitter.0, gitter.1, 1, gruppe.0, gruppe.1, 1, 0,
+                    strom as *mut c_void, argumente.as_mut_ptr(), std::ptr::null_mut(),
+                ),
+                Schnittstelle::Nachbau => 0,
+            }
+        };
+        self.api.pruefen("Kern starten", e)
+    }
+
+    /// **Startet den Sammelkern** `myl_mv_sammel(auftraege, anzahl)` ueber
+    /// `bloecke` Fadengruppen zu 32 x 8: `tabelle` zeigt auf `anzahl`
+    /// Auftraege ([`super::Sammelauftrag`]) auf dieser Karte.
+    pub fn starten_sammel(&self, tabelle: Zeiger, anzahl: usize, bloecke: usize) -> Result<(), String> {
+        self.starten_sammel_in(0, tabelle, anzahl, bloecke)
+    }
+
+    /// Wie [`Karte::starten_sammel`], im Strom `strom`.
+    pub(super) fn starten_sammel_in(&self, strom: usize, tabelle: Zeiger, anzahl: usize, bloecke: usize) -> Result<(), String> {
+        if anzahl == 0 || bloecke == 0 {
+            return Ok(());
+        }
+        if self.nachgebildet() {
+            return super::nachbaukarte::sammel_starten(tabelle, anzahl);
+        }
+        let mut t = tabelle;
+        let mut n = i32::try_from(anzahl).map_err(|_| format!("{anzahl} passt nicht in int32"))?;
+        let mut gesamt = i32::try_from(bloecke).map_err(|_| format!("{bloecke} Fadengruppen sind zu viele"))?;
+        let mut argumente: [*mut c_void; 3] = [
+            &mut t as *mut u64 as *mut c_void,
+            &mut n as *mut i32 as *mut c_void,
+            &mut gesamt as *mut i32 as *mut c_void,
+        ];
+        let f = self.sammel as *mut c_void;
+        let gitter = c_uint::try_from(bloecke).map_err(|_| format!("{bloecke} Fadengruppen sind zu viele"))?;
+        // SAFETY: wie in `starten`; Reihenfolge und Groesse der Signatur von
+        // `myl_mv_sammel` (eine Adresse, ein int32).
+        let e = unsafe {
+            match self.api {
+                Schnittstelle::Cuda(c) => (c.starten)(
+                    f, gitter, 1, 1, MV_BAHNEN, MV_GRUPPE_Y as c_uint, 1, 0,
+                    strom as *mut c_void, argumente.as_mut_ptr(), std::ptr::null_mut(),
+                ),
+                Schnittstelle::Hip(h) => (h.starten)(
+                    f, gitter, 1, 1, MV_BAHNEN, MV_GRUPPE_Y as c_uint, 1, 0,
+                    strom as *mut c_void, argumente.as_mut_ptr(), std::ptr::null_mut(),
+                ),
+                Schnittstelle::Nachbau => 0,
+            }
+        };
+        self.api.pruefen("Sammelkern starten", e)
+    }
+
+    /// **Erlaubt Kernen dieser Karte den Speicher von `andere`** (NVLink
+    /// oder PCIe); ohne Treiberweg ein Fehler.
+    pub(super) fn fremdzugriff(&self, andere: &Karte) -> Result<(), String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("nur CUDA".into());
+        };
+        let f = c.fremdzugriff.ok_or("ohne cuCtxEnablePeerAccess")?;
+        // SAFETY: `andere.kontext` ist der Hauptkontext der anderen Karte; der
+        // eigene ist aktiv (der Aufrufer hat `aktivieren` gerufen).
+        let e = unsafe { f(andere.kontext as *mut c_void, 0) };
+        // 704: schon erlaubt.
+        if e == 704 {
+            return Ok(());
+        }
+        self.api.pruefen("Fremdzugriff", e)
+    }
+
+    /// **Der Strom `nr` (0 oder 1) dieser Karte**, nicht blockierend (er
+    /// wartet nicht auf den alten Standardstrom und der nicht auf ihn),
+    /// beim ersten Gebrauch angelegt. Der Aufrufer hat die Karte aktiviert.
+    pub(super) fn strom(&self, nr: usize) -> Result<usize, String> {
+        if let Some(s) = self.stroeme.get() {
+            return s.get(nr).copied().ok_or_else(|| format!("kein Strom {nr}"));
+        }
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("nur CUDA".into());
+        };
+        let anlegen = c.strom_anlegen.ok_or("ohne cuStreamCreate")?;
+        let mut neu = [0usize; 2];
+        for s in neu.iter_mut() {
+            let mut p: *mut c_void = std::ptr::null_mut();
+            // SAFETY: Zeiger auf eine lokale Variable; 1 = nicht blockierend.
+            self.api.pruefen("Strom anlegen", unsafe { anlegen(&mut p, 1) })?;
+            *s = p as usize;
+        }
+        let s = self.stroeme.get_or_init(|| neu);
+        s.get(nr).copied().ok_or_else(|| format!("kein Strom {nr}"))
+    }
+
+    /// Ein Ereignis ohne Zeitmessung, wiederverwendbar.
+    pub(super) fn ereignis_anlegen(&self) -> Result<usize, String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("nur CUDA".into());
+        };
+        let anlegen = c.ereignis_anlegen.ok_or("ohne Ereignisse")?;
+        let mut e: *mut c_void = std::ptr::null_mut();
+        // SAFETY: Zeiger auf eine lokale Variable; 2 = ohne Zeitmessung.
+        self.api.pruefen("Ereignis anlegen", unsafe { anlegen(&mut e, 2) })?;
+        Ok(e as usize)
+    }
+
+    /// Setzt `e` in den Strom `strom` dieser Karte.
+    pub(super) fn ereignis_setzen(&self, e: usize, strom: usize) -> Result<(), String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("nur CUDA".into());
+        };
+        let setzen = c.ereignis_setzen.ok_or("ohne Ereignisse")?;
+        // SAFETY: `e` stammt aus `ereignis_anlegen`; der Strom aus `strom` oder null.
+        self.api.pruefen("Ereignis setzen", unsafe { setzen(e as *mut c_void, strom as *mut c_void) })
+    }
+
+    /// **Der Strom dieser Karte wartet auf `e`** (ein Ereignis, auch einer
+    /// anderen Karte), ohne dass der Wirt wartet.
+    pub(super) fn warte_auf(&self, e: usize, strom: usize) -> Result<(), String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("nur CUDA".into());
+        };
+        let f = c.strom_wartet.ok_or("ohne cuStreamWaitEvent")?;
+        // SAFETY: `e` stammt aus `ereignis_anlegen`; der Strom aus `strom` oder null.
+        self.api.pruefen("auf Ereignis warten", unsafe { f(strom as *mut c_void, e as *mut c_void, 0) })
+    }
+
+    /// Gibt ein Ereignis aus [`Karte::ereignis_anlegen`] frei; danach wird
+    /// es nicht mehr benutzt.
+    pub(super) fn ereignis_freigeben(&self, e: usize) {
+        if let Schnittstelle::Cuda(c) = self.api {
+            if let Some(loeschen) = c.ereignis_loeschen {
+                // SAFETY: `e` stammt aus `ereignis_anlegen` und ist noch nicht
+                // freigegeben.
+                unsafe { loeschen(e as *mut c_void) };
+            }
+        }
     }
 
     /// Wartet, bis alles auf dieser Karte fertig ist.
@@ -702,7 +1129,7 @@ fn karte_aufbauen(
             c
         }
     };
-    let (w8a16, ternaer, vierbit) = laden(api, &code)?;
+    let (w8a16, ternaer, vierbit, kopf, mv, sammel, allgemein) = laden(api, &code)?;
     let speicher = {
         let (mut frei, mut ganz) = (0usize, 0usize);
         // SAFETY: lokale Zielvariablen; die Karte ist gesetzt.
@@ -731,6 +1158,11 @@ fn karte_aufbauen(
         w8a16,
         ternaer,
         vierbit,
+        kopf,
+        mv,
+        sammel,
+        stroeme: std::sync::OnceLock::new(),
+        allgemein,
         sperre: Mutex::new(Vorrat::default()),
         teile: AtomicUsize::new(0),
         zeilen: AtomicUsize::new(0),
@@ -755,6 +1187,11 @@ pub(super) fn nachbaukarten(anzahl: usize, h: Hersteller) -> Vec<Karte> {
             w8a16: 0,
             ternaer: 0,
             vierbit: 0,
+            kopf: 0,
+            mv: [0; 3],
+            sammel: 0,
+            stroeme: std::sync::OnceLock::new(),
+            allgemein: Vec::new(),
             sperre: Mutex::new(Vorrat::default()),
             teile: AtomicUsize::new(0),
             zeilen: AtomicUsize::new(0),
@@ -826,8 +1263,8 @@ fn uebersetzen(api: &Schnittstelle, h: Hersteller, architektur: &str) -> Result<
     // Rueckfall.
     let versuche: Vec<(Vec<String>, bool)> = match h {
         Hersteller::Nvidia => vec![
-            (vec![format!("--gpu-architecture=sm_{architektur}")], true),
-            (vec![format!("--gpu-architecture=compute_{architektur}")], false),
+            (vec![format!("--gpu-architecture=sm_{architektur}"), "--device-int128".to_string()], true),
+            (vec![format!("--gpu-architecture=compute_{architektur}"), "--device-int128".to_string()], false),
         ],
         Hersteller::Amd if architektur.is_empty() => vec![(Vec::new(), true)],
         Hersteller::Amd => vec![(vec![format!("--offload-arch={architektur}")], true)],
@@ -907,7 +1344,11 @@ fn protokoll(rtc: &Rtc, programm: *mut c_void) -> String {
 }
 
 /// Laedt den Code als Modul auf der gesetzten Karte und holt die drei Kerne.
-fn laden(api: &Schnittstelle, code: &[u8]) -> Result<(usize, usize, usize), String> {
+/// Die Griffe der Kerne: Kacheln (int8, ternaer, vier Bit), Kopf, Vektoren,
+/// Sammelkern, Zustandsschritt.
+type Griffe = (usize, usize, usize, usize, [usize; 3], usize, Vec<usize>);
+
+fn laden(api: &Schnittstelle, code: &[u8]) -> Result<Griffe, String> {
     let mut modul: *mut c_void = std::ptr::null_mut();
     let (laden, funktion) = match api {
         Schnittstelle::Cuda(c) => (c.modul_laden, c.funktion),
@@ -923,7 +1364,8 @@ fn laden(api: &Schnittstelle, code: &[u8]) -> Result<(usize, usize, usize), Stri
         api.pruefen(&format!("Kern {name:?}"), unsafe { funktion(&mut f, modul, name.as_ptr()) })?;
         Ok(f as usize)
     };
-    Ok((holen(c"myl_w8a16")?, holen(c"myl_ternaer")?, holen(c"myl_vierbit")?))
+    let mv = [holen(c"myl_mv8")?, holen(c"myl_mv3")?, holen(c"myl_mv4")?];
+    Ok((holen(c"myl_w8a16")?, holen(c"myl_ternaer")?, holen(c"myl_vierbit")?, holen(c"myl_kopf")?, mv, holen(c"myl_mv_sammel")?, Allgemein::ALLE.iter().map(|a| holen(a.name())).collect::<Result<Vec<_>, _>>()?))
 }
 
 #[cfg(test)]

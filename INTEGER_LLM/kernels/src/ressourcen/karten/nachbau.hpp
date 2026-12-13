@@ -36,6 +36,19 @@ static std::barrier<>* myl_schranke = nullptr;
 #define MYL_KERN
 #define MYL_GERAET static inline
 
+// Tausch im Warp (`__shfl_xor_sync`): jeder Faden legt seinen Wert ab, nach
+// der Schranke liest er den des Fadens `id ^ maske`. Alle Faeden der Gruppe
+// rufen ihn gemeinsam auf, wie auf der Karte alle Bahnen eines Warps.
+static long long myl_tauschfeld[1024];
+static inline long long myl_tausch(long long v, int maske) {
+    const unsigned int id = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+    myl_tauschfeld[id] = v;
+    __syncthreads();
+    const long long w = myl_tauschfeld[id ^ (unsigned int)maske];
+    __syncthreads();
+    return w;
+}
+
 template <class F>
 static void myl_starten(MylDrei gitter, MylDrei gruppe, F kern) {
     gridDim = gitter;

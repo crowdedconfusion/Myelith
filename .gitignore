@@ -124,3 +124,8 @@ SYSTEM/logs/
 
 # Gelesene Buecher: fremde Werke, je Buch Markdown und Grafiken.
 literature/
+
+# Die Schemata je Plattform, die der Bau der Oberflaeche unter Linux und
+# Windows erzeugt; versioniert bleibt nur macOS-schema.json (Q1, 2026-12-13).
+CLIENT/myl-oberflaeche/gen/schemas/linux-schema.json
+CLIENT/myl-oberflaeche/gen/schemas/windows-schema.json

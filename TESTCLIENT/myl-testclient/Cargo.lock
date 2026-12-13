@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.94.1"
+version = "0.95.0"
 dependencies = [
  "itertools 0.13.0",
  "objc2",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-runtime"
-version = "0.108.1"
+version = "0.109.0"
 dependencies = [
  "integer-llm-kernels",
  "libc",
@@ -2780,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "myl-dispatcher"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "libc",
  "serde",
@@ -2870,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "myl-node"
-version = "0.165.1"
+version = "0.165.2"
 dependencies = [
  "async-trait",
  "borsh",
@@ -2959,7 +2959,7 @@ dependencies = [
 
 [[package]]
 name = "myl-testclient"
-version = "0.86.2"
+version = "0.86.3"
 dependencies = [
  "borsh",
  "crossterm",
@@ -3004,7 +3004,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.92.1"
+version = "0.92.2"
 dependencies = [
  "blst",
  "borsh",

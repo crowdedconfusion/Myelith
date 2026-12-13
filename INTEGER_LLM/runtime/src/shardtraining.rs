@@ -1663,6 +1663,7 @@ fn zustandsschicht_aus_mastern(
             shape: t.shape.clone(),
             shifts: s,
             drehung: t.drehung.clone(),
+            karte: Default::default(),
         }
     };
     let f = zustandsformen(zs, form);
@@ -2853,6 +2854,7 @@ mod raster {
             shape: vec![1, integer_llm_kernels::ternaer::GRUPPE],
             shifts: vec![7],
             drehung: None,
+            karte: Default::default(),
         }
     }
 
@@ -3037,14 +3039,14 @@ mod formregel {
     use crate::model::{Gewichtsdaten, QTensor, Ternaerdaten};
 
     fn int8_tensor() -> QTensor {
-        QTensor { data: std::sync::Arc::new(Gewichtsdaten::Speicher(vec![1; 256])), shape: vec![2, 128], shifts: vec![4, 4], drehung: None }
+        QTensor { data: std::sync::Arc::new(Gewichtsdaten::Speicher(vec![1; 256])), shape: vec![2, 128], shifts: vec![4, 4], drehung: None, karte: Default::default() }
     }
 
     fn ternaerer_tensor() -> QTensor {
         let gepackt = integer_llm_kernels::ternaer::packen(&[3i8; 256], 128).expect("ternaer");
         let muster = Gewichtsdaten::Speicher(gepackt.muster.iter().map(|&b| b as i8).collect());
         let daten = Ternaerdaten::neu(muster, crate::loader::Kopfdaten::Speicher(gepackt.betraege), 2, 128).expect("Matrix");
-        QTensor { data: std::sync::Arc::new(Gewichtsdaten::Ternaer(Box::new(daten))), shape: vec![2, 128], shifts: vec![4, 4], drehung: None }
+        QTensor { data: std::sync::Arc::new(Gewichtsdaten::Ternaer(Box::new(daten))), shape: vec![2, 128], shifts: vec![4, 4], drehung: None, karte: Default::default() }
     }
 
     /// ⚑ **Ein ternaeres Artefakt bestimmt die Form je Matrix**, eine

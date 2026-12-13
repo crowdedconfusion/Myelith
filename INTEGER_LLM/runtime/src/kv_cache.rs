@@ -60,6 +60,11 @@ pub struct KVCache {
     /// Zustand, und der zaehlt keine Positionen. Ein Bereich, dessen erste
     /// Ebene eine Zustandsschicht ist, hatte deshalb die Laenge null.
     durch: usize,
+    /// **Der Spiegel auf der Karte** (Kartenweg, 12.99i): gilt fuer die
+    /// ersten `gespiegelt` Positionen; jede Aenderung ausser dem Anhaengen
+    /// verwirft ihn.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) spiegel: Option<crate::kartenweg::KvSpiegel>,
 }
 
 impl KVCache {
@@ -88,6 +93,8 @@ impl KVCache {
             index_breite: 0,
             index_verdichtung: 0,
             durch: 0,
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            spiegel: None,
         }
     }
 
@@ -210,6 +217,11 @@ impl KVCache {
             self.k[fach].extend_from_slice(key);
             self.v[fach].extend_from_slice(value);
         } else {
+            // Eine ueberschriebene Position: der Spiegel ist veraltet.
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            {
+                self.spiegel = None;
+            }
             self.k[fach][pos * bk..(pos + 1) * bk].copy_from_slice(key);
             self.v[fach][pos * bv..(pos + 1) * bv].copy_from_slice(value);
         }
@@ -268,6 +280,10 @@ impl KVCache {
     /// aussieht.
     #[must_use]
     pub fn kuerzen(&mut self, laenge: usize) -> usize {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            self.spiegel = None;
+        }
         let wirklich = if self.zustand.is_some() && laenge > 0 {
             0
         } else {
@@ -309,6 +325,10 @@ impl KVCache {
     /// ist es eine Zusicherung und keine Pruefung, und darum ist die
     /// Funktion so eng gefasst wie moeglich.
     pub fn zurueck_auf(&mut self, laenge: usize, zustand: &crate::zustandsspeicher::Zustandsspeicher) {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            self.spiegel = None;
+        }
         match self.zustand.as_mut() {
             Some(z) => z.clone_from(zustand),
             None => self.zustand = Some(zustand.clone()),
@@ -380,7 +400,16 @@ impl KVCache {
             .sum()
     }
 
+    /// Wie viele Positionen eine Ebene (Kopf 0) haelt.
+    pub fn positionen_der_ebene(&self, layer: usize) -> usize {
+        self.positionen(self.fach(layer, 0))
+    }
+
     pub fn truncate(&mut self, layer: usize, head: usize, max_len: usize) {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            self.spiegel = None;
+        }
         let fach = self.fach(layer, head);
         let (bk, bv) = (self.breite_k, self.breite_v);
         self.k[fach].truncate(max_len.saturating_mul(bk));

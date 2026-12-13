@@ -6,8 +6,7 @@
       "name": "Freigabeweg",
       "dateien": [
         "SYSTEM/install/freigabe.sh",
-        "SYSTEM/install/freigabe.ps1",
-        "SYSTEM/install/freigeben.sh"
+        "SYSTEM/install/freigabe.ps1"
       ],
       "verfahren": [
         "git-ssh-signatur"

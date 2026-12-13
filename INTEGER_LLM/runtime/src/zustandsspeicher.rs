@@ -28,7 +28,15 @@ use integer_llm_kernels::zustandsschicht::Zustand;
 
 /// ⚑ **Klonbar fuer den Merkpunkt** (siehe `KVCache::merken`): Ein
 /// rekurrenter Zustand laesst sich nicht zurueckrechnen, aber aufheben.
-#[derive(Clone)]
+///
+/// # ⛔️ Der Zustand auf der Karte (12.99i, Stufe 2b, 2026-12-13)
+///
+/// Im Decode darf der Zustand einer Ebene auf einer Karte liegen
+/// ([`Zustandsspeicher::karten_schritt`]). **Dann gilt die Karte**, und die
+/// Kopie hier ist veraltet. Jeder Zugriff der CPU (`zustand_mut`,
+/// `zustaende_mut`, der Klon) holt den Stand vorher herunter; `zustand_mut`
+/// und `zustaende_mut` verwerfen die Kopie auf der Karte dabei, `leeren`
+/// ebenso. So rechnet nie eine veraltete Kopie, weder hier noch dort.
 pub struct Zustandsspeicher {
     /// Je Ebene der Platz im Feld, oder `usize::MAX` fuer „achtsam".
     plaetze: Vec<usize>,
@@ -44,6 +52,40 @@ pub struct Zustandsspeicher {
     /// Fenster ihrer Faltung. ⚑ Er gehoert hierher, weil er sich wie ein
     /// rekurrenter Zustand nur aufheben, nicht zurueckrechnen laesst.
     ngramm: Vec<(usize, crate::model::vierstrom::Ngrammzustand)>,
+    /// Je rekurrenter Ebene der Zustand auf Karten, falls er dort liegt: je
+    /// Teil der erste Kopf und die Karte mit den folgenden Koepfen (eine
+    /// Karte alle, oder beim Kartenweg zu zweit je Karte die Haelfte).
+    karten: Vec<Vec<(usize, integer_llm_kernels::ressourcen::karten::Zustandskarte)>>,
+    /// Eine Karte nahm den Zustand nicht an; dann nicht bei jedem Token neu
+    /// versuchen.
+    karte_aus: bool,
+}
+
+impl Clone for Zustandsspeicher {
+    /// ⛔️ **Mit dem Stand der Karte**, wo der Zustand dort liegt; der Klon
+    /// selbst haelt nichts auf einer Karte.
+    fn clone(&self) -> Self {
+        let mut zustaende = self.zustaende.clone();
+        let mut fenster = self.fenster.clone();
+        for (p, teile) in self.karten.iter().enumerate() {
+            for (kopf0, k) in teile {
+                let von = p * self.koepfe + kopf0;
+                k.herunter(&mut zustaende[von..von + k.koepfe()])
+                    .and_then(|_| k.fenster_lesen(&mut fenster[p]))
+                    .unwrap_or_else(|e| panic!("Der Zustand der Karte laesst sich nicht lesen: {e}"));
+            }
+        }
+        Self {
+            plaetze: self.plaetze.clone(),
+            koepfe: self.koepfe,
+            zustaende,
+            fenster,
+            laenge: self.laenge,
+            ngramm: self.ngramm.clone(),
+            karten: (0..self.karten.len()).map(|_| Vec::new()).collect(),
+            karte_aus: self.karte_aus,
+        }
+    }
 }
 
 impl Zustandsspeicher {
@@ -71,7 +113,8 @@ impl Zustandsspeicher {
             }
             fenster.push(Faltungsfenster::leer(kanaele, KERN));
         }
-        Self { plaetze, koepfe, zustaende, fenster, laenge: 0, ngramm: Vec::new() }
+        let karten = (0..fenster.len()).map(|_| Vec::new()).collect();
+        Self { plaetze, koepfe, zustaende, fenster, laenge: 0, ngramm: Vec::new(), karten, karte_aus: false }
     }
 
     /// **Der N-Gramm-Zustand einer Ebene**, beim ersten Mal mit `anlegen`.
@@ -104,6 +147,7 @@ impl Zustandsspeicher {
     /// Der Zustand einer Ebene und eines Kopfes, zum Fortschreiben.
     pub fn zustand_mut(&mut self, ebene: usize, kopf: usize) -> &mut Zustand {
         let p = self.platz(ebene);
+        self.von_der_karte(p);
         assert!(kopf < self.koepfe, "Kopf {kopf} von {}", self.koepfe);
         &mut self.zustaende[p * self.koepfe + kopf]
     }
@@ -114,12 +158,17 @@ impl Zustandsspeicher {
     /// ist das ein Ausschnitt und keine Sammlung.
     pub fn zustaende_mut(&mut self, ebene: usize) -> &mut [Zustand] {
         let p = self.platz(ebene);
+        self.von_der_karte(p);
         &mut self.zustaende[p * self.koepfe..(p + 1) * self.koepfe]
     }
 
     /// Dasselbe, nur lesend.
+    ///
+    /// ⛔️ Nicht, solange der Zustand der Ebene auf einer Karte liegt: Die
+    /// Kopie hier waere veraltet. Vorher `zustaende_mut` (holt ihn zurueck).
     pub fn zustand(&self, ebene: usize, kopf: usize) -> &Zustand {
         let p = self.platz(ebene);
+        assert!(self.karten[p].is_empty(), "Ebene {ebene}: der Zustand liegt auf einer Karte");
         assert!(kopf < self.koepfe, "Kopf {kopf} von {}", self.koepfe);
         &self.zustaende[p * self.koepfe + kopf]
     }
@@ -127,6 +176,11 @@ impl Zustandsspeicher {
     /// Das Faltungsfenster einer Ebene, zum Fortschreiben.
     pub fn fenster_mut(&mut self, ebene: usize) -> &mut Faltungsfenster {
         let p = self.platz(ebene);
+        // Liegt das Fenster auf Karten, gilt es dort: zurueckholen.
+        for (_, k) in self.karten[p].iter_mut() {
+            k.fenster_herunter(&mut self.fenster[p])
+                .unwrap_or_else(|e| panic!("Ebene {ebene}: das Fenster der Karte laesst sich nicht zurueckholen: {e}"));
+        }
         &mut self.fenster[p]
     }
 
@@ -158,6 +212,8 @@ impl Zustandsspeicher {
         // ⚑ Wie am Anfang einer Folge: Der Zustand wird beim naechsten Token
         //   neu angelegt (Kontext ganz EOS, Fenster null).
         self.ngramm.clear();
+        // Die Kopien auf den Karten sind ab hier veraltet.
+        self.karten.iter_mut().for_each(Vec::clear);
         self.laenge = 0;
     }
 
@@ -174,6 +230,125 @@ impl Zustandsspeicher {
             .map(|f| f.kanaele * (KERN - 1) * std::mem::size_of::<i16>())
             .sum();
         z + f
+    }
+
+    /// **Holt den Zustand eines Platzes von der Karte zurueck** und verwirft
+    /// die Kopie dort.
+    ///
+    /// ⛔️ Scheitert das, ist der Stand verloren (die Kopie hier ist veraltet),
+    /// und das Programm bricht ab statt mit einer falschen Zahl weiterzurechnen.
+    fn von_der_karte(&mut self, p: usize) {
+        for (kopf0, mut k) in std::mem::take(&mut self.karten[p]) {
+            let von = p * self.koepfe + kopf0;
+            k.fenster_herunter(&mut self.fenster[p])
+                .and_then(|_| k.herunter(&mut self.zustaende[von..von + k.koepfe()]))
+                .unwrap_or_else(|e| panic!("Der Zustand der Karte laesst sich nicht zurueckholen: {e}"));
+        }
+    }
+
+    /// **Zustand und Faltungsfenster einer Ebene auf Karten, fuer den
+    /// Kartenweg** (12.99i, Stufe 2b): je Teil `(Karte, erster Kopf, Koepfe,
+    /// Kanalbereiche des Fensters)`. Liegt die Ebene schon genau so, bleibt
+    /// sie; sonst kommt sie erst zurueck und geht dann so hinauf. Ab da
+    /// gelten Zustand und Fenster dort. Rueckgabe je Teil die Adressen von
+    /// Zustand und Fenster; `None`: keine Karte (dann rechnet die CPU).
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    #[allow(clippy::type_complexity)]
+    pub fn wegzustand_teile(
+        &mut self,
+        ebene: usize,
+        teile: &[(integer_llm_kernels::ressourcen::karten::Wegkarte, usize, usize, Vec<(usize, usize)>)],
+    ) -> Option<Vec<(u64, u64)>> {
+        use integer_llm_kernels::ressourcen::karten::Zustandskarte;
+        let p = self.platz(ebene);
+        let passt = self.karten[p].len() == teile.len()
+            && self.karten[p].iter().zip(teile).all(|((kopf0, k), (karte, t0, n, _))| {
+                *kopf0 == *t0 && k.koepfe() == *n && k.wegkarte().gleich(karte) && k.hat_fenster()
+            });
+        if !passt {
+            self.von_der_karte(p);
+            if self.karte_aus {
+                return None;
+            }
+            for (karte, kopf0, n, bereiche) in teile {
+                let von = p * self.koepfe + kopf0;
+                match Zustandskarte::anlegen_auf(&self.zustaende[von..von + n], karte)? {
+                    Ok(mut k) => {
+                        if let Err(e) = k.fenster_hinauf_bereiche(&self.fenster[p], bereiche) {
+                            eprintln!("⚠️ Grafikkarte: das Faltungsfenster bleibt auf der CPU: {e}");
+                            self.karten[p].push((*kopf0, k));
+                            self.von_der_karte(p);
+                            return None;
+                        }
+                        self.karten[p].push((*kopf0, k));
+                    }
+                    Err(e) => {
+                        eprintln!("⚠️ Grafikkarte: der Zustand bleibt auf der CPU: {e}");
+                        self.von_der_karte(p);
+                        self.karte_aus = true;
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(
+            self.karten[p]
+                .iter()
+                .map(|(_, k)| {
+                    let (z, f) = k.wegadressen();
+                    (z, f.expect("eben hinaufgelegt"))
+                })
+                .collect(),
+        )
+    }
+
+    /// **Ein Zustandsschritt fuer ein Token auf einer Karte** (12.99i, Stufe
+    /// 2b, 2026-12-13): Beim ersten Mal geht der Zustand der Ebene hinauf und
+    /// bleibt dort. Eingaben und Rueckgabe wie
+    /// [`integer_llm_kernels::ressourcen::karten::Zustandskarte::schritt`].
+    /// `None`: keine Karte (dann rechnet die CPU, der Zustand bleibt hier).
+    ///
+    /// ⛔️ Scheitert ein Schritt auf der Karte, ist der Stand verloren (dort
+    /// vielleicht halb geschrieben, hier veraltet); das Programm bricht ab.
+    #[allow(clippy::too_many_arguments)]
+    pub fn karten_schritt(
+        &mut self,
+        ebene: usize,
+        q: &[i16],
+        k: &[i16],
+        v: &[i16],
+        g: &[i64],
+        beta: &[i16],
+        faecher: usize,
+    ) -> Option<(Vec<i16>, Vec<u8>)> {
+        use integer_llm_kernels::ressourcen::karten::Zustandskarte;
+        let p = self.platz(ebene);
+        // Nur mit einer Karte fuer alle Koepfe und ohne Fenster dort (die
+        // Faltung rechnet auf diesem Weg die CPU); sonst erst zurueck.
+        let ganz = self.karten[p].len() == 1
+            && self.karten[p][0].0 == 0
+            && self.karten[p][0].1.koepfe() == self.koepfe
+            && !self.karten[p][0].1.hat_fenster();
+        if !ganz {
+            self.von_der_karte(p);
+            if self.karte_aus {
+                return None;
+            }
+            match Zustandskarte::anlegen(&self.zustaende[p * self.koepfe..(p + 1) * self.koepfe])? {
+                Ok(k) => self.karten[p].push((0, k)),
+                Err(e) => {
+                    eprintln!("⚠️ Grafikkarte: der Zustand bleibt auf der CPU: {e}");
+                    self.karte_aus = true;
+                    return None;
+                }
+            }
+        }
+        let karte = &self.karten[p][0].1;
+        Some(
+            karte
+                .schritt(q, k, v, g, beta, faecher)
+                .unwrap_or_else(|e| panic!("Ebene {ebene}: der Zustandsschritt auf der Karte scheiterte: {e}")),
+        )
     }
 
     /// Wie viele Ebenen rekurrent mischen.

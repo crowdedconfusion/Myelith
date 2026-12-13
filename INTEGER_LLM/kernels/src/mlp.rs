@@ -212,6 +212,7 @@ pub fn mlp_h_mit_spur(
             w_shifts: gate_w_shifts,
             act_frac_bits: in_frac_bits,
             aus: crate::linear::Ausgangsskala::Eine(gate_out_frac),
+            karte: None,
         },
         crate::linear::Buendelteil {
             w: W_up,
@@ -220,6 +221,7 @@ pub fn mlp_h_mit_spur(
             w_shifts: up_w_shifts,
             act_frac_bits: in_frac_bits,
             aus: crate::linear::Ausgangsskala::Eine(up_out_frac),
+            karte: None,
         },
     ]);
     let (gate, up) = flach.split_at(gate_w_shifts.len());
@@ -576,6 +578,11 @@ pub struct Expertenteil<'a> {
     pub gate_shifts: &'a [u8],
     pub up_shifts: &'a [u8],
     pub down_shifts: &'a [u8],
+    /// Dieselben Matrizen dauerhaft auf einer Karte, falls angelegt
+    /// ([`crate::linear::Buendelteil::karte`]).
+    pub gate_karte: Option<&'a crate::ressourcen::karten::Dauermatrix>,
+    pub up_karte: Option<&'a crate::ressourcen::karten::Dauermatrix>,
+    pub down_karte: Option<&'a crate::ressourcen::karten::Dauermatrix>,
 }
 
 /// **Alle gewaehlten Experten einer Ebene in zwei Runden statt in
@@ -678,6 +685,7 @@ pub fn mlp_int_experten_je_skala(
             w_shifts: e.gate_shifts,
             act_frac_bits: in_frac_bits,
             aus: Ausgangsskala::Eine(s.gate_out_frac),
+            karte: e.gate_karte,
         });
         vorne.push(Buendelteil {
             w: e.up,
@@ -686,6 +694,7 @@ pub fn mlp_int_experten_je_skala(
             w_shifts: e.up_shifts,
             act_frac_bits: in_frac_bits,
             aus: Ausgangsskala::Eine(s.up_out_frac),
+            karte: e.up_karte,
         });
     }
     let flach = crate::linear::linear_w8a16_buendel(&vorne);
@@ -736,6 +745,7 @@ pub fn mlp_int_experten_je_skala(
             w_shifts: e.down_shifts,
             act_frac_bits: s.down_in_frac,
             aus: Ausgangsskala::JeZeile(out_frac_bits),
+            karte: e.down_karte,
         })
         .collect();
     let flach_aus = crate::linear::linear_w8a16_buendel(&hinten);
@@ -961,6 +971,9 @@ mod stapeltests {
                     gate_shifts: &gs[i],
                     up_shifts: &us[i],
                     down_shifts: &ds[i],
+                    gate_karte: None,
+                    up_karte: None,
+                    down_karte: None,
                 })
                 .collect();
 
@@ -1022,7 +1035,7 @@ mod stapeltests {
                 (
                     Expertenteil {
                         gate: Gewichtsmatrix::from(&gate[i]), up: Gewichtsmatrix::from(&up[i]), down: Gewichtsmatrix::from(&down[i]),
-                        gate_shifts: &gs[i], up_shifts: &us[i], down_shifts: &ds[i],
+                        gate_shifts: &gs[i], up_shifts: &us[i], down_shifts: &ds[i], gate_karte: None, up_karte: None, down_karte: None,
                     },
                     Expertenskala { gate_out_frac: f.1, up_out_frac: f.2, down_in_frac: f.3 },
                 )

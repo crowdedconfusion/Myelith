@@ -119,7 +119,9 @@ fi
 
 [ "$NACHBAU" -gt 0 ] || case "$WEGE" in *cuda*)
   sagen "CUDA: Treiber und NVRTC"
-  if bekannt libcuda.so.1; then echo "libcuda.so.1: da"; else echo "⚠️ libcuda.so.1 nicht im Suchweg (ldconfig)"; fi
+  # NixOS: kein ldconfig-Suchweg; der Kernlader nimmt zuerst $MYL_CUDA_TREIBER (treiber.rs, `namen`).
+  if [ -n "${MYL_CUDA_TREIBER:-}" ] && [ -e "$MYL_CUDA_TREIBER" ]; then echo "libcuda.so.1: da $MYL_CUDA_TREIBER"
+  elif bekannt libcuda.so.1; then echo "libcuda.so.1: da"; else echo "⚠️ libcuda.so.1 nicht im Suchweg (ldconfig) und \$MYL_CUDA_TREIBER nicht gesetzt"; fi
   if bekannt libnvrtc.so || [ -n "${MYL_NVRTC:-}" ]; then
     echo "NVRTC: da ${MYL_NVRTC:-(Suchweg)}"
   else

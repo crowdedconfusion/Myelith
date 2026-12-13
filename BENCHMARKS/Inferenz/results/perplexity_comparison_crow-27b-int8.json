@@ -1,0 +1,298 @@
+{
+  "baseline_perplexity": 11.194729907659772,
+  "integer_perplexity": 11.243726443487802,
+  "delta_pct": 0.4376750152275211,
+  "acceptance_pct": 5.0,
+  "accepted": true,
+  "evaluated_tokens": 5398,
+  "sequences": [
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -253.187673,
+      "perplexity": 7.3419
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -346.354327,
+      "perplexity": 15.29
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -237.145921,
+      "perplexity": 6.4707
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -298.279554,
+      "perplexity": 10.4715
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -346.951473,
+      "perplexity": 15.3621
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -327.539856,
+      "perplexity": 13.1847
+    },
+    {
+      "tokens": 95,
+      "evaluated": 94,
+      "sum_logp": -140.414638,
+      "perplexity": 4.4539
+    },
+    {
+      "tokens": 73,
+      "evaluated": 72,
+      "sum_logp": -189.149835,
+      "perplexity": 13.8333
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -292.212762,
+      "perplexity": 9.983
+    },
+    {
+      "tokens": 63,
+      "evaluated": 62,
+      "sum_logp": -256.185666,
+      "perplexity": 62.3041
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -261.248531,
+      "perplexity": 7.8231
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -255.161398,
+      "perplexity": 7.4569
+    },
+    {
+      "tokens": 114,
+      "evaluated": 113,
+      "sum_logp": -208.484559,
+      "perplexity": 6.3281
+    },
+    {
+      "tokens": 125,
+      "evaluated": 124,
+      "sum_logp": -193.42784,
+      "perplexity": 4.7584
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -430.759632,
+      "perplexity": 29.7196
+    },
+    {
+      "tokens": 116,
+      "evaluated": 115,
+      "sum_logp": -254.698542,
+      "perplexity": 9.1593
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -401.886702,
+      "perplexity": 23.676
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -301.075126,
+      "perplexity": 10.7046
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -240.464974,
+      "perplexity": 6.6421
+    },
+    {
+      "tokens": 88,
+      "evaluated": 87,
+      "sum_logp": -254.232577,
+      "perplexity": 18.5824
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -410.012236,
+      "perplexity": 25.2403
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -317.726538,
+      "perplexity": 12.2042
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -275.296961,
+      "perplexity": 8.7381
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -311.745503,
+      "perplexity": 11.6428
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -258.71007,
+      "perplexity": 7.6682
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -334.537335,
+      "perplexity": 13.9315
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -238.526816,
+      "perplexity": 6.5415
+    },
+    {
+      "tokens": 102,
+      "evaluated": 101,
+      "sum_logp": -250.200876,
+      "perplexity": 11.9083
+    },
+    {
+      "tokens": 82,
+      "evaluated": 81,
+      "sum_logp": -248.364837,
+      "perplexity": 21.4609
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -389.767688,
+      "perplexity": 21.5212
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -281.495796,
+      "perplexity": 9.1752
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -365.342392,
+      "perplexity": 17.7558
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -282.784937,
+      "perplexity": 9.2688
+    },
+    {
+      "tokens": 124,
+      "evaluated": 123,
+      "sum_logp": -239.490166,
+      "perplexity": 7.0082
+    },
+    {
+      "tokens": 73,
+      "evaluated": 72,
+      "sum_logp": -200.697544,
+      "perplexity": 16.2398
+    },
+    {
+      "tokens": 85,
+      "evaluated": 84,
+      "sum_logp": -202.954674,
+      "perplexity": 11.2024
+    },
+    {
+      "tokens": 71,
+      "evaluated": 70,
+      "sum_logp": -140.431822,
+      "perplexity": 7.4348
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -339.337322,
+      "perplexity": 14.4681
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -253.407643,
+      "perplexity": 7.3547
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -259.499085,
+      "perplexity": 7.716
+    },
+    {
+      "tokens": 117,
+      "evaluated": 116,
+      "sum_logp": -313.535947,
+      "perplexity": 14.9229
+    },
+    {
+      "tokens": 100,
+      "evaluated": 99,
+      "sum_logp": -290.146717,
+      "perplexity": 18.7421
+    },
+    {
+      "tokens": 114,
+      "evaluated": 113,
+      "sum_logp": -283.608534,
+      "perplexity": 12.3026
+    },
+    {
+      "tokens": 110,
+      "evaluated": 109,
+      "sum_logp": -226.139673,
+      "perplexity": 7.962
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -384.680638,
+      "perplexity": 20.6762
+    },
+    {
+      "tokens": 34,
+      "evaluated": 33,
+      "sum_logp": -124.913995,
+      "perplexity": 44.0477
+    },
+    {
+      "tokens": 128,
+      "evaluated": 127,
+      "sum_logp": -199.34132,
+      "perplexity": 4.8048
+    },
+    {
+      "tokens": 48,
+      "evaluated": 47,
+      "sum_logp": -150.577476,
+      "perplexity": 24.6253
+    }
+  ]
+}

@@ -230,12 +230,20 @@ pub const MEMPOOL_NEULINGE_HOECHSTENS: usize = 32;
 pub const BLOCK_NEULINGE_HOECHSTENS: usize = 16;
 
 /// ⚑ **Das Ziel des Grundpreises in Gebühreneinheiten** (2026-10-28,
-/// Festlegung des Projektinhabers): rund 500 Transaktionen je Block (je
-/// Prüfeinheit plus rund 200 Bytes). Ist ein Block voller, steigt der Preis,
-/// ist er leerer, sinkt er ([`naechster_ueberschuss`]). Bis zum
-/// 2026-10-28 ein halber Block in Bytes, rund 3 000 Transaktionen, weit über
-/// dem, was ein Knoten prüft. ⚠️ Vorläufig bis zur Messung auf der
-/// kleinsten zugelassenen Maschine.
+/// Festlegung des Projektinhabers): ist ein Block voller, steigt der Preis,
+/// ist er leerer, sinkt er ([`naechster_ueberschuss`]). Gesetzt als rund 500
+/// Transaktionen zu je einer Prüfeinheit und rund 200 Bytes, mit nur einer
+/// BLS-Unterschrift je Transaktion.
+///
+/// 📌 **Seit der quantensicheren Unterschrift sind das rund 88 Überweisungen
+/// je Block, nicht 500** (nachgerechnet 2026-12-13): Eine Überweisung trägt
+/// seit dem 2026-12-04 zwei Prüfeinheiten und in der kurzen Form rund 4 813
+/// Bytes, zusammen rund 6 813 Einheiten. ⚑ Die Zahl bleibt (Festlegung des
+/// Projektinhabers vom 2026-12-13): Die Prüfung begrenzt nicht (88
+/// Überweisungen kosten auf vier Kernen x86 rund 46 ms je Block von 6 s,
+/// `examples/pruefrate.rs` in `myl-types`), der Platz schon (bei 500 je Block
+/// wüchse jede Archivkopie um rund 320 GB je Jahr). ⚠️ Vor dem offenen
+/// Testnetz aus dem Archivbudget herzuleiten.
 pub const GRUNDPREIS_ZIEL_EINHEITEN: u64 = 500 * (myl_consensus::block::PRUEFEINHEIT + 200);
 
 /// Höchstens so viele Gebühreneinheiten nimmt der Erzeuger in einen Block:
@@ -1691,7 +1699,7 @@ impl Kette {
         // Übereinstimmung der Wurzeln belegt nichts (siehe
         // [`probekonto`]).
         for n in 0..PROBEKONTEN {
-            zustand.account_mut(&probekonto(n)).balance = PROBEGUTHABEN;
+            zustand.account_mut(&probekonto(n)).balance = netz.probeguthaben;
         }
         // ⚑ **Ein Probekorpus, damit die Trainingspods etwas zu tun
         // haben** (2026-09-05). Ohne Anker bildet die Kette
@@ -3292,16 +3300,19 @@ impl Kette {
         //    nach etwa 40 Minuten leer, die Lastphase hatte nichts mehr zum
         //    Ausstatten, und der spaete Einsteiger fand 452 mal einen leeren
         //    Hahn. Jetzt fuellt der Epochenwechsel ein Konto unter der
-        //    Haelfte wieder auf [`PROBEGUTHABEN`] auf, wie ein Testnetz
+        //    Haelfte wieder auf das Probeguthaben des Netzes auf, wie ein Testnetz
         //    seinen Hahn nachfuellt; mehr als zwoelf volle Konten je Epoche
         //    entsteht so nie. Erst unter der Haelfte, damit kleine Abgaenge
         //    (eine Hinterlegung, ein Burn) in der Rechnung bleiben und nicht
         //    beim naechsten Wechsel verschwinden.
+        // ⚑ Das Guthaben des Netzes (2026-12-13), im Testnetz mehr als auf
+        //   der Probekette, damit der Hahn dort `S_min` deckt.
+        let voll = crate::netz::Netz::des_zustands(zustand).probeguthaben;
         for n in 0..PROBEKONTEN {
             let konto = probekonto(n);
             let stand = zustand.account(&konto).balance;
-            if stand < PROBEGUTHABEN / 2 {
-                let _ = myl_ledger::transitions::praegen(zustand, &konto, PROBEGUTHABEN - stand);
+            if stand < voll / 2 {
+                let _ = myl_ledger::transitions::praegen(zustand, &konto, voll - stand);
             }
         }
     }

@@ -74,7 +74,13 @@ mod nachbaukarte;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 mod pruefung;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
+mod kartenweg_proben;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod treiber;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+mod weg;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub use weg::{Wegauftrag, Wegkarte, Wegkern, Wegpuffer};
 pub mod verteiler;
 
 #[cfg(all(test, any(feature = "cuda", feature = "rocm")))]
@@ -838,6 +844,1101 @@ fn bytes_i16_mut(v: &mut [i16]) -> &mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, std::mem::size_of_val(v)) }
 }
 
+// ── Der Kopf, dauerhaft auf den Karten (12.99i, Stufe 1) ─────────────
+
+/// **Der Kopf eines Modells, dauerhaft auf den Karten** (12.99i, Stufe 1,
+/// 2026-12-13, Ziel des Projektinhabers: Decode ueber 150 Token je Sekunde).
+///
+/// # ⚑ Warum der Kopf zuerst
+///
+/// Gemessen am 35B in vier Bit auf einer Maschine mit zwei Karten (`perf`,
+/// Decode auf der CPU): rund 70 % jedes Schritts rechnet der int16-Kopf,
+/// 248 320 Zeilen mal 2 048 Spalten, rund 1 GB je Token. Je Aufruf
+/// hochgeladen wuerde er den Bus fuellen; dauerhaft auf der Karte liest sie
+/// ihn mit ihrer eigenen Bandbreite.
+///
+/// # ⚑ Wie das zur Regel im Kopf dieses Moduls passt
+///
+/// Die Regel verbietet einen Speicher, **der sich Gewichte nach ihrer
+/// Adresse merkt**. Dieser hier merkt sich nichts nach einer Adresse: Er wird
+/// ausdruecklich aus genau einem Satz Gewichte angelegt und gehoert dem, der
+/// ihn angelegt hat. Ob die Gewichte noch dieselben sind, entscheidet der
+/// Besitzer (im Laufzeitkern: nur ein Kopf, der noch das unveraenderte,
+/// lesend geoeffnete Abbild der Artefaktdatei ist).
+///
+/// # ⚑ Mehrere Karten
+///
+/// Jede Karte, die rechnen darf, haelt einen zusammenhaengenden Bereich der
+/// Zeilen, nach ihrem Anteil ([`verteiler`]). Jede Zeile ist ihr eigenes
+/// Skalarprodukt; wer welche Zeile rechnet, aendert keine Zahl.
+pub struct Kopfkarte {
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    stuecke: Vec<Kopfstueck>,
+    zeilen: usize,
+    spalten: usize,
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+struct Kopfstueck {
+    karte: &'static treiber::Karte,
+    von: usize,
+    bis: usize,
+    w: treiber::Zeiger,
+    x: treiber::Zeiger,
+    a: treiber::Zeiger,
+    o: treiber::Zeiger,
+    /// In 12 Bit gepackt ([`kopf12_packen`]): `w` haelt die Mantissen, das
+    /// hier die Halbbytes aus Vorzeichen und Exponent.
+    se: Option<treiber::Zeiger>,
+}
+
+/// **Packt einen int16-Kopf in 12 Bit** (2026-12-13), wenn jeder Wert genau
+/// `+-m * 2^e` mit `m < 256` und `e < 8` ist (hoechstens 8 signifikante
+/// Bits) und `spalten` durch 8 teilbar; sonst `None`. Rueckgabe: je Wert ein
+/// Byte `m`, und je zwei Werte ein Byte aus zwei Halbbytes (Vorzeichen oben,
+/// `e` unten; gerade Werte unten). `myl_kopf12` entpackt dieselbe Zahl.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub(super) fn kopf12_packen(w: &[i16], spalten: usize) -> Option<(Vec<u8>, Vec<u8>)> {
+    if spalten == 0 || !spalten.is_multiple_of(8) || !w.len().is_multiple_of(spalten) {
+        return None;
+    }
+    let mut m = vec![0u8; w.len()];
+    let mut se = vec![0u8; w.len() / 2];
+    for (k, &v) in w.iter().enumerate() {
+        let a = i32::from(v).unsigned_abs();
+        let e = (u32::BITS - a.leading_zeros()).saturating_sub(8);
+        if e > 7 || a & ((1u32 << e) - 1) != 0 {
+            return None;
+        }
+        m[k] = (a >> e) as u8;
+        let halb = e as u8 | if v < 0 { 8 } else { 0 };
+        se[k / 2] |= if k % 2 == 0 { halb } else { halb << 4 };
+    }
+    Some((m, se))
+}
+
+impl std::fmt::Debug for Kopfkarte {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Kopfkarte({} x {} auf {} Karten)", self.zeilen, self.spalten, self.karten())
+    }
+}
+
+impl Kopfkarte {
+    /// **Legt den Kopf auf die Karten.** `None`: keine Karte darf rechnen
+    /// (keine da, abgeschaltet, `MYL_GPU_AB=0` oder `MYL_GPU_KOPF=0`);
+    /// `Some(Err)`: eine Karte nahm ihn nicht an, nichts bleibt belegt.
+    pub fn anlegen(w: &[i16], abstaende: &[u8], zeilen: usize, spalten: usize) -> Option<Result<Kopfkarte, String>> {
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = (w, abstaende, zeilen, spalten);
+            None
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            if std::env::var("MYL_GPU_KOPF").is_ok_and(|v| v.trim() == "0") || schwelle() == 0 {
+                return None;
+            }
+            if w.len() != zeilen * spalten || abstaende.len() != zeilen || zeilen == 0 || spalten == 0 {
+                return Some(Err(format!(
+                    "Kopf {zeilen} x {spalten}: {} Gewichte und {} Abstaende passen nicht",
+                    w.len(),
+                    abstaende.len()
+                )));
+            }
+            let karten: Vec<&'static treiber::Karte> = verbund().karten.iter().filter(|k| k.darf_rechnen()).collect();
+            if karten.is_empty() {
+                return None;
+            }
+            let summe: u64 = karten.iter().map(|k| k.gewicht.max(1) as u64).sum();
+            let mut kopf = Kopfkarte { stuecke: Vec::new(), zeilen, spalten };
+            let mut von = 0usize;
+            let mut angehaeuft = 0u64;
+            for k in karten {
+                angehaeuft += k.gewicht.max(1) as u64;
+                let bis = ((zeilen as u64 * angehaeuft) / summe) as usize;
+                if bis > von {
+                    let packen = !k.nachgebildet() && !std::env::var("MYL_GPU_KOPF12").is_ok_and(|v| v.trim() == "0");
+                    match kopfstueck(k, &w[von * spalten..bis * spalten], &abstaende[von..bis], von, bis, spalten, packen) {
+                        Ok(s) => kopf.stuecke.push(s),
+                        // `kopf` faellt hier und gibt frei, was schon belegt ist.
+                        Err(e) => return Some(Err(format!("{}: {e}", k.name))),
+                    }
+                }
+                von = bis;
+            }
+            Some(Ok(kopf))
+        }
+    }
+
+    /// Wie viele Karten einen Teil halten.
+    pub fn karten(&self) -> usize {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            self.stuecke.len()
+        }
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            0
+        }
+    }
+
+    /// **Eine Zeile Logits je Zeile des Kopfs** fuer die Eingabe `x`, wie
+    /// `logits_stapel_aus_normierten`: exakte Summe, umskalieren um den
+    /// Abstand der Zeile plus `zusatz`, kappen auf int32.
+    pub fn rechnen(&self, x: &[i16], zusatz: i32) -> Result<Vec<i32>, String> {
+        if x.len() != self.spalten {
+            return Err(format!("Eingabe mit {} statt {} Spalten", x.len(), self.spalten));
+        }
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = zusatz;
+            Err("ohne Karte uebersetzt".into())
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            let mut aus = vec![0i32; self.zeilen];
+            let mut rest: &mut [i32] = &mut aus;
+            let mut teile: Vec<(&Kopfstueck, &mut [i32])> = Vec::with_capacity(self.stuecke.len());
+            for s in &self.stuecke {
+                let (dieses, danach) = std::mem::take(&mut rest).split_at_mut(s.bis - s.von);
+                teile.push((s, dieses));
+                rest = danach;
+            }
+            // ⚑ Ohne Faeden (2026-12-13): erst auf jeder Karte hinauf und
+            //   starten (der Start kehrt sofort zurueck, also rechnen alle
+            //   Karten zugleich), dann jede abholen. Zwei Faeden je Token
+            //   kosteten mehr als das Warten.
+            for (s, _) in &teile {
+                kopfstueck_starten(s, x, zusatz)?;
+            }
+            for (s, ziel) in teile {
+                kopfstueck_abholen(s, ziel)?;
+            }
+            GERECHNET.fetch_add(1, Ordering::Relaxed);
+            Ok(aus)
+        }
+    }
+}
+
+#[cfg(feature = "cuda")]
+impl Kopfkarte {
+    /// **Der Kopf im Strom des Kartenwegs** (2026-12-13): jedes Stueck
+    /// rechnet aus der Eingabe, die auf seiner Karte schon liegt (`x`: je
+    /// Karte die Adresse und der Strom), ohne Umweg ueber den Wirt.
+    /// Abgeholt wird mit [`Kopfkarte::weg_abholen`]. Fehlt eine Karte des
+    /// Kopfs in `x`, startet nichts und das Ergebnis ist ein Fehler.
+    pub fn weg_starten(&self, x: &[(weg::Wegkarte, u64, usize)], zusatz: i32) -> Result<(), String> {
+        let passend: Vec<(u64, usize)> = self
+            .stuecke
+            .iter()
+            .map(|s| {
+                x.iter()
+                    .find(|(k, _, _)| std::ptr::eq(k.karte, s.karte))
+                    .map(|(_, a, strom)| (*a, *strom))
+                    .ok_or_else(|| format!("{} gehoert nicht zum Weg", s.karte.name))
+            })
+            .collect::<Result<_, _>>()?;
+        for (s, (adresse, strom)) in self.stuecke.iter().zip(passend) {
+            let k = s.karte;
+            let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            k.aktivieren()?;
+            kopfstueck_rechnen(s, strom, adresse, self.spalten, zusatz)?;
+        }
+        Ok(())
+    }
+
+    /// Wartet auf jede Karte des Kopfs und holt die Logits ab.
+    pub fn weg_abholen(&self) -> Result<Vec<i32>, String> {
+        let mut aus = vec![0i32; self.zeilen];
+        for s in &self.stuecke {
+            kopfstueck_abholen(s, &mut aus[s.von..s.bis])?;
+        }
+        GERECHNET.fetch_add(1, Ordering::Relaxed);
+        Ok(aus)
+    }
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+impl Drop for Kopfkarte {
+    fn drop(&mut self) {
+        for s in &self.stuecke {
+            let _sperre = s.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            if s.karte.aktivieren().is_ok() {
+                for z in [s.w, s.x, s.a, s.o].into_iter().chain(s.se) {
+                    s.karte.freigeben(z);
+                }
+            }
+        }
+    }
+}
+
+/// Belegt und laedt den Teil des Kopfs fuer eine Karte; scheitert ein
+/// Schritt, gibt es frei, was es schon belegt hat.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn kopfstueck(
+    k: &'static treiber::Karte,
+    w: &[i16],
+    abstaende: &[u8],
+    von: usize,
+    bis: usize,
+    spalten: usize,
+    packen: bool,
+) -> Result<Kopfstueck, String> {
+    let gepackt = if packen { kopf12_packen(w, spalten) } else { None };
+    let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+    k.aktivieren()?;
+    let n = bis - von;
+    let mut belegt: Vec<treiber::Zeiger> = Vec::with_capacity(5);
+    let ergebnis = (|| -> Result<([treiber::Zeiger; 4], Option<treiber::Zeiger>), String> {
+        let gewichte = gepackt.as_ref().map_or(w.len() * 2, |(m, _)| m.len());
+        for bytes in [gewichte, spalten * 2, n, n * 4] {
+            belegt.push(k.belegen(bytes)?);
+        }
+        let se = match &gepackt {
+            Some((m, se)) => {
+                k.hoch(belegt[0], m)?;
+                let p = k.belegen(se.len())?;
+                belegt.push(p);
+                k.hoch(p, se)?;
+                Some(p)
+            }
+            None => {
+                k.hoch(belegt[0], bytes_i16(w))?;
+                None
+            }
+        };
+        k.hoch(belegt[2], abstaende)?;
+        Ok(([belegt[0], belegt[1], belegt[2], belegt[3]], se))
+    })();
+    match ergebnis {
+        Ok(([pw, px, pa, po], se)) => Ok(Kopfstueck { karte: k, von, bis, w: pw, x: px, a: pa, o: po, se }),
+        Err(e) => {
+            for z in belegt {
+                k.freigeben(z);
+            }
+            Err(e)
+        }
+    }
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn kopfstueck_starten(s: &Kopfstueck, x: &[i16], zusatz: i32) -> Result<(), String> {
+    let k = s.karte;
+    let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+    k.aktivieren()?;
+    k.hoch(s.x, bytes_i16(x))?;
+    kopfstueck_rechnen(s, 0, s.x, x.len(), zusatz)
+}
+
+/// Startet den Kern des Stuecks im Strom `strom` mit der Eingabe bei `x`
+/// (die Sperre der Karte haelt der Aufrufer).
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn kopfstueck_rechnen(s: &Kopfstueck, strom: usize, x: treiber::Zeiger, spalten: usize, zusatz: i32) -> Result<(), String> {
+    let zeilen = s.bis - s.von;
+    match s.se {
+        Some(se) => s.karte.starten_allgemein_in(
+            strom,
+            treiber::Allgemein::Kopf12,
+            &[s.w, se, x, s.a, s.o],
+            &[
+                i32::try_from(zeilen).map_err(|e| e.to_string())?,
+                i32::try_from(spalten).map_err(|e| e.to_string())?,
+                zusatz,
+            ],
+            (zeilen.div_ceil(8) as u32, 1),
+            (32, 8),
+        ),
+        None => s.karte.starten_kopf_in(strom, [s.w, x, s.a, s.o], zeilen, spalten, zusatz),
+    }
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn kopfstueck_abholen(s: &Kopfstueck, ziel: &mut [i32]) -> Result<(), String> {
+    let k = s.karte;
+    let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+    k.aktivieren()?;
+    k.warten()?;
+    // SAFETY: `i32` hat keine ungueltigen Bitmuster; die Laenge ist die des
+    // Ausschnitts in Byte.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(ziel.as_mut_ptr() as *mut u8, std::mem::size_of_val(ziel)) };
+    k.runter(bytes, s.o)?;
+    k.teile.fetch_add(1, Ordering::Relaxed);
+    k.zeilen.fetch_add(s.bis - s.von, Ordering::Relaxed);
+    Ok(())
+}
+
+// ── Gewichte dauerhaft auf den Karten (12.99i, Stufe 2a) ─────────────
+
+/// **Eine Gewichtsmatrix dauerhaft auf einer Karte** (12.99i, Stufe 2a,
+/// 2026-12-13): int8, ternaer oder vier Bit, einmal hochgeladen, gerechnet
+/// mit denselben Kernen wie das Buendel ([`stapel_viele`]), deren
+/// Bitgleichheit die Selbstpruefung belegt.
+///
+/// ⚑ **Wem sie gehoert** wie beim [`Kopfkarte`]: dem, der sie angelegt hat,
+/// und nur fuer genau die Gewichte, aus denen sie entstand. Im Laufzeitkern
+/// heisst das: nur fuer Gewichte aus der Artefaktdatei, gebunden an genau
+/// deren `Arc` (`QTensor::auf_karte`).
+pub struct Dauermatrix {
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    karte: &'static treiber::Karte,
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    art: Dauerart,
+    zeilen: usize,
+    spalten: usize,
+    bytes: usize,
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+enum Dauerart {
+    Int8 { w: treiber::Zeiger },
+    Ternaer { muster: treiber::Zeiger, betraege: treiber::Zeiger },
+    Vierbit { codes: treiber::Zeiger, gitter: treiber::Zeiger },
+}
+
+/// Dauerhaft belegte Bytes je Karte, damit die naechste Matrix auf die
+/// Karte mit dem wenigsten geht.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+static DAUERBYTES: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Bucht `bytes` (auch negativ) auf die Karte `index` im Buch der
+/// Dauermatrizen.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn buchen(buch: &mut Vec<(usize, usize)>, index: usize, bytes: isize) {
+    match buch.iter_mut().find(|(j, _)| *j == index) {
+        Some((_, b)) => *b = b.saturating_add_signed(bytes),
+        None => buch.push((index, bytes.max(0) as usize)),
+    }
+}
+
+impl std::fmt::Debug for Dauermatrix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Dauermatrix({} x {}, {} Byte)", self.zeilen, self.spalten, self.bytes)
+    }
+}
+
+impl Dauermatrix {
+    /// **Legt die Matrix auf eine Karte**, die mit dem wenigsten
+    /// Dauerspeicher. `None`: keine Karte darf rechnen (oder
+    /// `MYL_GPU_DAUER=0`, `MYL_GPU_AB=0`); `Some(Err)`: sie passte nicht.
+    pub fn anlegen(w: Gewichte<'_>, zeilen: usize, spalten: usize) -> Option<Result<Dauermatrix, String>> {
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = (w, zeilen, spalten);
+            None
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            if std::env::var("MYL_GPU_DAUER").is_ok_and(|v| v.trim() == "0") || schwelle() == 0 || zeilen == 0 {
+                return None;
+            }
+            let karten = &verbund().karten;
+            let mut buch = DAUERBYTES.lock().unwrap_or_else(|e| e.into_inner());
+            // ⚑ **Erst eine Karte fuellen, dann die naechste** (2026-12-13):
+            //   Liegen die Matrizen eines Aufrufs auf einer Karte, braucht er
+            //   einen Kernstart und keinen zweiten Faden. Die Grenze je Karte
+            //   (`MYL_GPU_DAUER_GIB`, Vorgabe 19) laesst Platz fuer den Kopf
+            //   und die Puffer; ist jede Karte bis dahin voll, geht es an die
+            //   mit dem wenigsten.
+            let grenze = std::env::var("MYL_GPU_DAUER_GIB")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(19)
+                << 30;
+            let neu = match w {
+                Gewichte::Int8(g) => g.len(),
+                Gewichte::Ternaer { muster, betraege } => muster.len() + betraege.len() * 2,
+                Gewichte::Vierbit { codes, gitter } => codes.len() + gitter.len(),
+            };
+            let belegt = |i: usize| buch.iter().find(|(j, _)| *j == i).map_or(0, |(_, b)| *b);
+            let rechnend: Vec<(usize, &treiber::Karte)> =
+                karten.iter().enumerate().filter(|(_, k)| k.darf_rechnen()).collect();
+            let (index, k) = rechnend
+                .iter()
+                .find(|(i, _)| belegt(*i) + neu <= grenze)
+                .or_else(|| rechnend.iter().min_by_key(|(i, _)| belegt(*i)))
+                .copied()?;
+            // ⛔️ **Erst reservieren, dann das Buch loslassen, dann die Karte**
+            //   (2026-12-13, Verklemmung in den parallelen Tests): `drop` und
+            //   `anlegen_auf` nehmen die Sperre der Karte und dann das Buch;
+            //   hielte `anlegen` das Buch, waehrend es auf die Karte wartet,
+            //   warteten beide aufeinander. Die Reihenfolge ist ueberall: erst
+            //   die Karte, dann das Buch, und das Buch nie beim Warten.
+            buchen(&mut buch, index, neu as isize);
+            drop(buch);
+            let zurueck = |bytes: usize| {
+                let mut buch = DAUERBYTES.lock().unwrap_or_else(|e| e.into_inner());
+                buchen(&mut buch, index, -(bytes as isize));
+            };
+            let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = k.aktivieren() {
+                zurueck(neu);
+                return Some(Err(e));
+            }
+            let reserviert = neu;
+            let mut belegt: Vec<treiber::Zeiger> = Vec::new();
+            let mut neu = |daten: &[u8]| -> Result<treiber::Zeiger, String> {
+                let z = k.belegen(daten.len())?;
+                belegt.push(z);
+                k.hoch(z, daten)?;
+                Ok(z)
+            };
+            let ergebnis = match w {
+                Gewichte::Int8(g) => neu(bytes_i8(g)).map(|w| (Dauerart::Int8 { w }, g.len())),
+                Gewichte::Ternaer { muster, betraege } => neu(muster).and_then(|m| {
+                    neu(bytes_i16(betraege)).map(|b| (Dauerart::Ternaer { muster: m, betraege: b }, muster.len() + betraege.len() * 2))
+                }),
+                Gewichte::Vierbit { codes, gitter } => neu(codes)
+                    .and_then(|c| neu(gitter).map(|g| (Dauerart::Vierbit { codes: c, gitter: g }, codes.len() + gitter.len()))),
+            };
+            match ergebnis {
+                // Die Bytes sind schon gebucht (dieselbe Zahl wie `reserviert`).
+                Ok((art, bytes)) => {
+                    debug_assert_eq!(bytes, reserviert);
+                    Some(Ok(Dauermatrix { karte: k, art, zeilen, spalten, bytes }))
+                }
+                Err(e) => {
+                    for z in belegt {
+                        k.freigeben(z);
+                    }
+                    zurueck(reserviert);
+                    Some(Err(format!("{}: {e}", k.name)))
+                }
+            }
+        }
+    }
+
+    /// **Legt die Matrix auf die Karte `karte`** (fuer den Kartenweg, der
+    /// seine Matrizen selbst verteilt).
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub fn anlegen_auf(w: Gewichte<'_>, zeilen: usize, spalten: usize, karte: &Wegkarte) -> Result<Dauermatrix, String> {
+        let k = karte.karte;
+        let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        k.aktivieren()?;
+        let mut belegt: Vec<treiber::Zeiger> = Vec::new();
+        let mut neu = |daten: &[u8]| -> Result<treiber::Zeiger, String> {
+            let z = k.belegen(daten.len().max(2))?;
+            belegt.push(z);
+            k.hoch(z, daten)?;
+            Ok(z)
+        };
+        let ergebnis = match w {
+            Gewichte::Int8(g) => neu(bytes_i8(g)).map(|w| (Dauerart::Int8 { w }, g.len())),
+            Gewichte::Ternaer { muster, betraege } => neu(muster).and_then(|m| {
+                neu(bytes_i16(betraege)).map(|b| (Dauerart::Ternaer { muster: m, betraege: b }, muster.len() + betraege.len() * 2))
+            }),
+            Gewichte::Vierbit { codes, gitter } => neu(codes)
+                .and_then(|c| neu(gitter).map(|g| (Dauerart::Vierbit { codes: c, gitter: g }, codes.len() + gitter.len()))),
+        };
+        match ergebnis {
+            Ok((art, bytes)) => {
+                let index = verbund().karten.iter().position(|c| std::ptr::eq(c, k)).unwrap_or(0);
+                let mut buch = DAUERBYTES.lock().unwrap_or_else(|e| e.into_inner());
+                match buch.iter_mut().find(|(j, _)| *j == index) {
+                    Some((_, b)) => *b += bytes,
+                    None => buch.push((index, bytes)),
+                }
+                Ok(Dauermatrix { karte: k, art, zeilen, spalten, bytes })
+            }
+            Err(e) => {
+                for z in belegt {
+                    k.freigeben(z);
+                }
+                Err(format!("{}: {e}", k.name))
+            }
+        }
+    }
+
+    pub fn zeilen(&self) -> usize {
+        self.zeilen
+    }
+
+    pub fn spalten(&self) -> usize {
+        self.spalten
+    }
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+impl Drop for Dauermatrix {
+    fn drop(&mut self) {
+        let k = self.karte;
+        let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        if k.aktivieren().is_ok() {
+            match self.art {
+                Dauerart::Int8 { w } => k.freigeben(w),
+                Dauerart::Ternaer { muster, betraege } => {
+                    k.freigeben(muster);
+                    k.freigeben(betraege);
+                }
+                Dauerart::Vierbit { codes, gitter } => {
+                    k.freigeben(codes);
+                    k.freigeben(gitter);
+                }
+            }
+        }
+        if let Ok(mut buch) = DAUERBYTES.lock() {
+            if let Some(i) = verbund().karten.iter().position(|c| std::ptr::eq(c, k)) {
+                if let Some((_, b)) = buch.iter_mut().find(|(j, _)| *j == i) {
+                    *b = b.saturating_sub(self.bytes);
+                }
+            }
+        }
+    }
+}
+
+/// **Ein Auftrag an eine Dauermatrix**: eine Eingabe und je Zeile der
+/// Abstand fuer `umskalieren` (wie `abstaende` in [`stapel`]).
+pub struct Dauerauftrag<'a> {
+    pub matrix: &'a Dauermatrix,
+    pub x: &'a [i16],
+    pub abstaende: Vec<i8>,
+}
+
+/// **Rechnet Auftraege an Dauermatrizen**, je Karte gesammelt: Eingaben und
+/// Abstaende hinauf, alle Kerne starten, einmal warten, alles herunter. Die
+/// Ausgaben kommen in der Reihenfolge der Auftraege zurueck.
+static DAUER_AUFRUFE: AtomicUsize = AtomicUsize::new(0);
+static DAUER_NS: AtomicUsize = AtomicUsize::new(0);
+
+/// **Wie oft und wie lange die Dauermatrizen gerechnet haben**, Wanduhr
+/// samt Hinauf, Warten und Herunter: `(Aufrufe, Nanosekunden)`. Nur zum
+/// Messen, keine Zahl haengt daran.
+pub fn dauer_messung() -> (usize, usize) {
+    (DAUER_AUFRUFE.load(Ordering::Relaxed), DAUER_NS.load(Ordering::Relaxed))
+}
+
+pub fn dauer_rechnen(auftraege: &[Dauerauftrag<'_>]) -> Result<Vec<Vec<i16>>, String> {
+    let beginn = std::time::Instant::now();
+    let ergebnis = dauer_rechnen_ungemessen(auftraege);
+    DAUER_AUFRUFE.fetch_add(1, Ordering::Relaxed);
+    DAUER_NS.fetch_add(beginn.elapsed().as_nanos() as usize, Ordering::Relaxed);
+    ergebnis
+}
+
+fn dauer_rechnen_ungemessen(auftraege: &[Dauerauftrag<'_>]) -> Result<Vec<Vec<i16>>, String> {
+    #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+    {
+        let _ = auftraege;
+        Err("ohne Karte uebersetzt".into())
+    }
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    {
+        let mut aus: Vec<Vec<i16>> = auftraege.iter().map(|a| vec![0i16; a.matrix.zeilen]).collect();
+        let mut gruppen: Vec<(&'static treiber::Karte, Vec<usize>)> = Vec::new();
+        for (i, a) in auftraege.iter().enumerate() {
+            if a.x.len() != a.matrix.spalten || a.abstaende.len() != a.matrix.zeilen {
+                return Err(format!("Auftrag {i}: Eingabe oder Abstaende passen nicht zur Matrix"));
+            }
+            match gruppen.iter_mut().find(|(k, _)| std::ptr::eq(*k, a.matrix.karte)) {
+                Some((_, v)) => v.push(i),
+                None => gruppen.push((a.matrix.karte, vec![i])),
+            }
+        }
+        let mut ziele: Vec<Option<&mut Vec<i16>>> = aus.iter_mut().map(Some).collect();
+        let arbeit: Vec<Kartenarbeit<'_>> = gruppen
+            .into_iter()
+            .map(|(k, ii)| (k, ii.into_iter().map(|i| (i, ziele[i].take().expect("jeder Auftrag einmal"))).collect()))
+            .collect();
+        // ⚑ Eine Karte rechnet im eigenen Faden: Ein neuer Faden je Aufruf
+        //   kostete mehr als manche Runde.
+        let ergebnisse: Vec<Result<(), String>> = if arbeit.len() == 1 {
+            arbeit.into_iter().map(|(k, teile)| dauer_auf_karte(k, auftraege, teile)).collect()
+        } else {
+            std::thread::scope(|bereich| {
+                let laeufe: Vec<_> = arbeit
+                    .into_iter()
+                    .map(|(k, teile)| bereich.spawn(move || dauer_auf_karte(k, auftraege, teile)))
+                    .collect();
+                laeufe.into_iter().map(|l| l.join().unwrap_or_else(|_| Err("ein Faden der Karten brach ab".into()))).collect()
+            })
+        };
+        for e in ergebnisse {
+            e?;
+        }
+        GERECHNET.fetch_add(1, Ordering::Relaxed);
+        Ok(aus)
+    }
+}
+
+/// Die Auftraege einer Karte: je Auftrag seine Nummer und sein Ziel.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+type Kartenarbeit<'z> = (&'static treiber::Karte, Vec<(usize, &'z mut Vec<i16>)>);
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn dauer_auf_karte(
+    k: &treiber::Karte,
+    auftraege: &[Dauerauftrag<'_>],
+    teile: Vec<(usize, &mut Vec<i16>)>,
+) -> Result<(), String> {
+    // ⚑ **Ein Kernstart je Karte** (`myl_mv_sammel`, 2026-12-13): Die
+    //   Auftragstabelle, die Eingaben und die Abstaende liegen hintereinander
+    //   in einem Puffer und gehen mit einer Kopie hinauf; die Ausgaben kommen
+    //   mit einer herunter. Vorher ein Start je Matrix, beim Gemisch rund 27
+    //   je Runde.
+    let tabelle = ausgerichtet(teile.len() * Sammelauftrag::BYTES);
+    let mut lagen = Vec::with_capacity(teile.len());
+    let (mut gein, mut gaus) = (tabelle, 0usize);
+    for (i, _) in &teile {
+        let a = &auftraege[*i];
+        let x = gein;
+        gein += ausgerichtet(a.x.len() * 2);
+        let ab = gein;
+        gein += ausgerichtet(a.matrix.zeilen);
+        lagen.push((x, ab, gaus));
+        gaus += ausgerichtet(a.matrix.zeilen * 2);
+    }
+    let mut vorrat = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+    k.aktivieren()?;
+    let v = &mut *vorrat;
+    let pe = k.mindestens(&mut v.eingaben, gein)?;
+    let po = k.mindestens(&mut v.ausgaben, gaus)?;
+    let mut hinauf = vec![0u8; gein];
+    let mut block0 = 0usize;
+    for (n, ((i, _), (x, ab, o))) in teile.iter().zip(&lagen).enumerate() {
+        let a = &auftraege[*i];
+        hinauf[*x..*x + a.x.len() * 2].copy_from_slice(bytes_i16(a.x));
+        hinauf[*ab..*ab + a.abstaende.len()].copy_from_slice(bytes_i8(&a.abstaende));
+        let (art, w, hilf) = match a.matrix.art {
+            Dauerart::Int8 { w } => (0, w, 0),
+            Dauerart::Ternaer { muster, betraege } => (1, muster, betraege),
+            Dauerart::Vierbit { codes, gitter } => (2, codes, gitter),
+        };
+        let eintrag = Sammelauftrag {
+            w,
+            hilf,
+            x: pe + *x as u64,
+            abstaende: pe + *ab as u64,
+            aus: po + *o as u64,
+            zeilen: i32::try_from(a.matrix.zeilen).map_err(|_| "zu viele Zeilen".to_string())?,
+            spalten: i32::try_from(a.matrix.spalten).map_err(|_| "zu viele Spalten".to_string())?,
+            art,
+            block0: i32::try_from(block0).map_err(|_| "zu viele Fadengruppen".to_string())?,
+        };
+        eintrag.schreiben(&mut hinauf[n * Sammelauftrag::BYTES..(n + 1) * Sammelauftrag::BYTES]);
+        block0 += a.matrix.zeilen.div_ceil(treiber::sammel_zeilen(art, a.matrix.spalten));
+    }
+    k.hoch(pe, &hinauf)?;
+    k.starten_sammel(pe, teile.len(), block0)?;
+    k.warten()?;
+    let mut herunter = vec![0u8; gaus];
+    k.runter(&mut herunter, po)?;
+    for ((i, ziel), (_, _, lo)) in teile.into_iter().zip(&lagen) {
+        let n = auftraege[i].matrix.zeilen;
+        bytes_i16_mut(ziel).copy_from_slice(&herunter[*lo..*lo + n * 2]);
+        k.zeilen.fetch_add(n, Ordering::Relaxed);
+    }
+    k.teile.fetch_add(lagen.len(), Ordering::Relaxed);
+    Ok(())
+}
+
+/// **Ein Auftrag des Sammelkerns** (`MylAuftrag` in `kerne.cu`): Adressen auf
+/// der Karte, Masse, Art (0 int8, 1 ternaer, 2 vier Bit) und die erste
+/// Fadengruppe. Little-endian, 56 Byte, Felder in der Reihenfolge der
+/// Struktur ohne Polster.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sammelauftrag {
+    pub w: u64,
+    pub hilf: u64,
+    pub x: u64,
+    pub abstaende: u64,
+    pub aus: u64,
+    pub zeilen: i32,
+    pub spalten: i32,
+    pub art: i32,
+    pub block0: i32,
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+impl Sammelauftrag {
+    pub const BYTES: usize = 56;
+
+    pub fn schreiben(&self, ziel: &mut [u8]) {
+        for (n, v) in [self.w, self.hilf, self.x, self.abstaende, self.aus].iter().enumerate() {
+            ziel[8 * n..8 * n + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        for (n, v) in [self.zeilen, self.spalten, self.art, self.block0].iter().enumerate() {
+            ziel[40 + 4 * n..44 + 4 * n].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    pub fn lesen(q: &[u8]) -> Sammelauftrag {
+        let u = |n: usize| u64::from_le_bytes(q[8 * n..8 * n + 8].try_into().expect("8 Byte"));
+        let i = |n: usize| i32::from_le_bytes(q[40 + 4 * n..44 + 4 * n].try_into().expect("4 Byte"));
+        Sammelauftrag { w: u(0), hilf: u(1), x: u(2), abstaende: u(3), aus: u(4), zeilen: i(0), spalten: i(1), art: i(2), block0: i(3) }
+    }
+}
+
+// ── Der Zustand einer rekurrenten Ebene auf der Karte (Stufe 2b) ──────
+
+/// **Der Zustand einer rekurrenten Ebene dauerhaft auf einer Karte**
+/// (12.99i, Stufe 2b, 2026-12-13): alle Koepfe, je Kopf `sd * wd` Werte in
+/// int64, fortgeschrieben mit `myl_zustand_schritt`, Bit fuer Bit wie
+/// `zustandsschicht::schritte_fenster` mit einem Token.
+///
+/// ⛔️ **Solange sie lebt, gilt sie, und nicht die Kopie auf der CPU.** Wer
+/// sie haelt (der Zustandsspeicher der Laufzeit), holt den Stand mit
+/// [`Zustandskarte::herunter`] zurueck, bevor die CPU den Zustand liest
+/// oder schreibt, und verwirft sie dann.
+pub struct Zustandskarte {
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    karte: &'static treiber::Karte,
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    werte: treiber::Zeiger,
+    /// Das Faltungsfenster derselben Ebene, falls es auch hier liegt
+    /// ([`Zustandskarte::fenster_hinauf`]): Adresse und die Kanalbereiche
+    /// `(Anfang, Anzahl)` des ganzen Fensters, hintereinander hier abgelegt.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    fenster: Option<(treiber::Zeiger, Vec<(usize, usize)>)>,
+    koepfe: usize,
+    sd: usize,
+    wd: usize,
+}
+
+impl std::fmt::Debug for Zustandskarte {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Zustandskarte({} Koepfe zu {} x {})", self.koepfe, self.sd, self.wd)
+    }
+}
+
+impl Zustandskarte {
+    /// **Legt die Zustaende einer Ebene auf eine Karte.** `None`: keine Karte
+    /// darf rechnen (oder `MYL_GPU_ZUSTAND=0`, `MYL_GPU_AB=0`), oder die Masse
+    /// passen nicht zum Kern; `Some(Err)`: das Hochladen scheiterte.
+    pub fn anlegen(zustaende: &[crate::zustandsschicht::Zustand]) -> Option<Result<Zustandskarte, String>> {
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = zustaende;
+            None
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            let k = verbund().karten.iter().find(|k| k.darf_rechnen())?;
+            Self::anlegen_auf_karte(zustaende, k)
+        }
+    }
+
+    /// **Wie [`Zustandskarte::anlegen`], auf der Karte `karte`** (fuer den
+    /// Kartenweg zu zweit: jede Karte haelt ihre Koepfe).
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub fn anlegen_auf(zustaende: &[crate::zustandsschicht::Zustand], karte: &Wegkarte) -> Option<Result<Zustandskarte, String>> {
+        Self::anlegen_auf_karte(zustaende, karte.karte)
+    }
+
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    fn anlegen_auf_karte(
+        zustaende: &[crate::zustandsschicht::Zustand],
+        k: &'static treiber::Karte,
+    ) -> Option<Result<Zustandskarte, String>> {
+        {
+            if std::env::var("MYL_GPU_ZUSTAND").is_ok_and(|v| v.trim() == "0") || schwelle() == 0 {
+                return None;
+            }
+            let erster = zustaende.first()?;
+            let (sd, wd) = (erster.schluessel_dim, erster.wert_dim);
+            if wd == 0 || wd > 1024 || sd == 0 || zustaende.iter().any(|z| z.schluessel_dim != sd || z.wert_dim != wd) {
+                return None;
+            }
+            let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = k.aktivieren() {
+                return Some(Err(e));
+            }
+            let mut roh: Vec<u8> = Vec::with_capacity(zustaende.len() * sd * wd * 8);
+            for z in zustaende {
+                for w in z.werte() {
+                    roh.extend_from_slice(&w.to_le_bytes());
+                }
+            }
+            let werte = match k.belegen(roh.len()) {
+                Ok(z) => z,
+                Err(e) => return Some(Err(e)),
+            };
+            if let Err(e) = k.hoch(werte, &roh) {
+                k.freigeben(werte);
+                return Some(Err(e));
+            }
+            Some(Ok(Zustandskarte { karte: k, werte, fenster: None, koepfe: zustaende.len(), sd, wd }))
+        }
+    }
+
+    /// **Ein Schritt fuer ein Token**: `q` und `k` je Schluesselkopf (`sd`
+    /// Werte), `v` je Wertkopf (`wd`), `g` und `beta` je Wertkopf; Wertkopf
+    /// `h` liest den Schluesselkopf `h / faecher`. Rueckgabe wie eine Zeile
+    /// von `schritte_fenster`: die Ausgaben aller Koepfe hintereinander und
+    /// je Kopf seine Skala.
+    pub fn schritt(
+        &self,
+        q: &[i16],
+        k: &[i16],
+        v: &[i16],
+        g: &[i64],
+        beta: &[i16],
+        faecher: usize,
+    ) -> Result<(Vec<i16>, Vec<u8>), String> {
+        let (h, sd, wd) = (self.koepfe, self.sd, self.wd);
+        if faecher == 0 || h % faecher != 0 || q.len() != h / faecher * sd || k.len() != q.len() || v.len() != h * wd
+            || g.len() != h || beta.len() != h
+        {
+            return Err("die Eingaben passen nicht zum Zustand".into());
+        }
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            Err("ohne Karte uebersetzt".into())
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            zustand_schritt_auf(self.karte, self.werte, (h, sd, wd), q, k, v, g, beta, faecher)
+        }
+    }
+
+    /// **Holt den Stand zurueck** in die Zustaende der CPU (dieselbe Zahl
+    /// und Groesse wie beim Anlegen).
+    pub fn herunter(&self, zustaende: &mut [crate::zustandsschicht::Zustand]) -> Result<(), String> {
+        if zustaende.len() != self.koepfe
+            || zustaende.iter().any(|z| z.schluessel_dim != self.sd || z.wert_dim != self.wd)
+        {
+            return Err("die Zustaende passen nicht zur Karte".into());
+        }
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            Err("ohne Karte uebersetzt".into())
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            let n = self.sd * self.wd * 8;
+            let mut roh = vec![0u8; self.koepfe * n];
+            {
+                let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+                self.karte.aktivieren()?;
+                self.karte.runter(&mut roh, self.werte)?;
+            }
+            for (z, stueck) in zustaende.iter_mut().zip(roh.chunks_exact(n)) {
+                for (w, b) in z.werte_mut().iter_mut().zip(stueck.as_chunks::<8>().0) {
+                    *w = i64::from_le_bytes(*b);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// **Legt das Faltungsfenster der Ebene dazu** (fuer den Kartenweg); ab
+    /// da gilt auch das Fenster hier. Liegt es schon hier, geschieht nichts.
+    pub fn fenster_hinauf(&mut self, f: &crate::faltung::Faltungsfenster) -> Result<(), String> {
+        self.fenster_hinauf_bereiche(f, &[(0, f.kanaele)])
+    }
+
+    /// **Legt die Kanalbereiche `bereiche` des Fensters dazu**, hintereinander
+    /// (fuer den Kartenweg zu zweit: die Kanaele der eigenen Koepfe).
+    pub fn fenster_hinauf_bereiche(&mut self, f: &crate::faltung::Faltungsfenster, bereiche: &[(usize, usize)]) -> Result<(), String> {
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = (f, bereiche);
+            Err("ohne Karte uebersetzt".into())
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            if self.fenster.is_some() {
+                return Ok(());
+            }
+            let breite = crate::faltung::KERN - 1;
+            let mut roh: Vec<u8> = Vec::new();
+            for &(a, n) in bereiche {
+                if a + n > f.kanaele {
+                    return Err("ein Kanalbereich liegt ausserhalb des Fensters".into());
+                }
+                roh.extend_from_slice(bytes_i16(&f.werte()[a * breite..(a + n) * breite]));
+            }
+            let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            self.karte.aktivieren()?;
+            let z = self.karte.belegen(roh.len().max(2))?;
+            if let Err(e) = self.karte.hoch(z, &roh) {
+                self.karte.freigeben(z);
+                return Err(e);
+            }
+            self.fenster = Some((z, bereiche.to_vec()));
+            Ok(())
+        }
+    }
+
+    /// Wie viele Koepfe hier liegen.
+    pub fn koepfe(&self) -> usize {
+        self.koepfe
+    }
+
+    /// Ob das Faltungsfenster hier liegt.
+    pub fn hat_fenster(&self) -> bool {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            self.fenster.is_some()
+        }
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            false
+        }
+    }
+
+    /// **Holt das Faltungsfenster zurueck** und gibt es hier frei; der Zustand
+    /// bleibt. Ohne Fenster hier geschieht nichts.
+    pub fn fenster_herunter(&mut self, f: &mut crate::faltung::Faltungsfenster) -> Result<(), String> {
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = f;
+            Ok(())
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            let Some(z) = self.fenster.as_ref().map(|(z, _)| *z) else {
+                return Ok(());
+            };
+            self.fenster_lesen(f)?;
+            let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            self.karte.aktivieren()?;
+            self.karte.freigeben(z);
+            self.fenster = None;
+            Ok(())
+        }
+    }
+
+    /// **Liest das Faltungsfenster**, ohne es hier freizugeben (fuer einen
+    /// Klon). Ohne Fenster hier geschieht nichts.
+    pub fn fenster_lesen(&self, f: &mut crate::faltung::Faltungsfenster) -> Result<(), String> {
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = f;
+            Ok(())
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            let Some((z, bereiche)) = self.fenster.as_ref() else {
+                return Ok(());
+            };
+            let breite = crate::faltung::KERN - 1;
+            let n: usize = bereiche.iter().map(|&(_, n)| n).sum();
+            let mut roh = vec![0i16; n * breite];
+            {
+                let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+                self.karte.aktivieren()?;
+                self.karte.runter(bytes_i16_mut(&mut roh), *z)?;
+            }
+            let mut stelle = 0;
+            for &(a, n) in bereiche {
+                if a + n > f.kanaele {
+                    return Err("das Fenster passt nicht zur Karte".into());
+                }
+                f.werte_mut()[a * breite..(a + n) * breite].copy_from_slice(&roh[stelle..stelle + n * breite]);
+                stelle += n * breite;
+            }
+            Ok(())
+        }
+    }
+
+    /// **Die Adressen fuer den Kartenweg**: Zustand und (falls hier)
+    /// Fenster, auf der Karte [`Zustandskarte::wegkarte`].
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub fn wegadressen(&self) -> (u64, Option<u64>) {
+        (self.werte, self.fenster.as_ref().map(|(z, _)| *z))
+    }
+
+    /// Die Karte, auf der der Zustand liegt.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub fn wegkarte(&self) -> Wegkarte {
+        Wegkarte { karte: self.karte }
+    }
+}
+
+/// **Ein Zustandsschritt auf der Karte `k`** mit dem Zustand bei `werte`
+/// (`masse` = Koepfe, `sd`, `wd`); fuer [`Zustandskarte::schritt`] und die
+/// Selbstpruefung.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+#[allow(clippy::too_many_arguments)]
+fn zustand_schritt_auf(
+    k_: &treiber::Karte,
+    werte: treiber::Zeiger,
+    masse: (usize, usize, usize),
+    q: &[i16],
+    k: &[i16],
+    v: &[i16],
+    g: &[i64],
+    beta: &[i16],
+    faecher: usize,
+) -> Result<(Vec<i16>, Vec<u8>), String> {
+    use crate::zustandsschicht as zk;
+    let (h, sd, wd) = masse;
+
+        let lq = 0usize;
+        let lk = lq + ausgerichtet(q.len() * 2);
+        let lv = lk + ausgerichtet(k.len() * 2);
+        let lg = lv + ausgerichtet(v.len() * 2);
+        let lb = lg + ausgerichtet(g.len() * 8);
+        let gesamt = lb + ausgerichtet(beta.len() * 2);
+        let mut hinauf = vec![0u8; gesamt];
+        hinauf[lq..lq + q.len() * 2].copy_from_slice(bytes_i16(q));
+        hinauf[lk..lk + k.len() * 2].copy_from_slice(bytes_i16(k));
+        hinauf[lv..lv + v.len() * 2].copy_from_slice(bytes_i16(v));
+        for (i, w) in g.iter().enumerate() {
+            hinauf[lg + 8 * i..lg + 8 * i + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        hinauf[lb..lb + beta.len() * 2].copy_from_slice(bytes_i16(beta));
+        let la = ausgerichtet(h * wd * 2);
+        let gaus = la + ausgerichtet(h * 4);
+        let ganz = |n: u32| n as i32;
+        let mut vorrat = k_.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        k_.aktivieren()?;
+        let vr = &mut *vorrat;
+        let pe = k_.mindestens(&mut vr.eingaben, gesamt)?;
+        let po = k_.mindestens(&mut vr.ausgaben, gaus)?;
+        k_.hoch(pe, &hinauf)?;
+        let zahlen = [
+            i32::try_from(sd).map_err(|e| e.to_string())?,
+            i32::try_from(wd).map_err(|e| e.to_string())?,
+            i32::try_from(faecher).map_err(|e| e.to_string())?,
+            ganz(zk::ZERFALL_FRAC),
+            ganz(zk::ZUSTAND_FRAC + zk::NORM_FRAC - zk::INTERN_FRAC),
+            ganz(zk::INTERN_FRAC - zk::WERT_FRAC),
+            ganz(zk::WERT_FRAC),
+            ganz(zk::ZUSTAND_FRAC - zk::NORM_FRAC - zk::INTERN_FRAC),
+            ganz(zk::ZUSTAND_FRAC + zk::NORM_FRAC),
+        ];
+        let zeiger = [
+            werte,
+            pe + lq as u64,
+            pe + lk as u64,
+            pe + lv as u64,
+            pe + lg as u64,
+            pe + lb as u64,
+            po,
+            po + la as u64,
+        ];
+        // Bis zu vier Zeilengruppen je Spalte (`kerne.cu`); der C++-Nachbau
+        // rechnet mit einer, also sind beide Formen geprueft.
+        let gruppen_y = (1024 / wd.max(1)).clamp(1, 4) as u32;
+        k_.starten_allgemein(treiber::Allgemein::Zustandsschritt, &zeiger, &zahlen, (h as u32, 1), (wd as u32, gruppen_y))?;
+        k_.warten()?;
+        let mut herunter = vec![0u8; gaus];
+        k_.runter(&mut herunter, po)?;
+        let mut aus = vec![0i16; h * wd];
+        bytes_i16_mut(&mut aus).copy_from_slice(&herunter[..h * wd * 2]);
+        let fracs = (0..h)
+            .map(|i| {
+                let f = i32::from_le_bytes(herunter[la + 4 * i..la + 4 * i + 4].try_into().expect("4 Byte"));
+                u8::try_from(f).map_err(|_| format!("Kopf {i}: Skala {f} ausserhalb"))
+            })
+            .collect::<Result<Vec<u8>, String>>()?;
+        Ok((aus, fracs))
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+impl Drop for Zustandskarte {
+    fn drop(&mut self) {
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        if self.karte.aktivieren().is_ok() {
+            self.karte.freigeben(self.werte);
+            if let Some((z, _)) = self.fenster.as_ref() {
+                self.karte.freigeben(*z);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod proben {
     use super::*;
@@ -878,7 +1979,11 @@ mod proben {
     #[test]
     fn jede_gefundene_karte_besteht_die_selbstpruefung() {
         let v = verbund();
-        let gescheitert: Vec<&String> = v.gruende.iter().filter(|g| g.contains("Selbstpruefung")).collect();
+        // 📌 Auch eine Karte, deren Kerne nicht uebersetzen (2026-12-13:
+        //   `__int128` ohne `--device-int128`), faellt sonst still heraus,
+        //   und die Probe war gruen, obwohl keine Karte etwas prueft.
+        let gescheitert: Vec<&String> =
+            v.gruende.iter().filter(|g| g.contains("Selbstpruefung") || g.contains("uebersetzbar")).collect();
         assert!(gescheitert.is_empty(), "{gescheitert:?}");
         if v.karten.is_empty() {
             eprintln!("ohne Karte nichts geprueft: {}", nicht_verfuegbar_weil().unwrap_or_default());

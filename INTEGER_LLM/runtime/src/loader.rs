@@ -236,6 +236,59 @@ pub struct LmHead {
     pub shifts: Vec<u8>,   // ein Zweierpotenz-Shift je Zeile
     /// Die Drehung der Eingabe, wie bei [`crate::model::QTensor::drehung`].
     pub drehung: Option<std::sync::Arc<crate::model::Drehung>>,
+    /// Der Kopf auf den Karten ([`LmHead::auf_karte`]), samt Anfang und
+    /// Laenge des Abbilds, aus dem er geladen wurde.
+    karte: std::sync::OnceLock<Option<(usize, usize, integer_llm_kernels::ressourcen::karten::Kopfkarte)>>,
+    /// Nach einem Fehler der Karte rechnet dieser Kopf auf der CPU weiter.
+    karte_aus: std::sync::atomic::AtomicBool,
+}
+
+impl LmHead {
+    /// **Der Kopf auf den Karten, falls er dort gelten darf** (12.99i,
+    /// Stufe 1, 2026-12-13).
+    ///
+    /// ⛔️ **Nur ein unveraenderter Kopf.** Angelegt wird er aus dem lesend
+    /// geoeffneten Abbild der Artefaktdatei und gilt nur, solange `data`
+    /// genau dieses Abbild ist. Jeder Schreibzugriff (das Training setzt
+    /// Kopfzeilen) laeuft ueber `DerefMut` von [`Kopfdaten`] und macht aus
+    /// dem Abbild eine eigene Kopie; ab da passt der Vergleich nicht mehr,
+    /// und der Kopf rechnet auf der CPU. Eine veraltete Kopie auf der Karte
+    /// rechnet so nie: Ein ehrlicher Miner bekaeme sonst andere Logits als
+    /// sein Zwilling.
+    pub fn auf_karte(&self) -> Option<&integer_llm_kernels::ressourcen::karten::Kopfkarte> {
+        use std::sync::atomic::Ordering;
+        let Kopfdaten::Abbild(abbild) = &self.data else {
+            return None;
+        };
+        if self.karte_aus.load(Ordering::Relaxed) || self.shape.len() != 2 {
+            return None;
+        }
+        let (anfang, laenge, karte) = self
+            .karte
+            .get_or_init(|| {
+                let (zeilen, spalten) = (self.shape[0], self.shape[1]);
+                match integer_llm_kernels::ressourcen::karten::Kopfkarte::anlegen(&self.data, &self.shifts, zeilen, spalten) {
+                    None => None,
+                    Some(Ok(k)) => {
+                        eprintln!("Grafikkarte: der Kopf ({zeilen} x {spalten}) liegt auf {} Karten", k.karten());
+                        Some((abbild.as_ptr() as usize, abbild.len(), k))
+                    }
+                    Some(Err(e)) => {
+                        eprintln!("⚠️ Grafikkarte: der Kopf bleibt auf der CPU: {e}");
+                        None
+                    }
+                }
+            })
+            .as_ref()?;
+        (*anfang == abbild.as_ptr() as usize && *laenge == abbild.len()).then_some(karte)
+    }
+
+    /// Schaltet die Karte fuer diesen Kopf ab, nach einem Fehler.
+    pub fn karte_abschalten(&self, grund: &str) {
+        if !self.karte_aus.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("⚠️ Grafikkarte: der Kopf rechnet ab jetzt auf der CPU: {grund}");
+        }
+    }
 }
 
 /// Die Werte des int16-Kopfs: ein Abbild der Artefaktdatei, oder eine
@@ -1344,6 +1397,8 @@ fn eintrag_laden(
                 shape: entry.shape,
                 shifts: shift_bytes,
                 drehung: None,
+                karte: Default::default(),
+                karte_aus: Default::default(),
             }),
         });
     }
@@ -1460,6 +1515,7 @@ fn eintrag_laden(
         shape: entry.shape,
         shifts,
         drehung: None,
+        karte: Default::default(),
     };
     Ok(Geladen::Gewicht(name, LoadedWeight {
         tensor,
@@ -1608,6 +1664,8 @@ fn ternaer_laden(artifact_dir: &Path, name: String, entry: WeightManifestEntry, 
             shape: entry.shape,
             shifts,
             drehung,
+            karte: Default::default(),
+            karte_aus: Default::default(),
         }));
     }
     Ok(Geladen::Gewicht(name, LoadedWeight {
@@ -1616,6 +1674,7 @@ fn ternaer_laden(artifact_dir: &Path, name: String, entry: WeightManifestEntry, 
             shape: entry.shape,
             shifts,
             drehung,
+            karte: Default::default(),
         },
         original_name: entry.original_name,
         scale: entry.scale,
@@ -1680,6 +1739,7 @@ fn vierbit_laden(artifact_dir: &Path, name: String, entry: WeightManifestEntry, 
             shape: entry.shape,
             shifts,
             drehung,
+            karte: Default::default(),
         },
         original_name: entry.original_name,
         scale: entry.scale,
@@ -1808,6 +1868,8 @@ fn platzhalter(name: String, entry: WeightManifestEntry) -> Geladen {
             shape: entry.shape,
             shifts: vec![0; zeilen],
             drehung: None,
+            karte: Default::default(),
+            karte_aus: Default::default(),
         });
     }
     let tensor = QTensor {
@@ -1815,6 +1877,7 @@ fn platzhalter(name: String, entry: WeightManifestEntry) -> Geladen {
         shape: entry.shape,
         shifts: vec![0; zeilen],
         drehung: None,
+        karte: Default::default(),
     };
     Geladen::Gewicht(name, LoadedWeight { tensor, original_name: entry.original_name, scale: entry.scale })
 }
@@ -2875,6 +2938,8 @@ pub fn build_model(
         })
     });
     let model = IntegerModel {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        kartenweg: Default::default(),
         vierstrom,
         zustandstor_sigmoid: dims.zustandstor == "sigmoid",
         zustandsmasse,
@@ -3670,6 +3735,7 @@ mod tests {
             shape: vec![zeilen, spalten],
             shifts: vec![0u8; zeilen],
             drehung: None,
+            karte: Default::default(),
         };
         // Richtig: q [16,10], k/v [8,10], o [10,16].
         assert!(pruefe_projektionsformen(

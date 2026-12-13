@@ -498,7 +498,14 @@ fn rechenwerke_suchen() -> Vec<Rechenwerk> {
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
             .filter(|n| n.contains(':'));
-        let gesamt: Option<u64> = lies("mem_info_vram_total").and_then(|s| s.parse().ok());
+        // ⚑ **Das Ganze ebenso** (2026-12-13, Miettag auf Entity): AMD
+        // schreibt es in `sysfs`, NVIDIA nur ueber `nvidia-smi`. 📌 Bis dahin
+        // stand bei jeder NVIDIA-Karte „nicht erkannt“; geplant wurde mit dem
+        // Freien, die Anzeige war falsch.
+        let gesamt: Option<u64> = lies("mem_info_vram_total").and_then(|s| s.parse().ok()).or_else(|| match rueckseite {
+            Some(Rueckseite::Cuda) => nvidia_zeile(&mut nvidia, pci.as_deref()).map(|z| z.gesamt_bytes),
+            _ => None,
+        });
         // ⚑ **Das Freie kommt, woher es kommt:** AMD schreibt das Belegte
         // in `sysfs`, NVIDIA nennt das Freie nur ueber sein Werkzeug.
         let frei = match rueckseite {
@@ -616,6 +623,7 @@ const PCI_NAMENSLISTEN: [&str; 3] = ["/usr/share/hwdata/pci.ids", "/usr/share/mi
 struct NvidiaZeile {
     pci: String,
     frei_bytes: u64,
+    gesamt_bytes: u64,
     name: String,
 }
 
@@ -625,7 +633,7 @@ fn nvidia_zeile<'a>(liste: &'a mut Option<Vec<NvidiaZeile>>, pci: Option<&str>) 
     let liste = liste.get_or_insert_with(|| {
         befehl(
             "nvidia-smi",
-            &["--query-gpu=pci.bus_id,memory.free,name", "--format=csv,noheader,nounits"],
+            &["--query-gpu=pci.bus_id,memory.free,memory.total,name", "--format=csv,noheader,nounits"],
         )
         .map(|t| nvidia_smi_lesen(&t))
         .unwrap_or_default()
@@ -634,8 +642,8 @@ fn nvidia_zeile<'a>(liste: &'a mut Option<Vec<NvidiaZeile>>, pci: Option<&str>) 
     liste.iter().find(|z| z.pci == p)
 }
 
-/// **Adresse, Freies und Name je Karte aus `nvidia-smi`**, Zeilen der Form
-/// `00000000:3B:00.0, 23104, NVIDIA GeForce RTX 4090` (MiB).
+/// **Adresse, Freies, Ganzes und Name je Karte aus `nvidia-smi`**, Zeilen
+/// der Form `00000000:3B:00.0, 23104, 24564, NVIDIA GeForce RTX 4090` (MiB).
 ///
 /// ⚑ **Eine Zeile, die nicht passt, faellt weg**, statt eine Karte mit
 /// geratenem Wert zu liefern. Der Name steht zuletzt, damit ein Komma
@@ -644,11 +652,12 @@ fn nvidia_zeile<'a>(liste: &'a mut Option<Vec<NvidiaZeile>>, pci: Option<&str>) 
 fn nvidia_smi_lesen(text: &str) -> Vec<NvidiaZeile> {
     text.lines()
         .filter_map(|z| {
-            let mut teile = z.splitn(3, ',');
+            let mut teile = z.splitn(4, ',');
             let pci = pci_einheitlich(teile.next()?.trim());
-            let mib: u64 = teile.next()?.trim().parse().ok()?;
+            let frei: u64 = teile.next()?.trim().parse().ok()?;
+            let gesamt: u64 = teile.next()?.trim().parse().ok()?;
             let name = teile.next()?.trim().to_string();
-            Some(NvidiaZeile { pci, frei_bytes: mib.checked_mul(MIB)?, name })
+            Some(NvidiaZeile { pci, frei_bytes: frei.checked_mul(MIB)?, gesamt_bytes: gesamt.checked_mul(MIB)?, name })
         })
         .collect()
 }
@@ -929,14 +938,15 @@ mod proben {
     /// verschieden**, und verglichen wird erst nach der Angleichung.
     #[test]
     fn das_freie_einer_nvidia_karte_findet_ihre_adresse() {
-        let text = "00000000:3B:00.0, 23104, NVIDIA GeForce RTX 4090\n00000000:5E:00.0, 100, NVIDIA RTX A6000, Rev. 2\nkaputt\n";
+        let text = "00000000:3B:00.0, 23104, 24564, NVIDIA GeForce RTX 4090\n00000000:5E:00.0, 100, 49140, NVIDIA RTX A6000, Rev. 2\n00000000:0C:00.0, 22000, NVIDIA alt ohne Ganzes\nkaputt\n";
         let liste = nvidia_smi_lesen(text);
-        let kurz: Vec<(String, u64, String)> = liste.into_iter().map(|z| (z.pci, z.frei_bytes, z.name)).collect();
+        let kurz: Vec<(String, u64, u64, String)> =
+            liste.into_iter().map(|z| (z.pci, z.frei_bytes, z.gesamt_bytes, z.name)).collect();
         assert_eq!(
             kurz,
             vec![
-                ("0000:3b:00.0".to_string(), 23104 * MIB, "NVIDIA GeForce RTX 4090".to_string()),
-                ("0000:5e:00.0".to_string(), 100 * MIB, "NVIDIA RTX A6000, Rev. 2".to_string()),
+                ("0000:3b:00.0".to_string(), 23104 * MIB, 24564 * MIB, "NVIDIA GeForce RTX 4090".to_string()),
+                ("0000:5e:00.0".to_string(), 100 * MIB, 49140 * MIB, "NVIDIA RTX A6000, Rev. 2".to_string()),
             ],
             "der Name steht zuletzt, auch mit Komma"
         );

@@ -59,7 +59,20 @@ fn main() {
     let ids = tokenizer.encode(prompt);
     let mut cache = KVCache::new(model.num_layers, model.num_kv_heads);
 
-    // Prefill: alle Prompt-Tokens, Zeitmessung ohne Ladung.
+    // Prefill: alle Prompt-Tokens, Zeitmessung ohne Ladung. Mit
+    // `MYL_KARTENWEG_VORAB` entsteht der Kartenweg vorher (sonst beim ersten
+    // Token, in der Zeit des Decodes); mit `MYL_GPU_VORAB` gehen alle
+    // Matrizen vorher auf die Karten (ohne Kartenweg).
+    if std::env::var_os("MYL_KARTENWEG_VORAB").is_some() {
+        let beginn = Instant::now();
+        let da = model.kartenweg_bereit();
+        println!("kartenweg {da} in {:.1} s", beginn.elapsed().as_secs_f64());
+    }
+    if std::env::var_os("MYL_GPU_VORAB").is_some() {
+        let beginn = Instant::now();
+        let (gelegt, alle) = model.alle_auf_karten();
+        println!("auf_karten {gelegt} von {alle} in {:.1} s", beginn.elapsed().as_secs_f64());
+    }
     let t0 = Instant::now();
     let letzte = ids.len().saturating_sub(1);
     model.vorbereiten_stapel(&ids[..letzte], 0, &mut cache);
@@ -130,6 +143,8 @@ fn main() {
     // gehoert nicht unter die Ueberschrift `metal`.
     println!("metal_buendel {}", integer_llm_kernels::ressourcen::metal::gerechnet());
     println!("karten_buendel {}", integer_llm_kernels::ressourcen::karten::gerechnet());
+    let (dauer_aufrufe, dauer_ns) = integer_llm_kernels::ressourcen::karten::dauer_messung();
+    println!("dauer_aufrufe {dauer_aufrufe} dauer_ms {:.1}", dauer_ns as f64 / 1e6);
     // ⚑ **Und je Karte** (2026-10-14, fuer eine Maschine mit mehreren
     // Karten): Der Gesamtzaehler saehe auch dann gut aus, wenn nur eine
     // von sechs Karten je etwas bekommen haette.

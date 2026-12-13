@@ -22,6 +22,7 @@
 
 | Modell | Datensatz | Positionen | ganzzahlig | Gleitkomma | Abstand | Quelle |
 |---|---|---|---|---|---|---|
+| crow-27b-int8 | wikitext-2-raw-v1 (Testsplit) | 5398 | 11,24 | 11,19 | 0,44 % | `perplexity_comparison_crow-27b-int8.json` |
 | jay-8b-int8 | wikitext-2-raw-v1 (Testsplit) | 435 | 13,27 | 12,79 | 3,75 % | `perplexity_comparison_myelith-8b.json` |
 | magpie-30b-a3b-int8 | wikitext-2-raw-v1 (Testsplit) | 435 | 10,42 | 10,48 | -0,59 % | `perplexity_comparison_myelith-30b-a3b.json` |
 | pigeon-4b-int8 | wikitext-2-raw-v1 (Testsplit) | 435 | 19,95 | 19,63 | 1,65 % | `perplexity_comparison_myelith-4b.json` |

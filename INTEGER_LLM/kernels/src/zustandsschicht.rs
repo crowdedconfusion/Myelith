@@ -250,6 +250,12 @@ impl Zustand {
     ///
     /// ⚑ **Null und nicht etwas Kleines.** Ein Anfangswert ungleich null
     /// waere eine Annahme ueber den Kontext, den es noch nicht gibt.
+    /// Die Werte zum Ueberschreiben (Rueckweg von der Karte).
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn werte_mut(&mut self) -> &mut [i64] {
+        &mut self.werte
+    }
+
     pub fn leer(schluessel_dim: usize, wert_dim: usize) -> Self {
         Self { schluessel_dim, wert_dim, werte: vec![0; schluessel_dim * wert_dim] }
     }

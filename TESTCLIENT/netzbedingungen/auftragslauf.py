@@ -94,8 +94,11 @@ POD_HEX = "71" * 32
 # Die Woerter des Zahlers: ein Pruefvektor aus BIP-39, im Test bekannt.
 ZAHLER_WOERTER = "legal winner thank year wave sausage worth useful legal winner thank yellow"
 SCHLUESSELKOPF = "# Myelith-Konsensschluessel (BLS12-381). GEHEIM. Nicht weitergeben."
-# Jeder Miner hinterlegt 0,5 MYL; ohne Einsatz schlachtet ein Urteil nichts.
-EINSATZ = 500_000
+# Jeder Miner hinterlegt S_min des Testnetzes (g/p², 0,5 MYL / 0,05², also
+# 200 MYL; seit 2026-12-13, vorher 0,5 MYL). Ohne Einsatz schlachtet ein Urteil
+# nichts, und seit der Einsatzsperre (2026-12-09) kommt unter dem
+# Mindesteinsatz niemand in einen Pod. Der Probehahn des Testnetzes deckt ihn.
+EINSATZ = 200_000_000
 # Dreizehn Miner: zwei Pods zu je vier Positionen und zwei Reserven, dazu
 # eine Reserve mehr. Jeder sagt alle Ebenen samt Kopf zu (40 und 4); die
 # Zeit je Ebene liegt beim Zehnfachen des Gemessenen (rund 2,5 ms je Ebene

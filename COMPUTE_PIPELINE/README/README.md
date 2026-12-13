@@ -1,6 +1,6 @@
 # COMPUTE_PIPELINE: das Rechnen im Netz (`myl-pod`, `myl-dispatcher`)
 
-> **Version:** 0.86.3 (`myl-pod` 0.77.3, `myl-dispatcher` 0.11.4)
+> **Version:** 0.86.4 (`myl-pod` 0.77.3, `myl-dispatcher` 0.11.5)
 > **Datum:** 2026-12-09
 > **Status:** In Gebrauch: der Shard (`myl-shard`) rechnet seinen
 > Ebenenbereich, ein Koordinator schickt mehrere Sitzungen zugleich durch
@@ -104,6 +104,13 @@ COMPUTE_PIPELINE/
 ```
 
 ## Changelog
+
+### v0.86.4 (2026-12-13, `myl-dispatcher` 0.11.5): Der ganze Speicher einer NVIDIA-Karte
+
+- 📌 **Befund vom Miettag auf Entity (Block D):** Unter Linux stand bei jeder NVIDIA-Karte im Plan „nicht erkannt“ für den Speicher. `erhebung.rs` las das Ganze nur aus `sysfs` (`mem_info_vram_total`), das schreibt nur AMD. Geplant wurde mit dem Freien (aus `nvidia-smi`), also ohne Folge für die Belegung, aber die Anzeige war falsch.
+- Jetzt fragt die Erhebung `nvidia-smi` auch nach `memory.total` (`NvidiaZeile::gesamt_bytes`); bei CUDA kommt das Ganze von dort, wenn `sysfs` nichts hat. Auf Entity: „22,5 GiB, frei 22,1 GiB“ je RTX 3090 Ti.
+- Probe `das_freie_einer_nvidia_karte_findet_ihre_adresse` liest jetzt vier Felder; eine Zeile ohne das Ganze fällt weg statt mit geratenem Wert. Gegenprobe: das Ganze aus dem Freien gelesen, rot. Clippy `-D warnings` sauber, 50 Tests grün.
+- ⚑ Fassung noch nicht gehoben (wie bei SHARED_TYPES, NODE, TESTCLIENT vom selben Tag); kommt mit dem nächsten Commit.
 
 ### v0.86.3 (2026-12-09): `serde` 1.0.230 (`myl-dispatcher` 0.11.4, `myl-pod` 0.77.3)
 

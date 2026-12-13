@@ -428,6 +428,27 @@ pub struct QTensor {
     /// Die Drehung der Eingabe, falls die Gewichte gedreht gespeichert
     /// sind ([`Drehung`]); sonst `None`.
     pub drehung: Option<std::sync::Arc<Drehung>>,
+    /// Dieselbe Matrix dauerhaft auf einer Karte ([`QTensor::auf_karte`]).
+    /// Klone teilen sich den Platz, also eine Kopie auf der Karte.
+    pub karte: Kartenplatz,
+}
+
+/// **Der Platz einer Matrix auf einer Karte** (12.99i, Stufe 2a): einmal
+/// angelegt, gebunden an genau die `Gewichtsdaten`, aus denen sie entstand.
+#[derive(Clone, Default)]
+pub struct Kartenplatz(
+    std::sync::Arc<
+        std::sync::OnceLock<Option<(std::sync::Weak<Gewichtsdaten>, integer_llm_kernels::ressourcen::karten::Dauermatrix)>>,
+    >,
+);
+
+impl std::fmt::Debug for Kartenplatz {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.get() {
+            Some(Some((_, m))) => write!(f, "Kartenplatz({m:?})"),
+            _ => write!(f, "Kartenplatz(leer)"),
+        }
+    }
 }
 
 /// **Die Drehung der Eingabe einer gedrehten Projektion.**
@@ -465,6 +486,60 @@ impl Drehung {
 }
 
 impl QTensor {
+    /// **Dieselbe Matrix dauerhaft auf einer Karte, falls sie dort gelten
+    /// darf** (12.99i, Stufe 2a, 2026-12-13), sonst `None`.
+    ///
+    /// ⛔️ **Nur Gewichte aus der Artefaktdatei** (int8 als Abbild, ternaer
+    /// und vier Bit, die der Lader nur aus Dateien baut), und **nur genau
+    /// diese**: Die Kopie ist an die `Gewichtsdaten` gebunden, aus denen sie
+    /// entstand (`Weak`). Hinter dem `Arc` sind sie unveraenderlich; wer
+    /// Gewichte aendert (das Training), ersetzt den ganzen `Arc`, und ab da
+    /// passt der Vergleich nicht mehr: Die Matrix rechnet auf der CPU. Solange
+    /// der `Weak` lebt, kann an derselben Adresse kein anderes Objekt
+    /// entstehen. Dieselbe Regel wie beim Kopf (`LmHead::auf_karte`): keine
+    /// veraltete Kopie auf der Karte.
+    pub fn auf_karte(&self) -> Option<&integer_llm_kernels::ressourcen::karten::Dauermatrix> {
+        use integer_llm_kernels::ressourcen::karten::{Dauermatrix, Gewichte};
+        if self.shape.len() != 2 {
+            return None;
+        }
+        // ⚑ Besitzt ein Kartenweg die Matrizen, legt der Tensor keine eigene
+        //   Kopie an (sonst laege das Modell doppelt auf der Karte).
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        if crate::kartenweg::KARTENWEG_AKTIV.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let aus_der_datei = match &*self.data {
+            Gewichtsdaten::Abbild(_) => true,
+            Gewichtsdaten::Ternaer(t) => matches!(t.muster, Gewichtsdaten::Abbild(_)),
+            Gewichtsdaten::Vierbit(v) => matches!(v.codes, Gewichtsdaten::Abbild(_)),
+            Gewichtsdaten::Speicher(_) | Gewichtsdaten::Fehlt => false,
+        };
+        if !aus_der_datei {
+            return None;
+        }
+        let (gebunden, matrix) = self
+            .karte
+            .0
+            .get_or_init(|| {
+                let (zeilen, spalten) = (self.shape[0], self.shape[1]);
+                let w = match self.matrix() {
+                    integer_llm_kernels::linear::Gewichtsmatrix::Int8(w) => Gewichte::Int8(w),
+                    integer_llm_kernels::linear::Gewichtsmatrix::Ternaer(t) => Gewichte::Ternaer { muster: t.muster(), betraege: t.betraege() },
+                    integer_llm_kernels::linear::Gewichtsmatrix::Vierbit(v) => Gewichte::Vierbit { codes: v.codes(), gitter: v.gitter() },
+                };
+                match Dauermatrix::anlegen(w, zeilen, spalten)? {
+                    Ok(m) => Some((std::sync::Arc::downgrade(&self.data), m)),
+                    Err(e) => {
+                        eprintln!("⚠️ Grafikkarte: eine Matrix ({zeilen} x {spalten}) bleibt auf der CPU: {e}");
+                        None
+                    }
+                }
+            })
+            .as_ref()?;
+        gebunden.upgrade().is_some_and(|d| std::sync::Arc::ptr_eq(&d, &self.data)).then_some(matrix)
+    }
+
     /// Aus Bytes im Heap. Für Tests und für kleine Tensoren.
     pub fn aus_speicher(data: Vec<i8>, shape: Vec<usize>, shifts: Vec<u8>) -> Self {
         QTensor {
@@ -472,6 +547,7 @@ impl QTensor {
             shape,
             shifts,
             drehung: None,
+            karte: Default::default(),
         }
     }
 
@@ -717,6 +793,11 @@ pub const VORHERSAGE_MESSBREITE: usize = 32;
 /// Vor allem: Zwei `Option`-Felder ließen den Zustand „beides" und den
 /// Zustand „keines" zu. Beides wäre ein Ladefehler, den erst der
 /// Forward-Pass bemerkt.
+// ⚑ Ein `Feedforward` je Ebene, rund vierzig je Modell: Der Unterschied der
+//   Varianten (seit dem Kartenplatz je `QTensor`, 2026-12-13) kostet ein paar
+//   Kilobyte; eine `Box` um `MoeLayer` kostete an jeder Stelle, die ihn baut
+//   oder zerlegt, eine Umstellung ohne Nutzen.
+#[allow(clippy::large_enum_variant)]
 pub enum Feedforward {
     /// Gate, Up, Down wie in Qwen2.5 und in jeder dichten Layer.
     Dense(DenseMlp),
@@ -1249,6 +1330,10 @@ pub struct IntegerModel {
     /// [`IntegerModel::forward_token`] und die Vorbereitung ueber
     /// [`vierstrom`]; die Wege, die einen einzigen Residualstrom voraussetzen
     /// (Stufen der Pipeline, Training, Mitschnitte), brechen ab.
+    /// **Der Kartenweg** (12.99i, Stufe 2b): beim ersten Token gebaut,
+    /// `None`, wenn das Modell ihn nicht gehen kann.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub kartenweg: std::sync::OnceLock<Option<crate::kartenweg::Kartenweg>>,
     pub vierstrom: Option<Box<vierstrom::Vierstrom>>,
 }
 
@@ -1409,7 +1494,22 @@ impl IntegerModel {
             return self.vierstrom_token(token_id, pos, cache);
         }
         let cfg = &self.config;
-        let hidden = self.durch_die_ebenen(token_id, pos, cache);
+        // ⚑ **Der Kartenweg** (12.99i, Stufe 2b): ein Token ganz auf einer
+        //   Karte, ein Abgleich; `None` heisst, der Token rechnet wie bisher.
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        let auf_der_karte = self
+            .kartenweg
+            .get_or_init(|| crate::kartenweg::Kartenweg::bauen(self))
+            .as_ref()
+            .and_then(|weg| weg.token(self, &self.embed_token(token_id), pos, cache, self.wegkopf()));
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        let auf_der_karte: Option<(Vec<i16>, Option<Vec<i32>>)> = None;
+        let hidden = match auf_der_karte {
+            // Der Kopf rechnete schon im Strom des Kartenwegs.
+            Some((_, Some(logits))) => return logits,
+            Some((h, None)) => h,
+            None => self.durch_die_ebenen(token_id, pos, cache),
+        };
 
         // 3. Final RMSNorm (int16 -> int16 auf der kalibrierten
         //    final-norm-Skala; LUT-gestuetzt, divisionsfrei).
@@ -2260,6 +2360,61 @@ impl IntegerModel {
 
     /// Embedding-Lookup: liefert das erste Residualstrom-Segment auf der
     /// Eingangsskala von Layer 0 (`layers[0].scales.residual_in_frac`).
+    /// **Legt alle Gewichtsmatrizen der Ebenen auf die Karten** (12.99i,
+    /// 2026-12-13), statt jede erst bei ihrem ersten Gebrauch. Sonst laedt
+    /// ein Experte mitten im Decode hoch, wenn er das erste Mal gewaehlt wird.
+    /// Rueckgabe: `(auf einer Karte, alle)`. Ohne Karte geschieht nichts.
+    pub fn alle_auf_karten(&self) -> (usize, usize) {
+        let mut matrizen: Vec<&QTensor> = Vec::new();
+        for l in &self.layers {
+            match &l.mischer {
+                Mischer::Achtsamkeit(a) => matrizen.extend([&a.q_proj, &a.k_proj, &a.v_proj, &a.o_proj]),
+                Mischer::Zustand(z) => {
+                    matrizen.extend([&z.in_proj_qkv, &z.in_proj_z, &z.in_proj_b, &z.in_proj_a, &z.out_proj])
+                }
+            }
+            match &l.ffn {
+                Feedforward::Dense(m) => matrizen.extend([&m.gate_proj, &m.up_proj, &m.down_proj]),
+                Feedforward::Moe(moe) => {
+                    matrizen.push(&moe.router);
+                    for e in &moe.experts {
+                        matrizen.extend([&e.gate_proj, &e.up_proj, &e.down_proj]);
+                    }
+                    if let Some(g) = &moe.geteilter_experte {
+                        matrizen.extend([&g.mlp.gate_proj, &g.mlp.up_proj, &g.mlp.down_proj]);
+                    }
+                }
+            }
+        }
+        let gelegt = matrizen.iter().filter(|t| t.auf_karte().is_some()).count();
+        (gelegt, matrizen.len())
+    }
+
+    /// Der Kopf fuer den Strom des Kartenwegs: nur der int16-Kopf auf den
+    /// Karten, ungedreht, mit dem Zusatz wie in `logits_stapel_aus_normierten`.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    fn wegkopf(&self) -> Option<crate::kartenweg::Wegkopf<'_>> {
+        let lmh = self.lm_head_int16.as_ref()?;
+        if lmh.drehung.is_some() || matches!(lmh.data, crate::loader::Kopfdaten::Ternaer(_)) {
+            return None;
+        }
+        let zusatz = self.final_norm_frac as i32 - self.config.logit_frac_bits as i32;
+        Some((lmh.auf_karte()?, zusatz))
+    }
+
+    /// **Baut den Kartenweg jetzt** (sonst beim ersten Token), damit er seine
+    /// Matrizen auf leere Karten legt; `true`, wenn es ihn gibt.
+    pub fn kartenweg_bereit(&self) -> bool {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            self.kartenweg.get_or_init(|| crate::kartenweg::Kartenweg::bauen(self)).is_some()
+        }
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            false
+        }
+    }
+
     pub fn embed_token(&self, token_id: usize) -> Vec<i16> {
         let first_residual_frac = &self.layers[0].scales.residual_in_frac;
         let emb = self.embedding_table.row(token_id);
@@ -2423,6 +2578,16 @@ impl IntegerModel {
                     let acc = m.zeile_mal_mit(row, &es[b]);
                     kappen(rescale_i64(acc, lmh.shifts[row] + gedrehte[b].1, logit_frac))
                 });
+            }
+            // ⚑ **Auf den Karten, wenn der Kopf dort gilt** (12.99i, Stufe 1,
+            //   2026-12-13): dieselbe Rechnung je Zeile, exakte Summe,
+            //   umskalieren, kappen; `LmHead::auf_karte` sagt, wann.
+            if let Some(karte) = lmh.auf_karte() {
+                let zusatz = self.final_norm_frac as i32 - logit_frac as i32;
+                match normen.iter().map(|&normed| karte.rechnen(normed, zusatz)).collect::<Result<Vec<_>, _>>() {
+                    Ok(alle) => return alle,
+                    Err(e) => lmh.karte_abschalten(&e),
+                }
             }
             let werte: &[i16] = &lmh.data;
             kopfzeilen(self.vocab_size, normen.len(), faeden, |row, b| {
@@ -3609,14 +3774,17 @@ impl IntegerModel {
     ) -> (Vec<i32>, integer_llm_kernels::moe::Routing) {
         // Router-Logits. Die Projektion laeuft wie jede andere; ihre
         // Ausgangsskala ist kalibriert wie die der uebrigen Projektionen.
-        let logits_i16 = linear_w8a16(
+        // ⚑ Auf der Karte, wenn der Router dort liegt (12.99i, 2026-12-13):
+        //   dieselbe Zeilenformel wie `linear_w8a16`.
+        let logits_i16 = einzeln_auf_karte(
             x,
-            &moe.router.data,
-            moe.router.cols(),
-            &moe.router.shifts,
+            &moe.router,
             sc.norm_mlp_frac,
-            moe.router_frac,
-        );
+            integer_llm_kernels::linear::Ausgangsskala::Eine(moe.router_frac),
+        )
+        .unwrap_or_else(|| {
+            linear_w8a16(x, &moe.router.data, moe.router.cols(), &moe.router.shifts, sc.norm_mlp_frac, moe.router_frac)
+        });
         let logits: Vec<i32> = logits_i16.iter().map(|l| *l as i32).collect();
 
         // Von der Router-Skala in die Eingangsskala der exp-Tabelle,
@@ -3739,7 +3907,11 @@ impl IntegerModel {
         let da: Vec<bool> = routing
             .experten
             .iter()
-            .map(|e| !fragen || moe.experts[*e as usize].gate_proj.data.vermutlich_im_speicher())
+            .map(|e| {
+                let ex = &moe.experts[*e as usize];
+                // ⚑ Ein Experte auf der Karte ist immer da (12.99i, 2026-12-13).
+                !fragen || ex.gate_proj.auf_karte().is_some() || ex.gate_proj.data.vermutlich_im_speicher()
+            })
             .collect();
         if fragen {
             if da.iter().all(|&d| d) {
@@ -3813,7 +3985,12 @@ impl IntegerModel {
             integer_llm_kernels::fadenpool::faeden(),
             |i| {
                 let ex = &moe.experts[routing.experten[erst[i / 3]] as usize];
-                [&ex.gate_proj, &ex.up_proj, &ex.down_proj][i % 3].data.vorbereiten();
+                let t = [&ex.gate_proj, &ex.up_proj, &ex.down_proj][i % 3];
+                // ⚑ Eine Matrix auf der Karte braucht ihre Seiten im
+                //   Arbeitsspeicher nicht (12.99i, 2026-12-13).
+                if t.auf_karte().is_none() {
+                    t.data.vorbereiten();
+                }
                 0
             },
         );
@@ -3856,6 +4033,9 @@ impl IntegerModel {
                 gate_shifts: &ex.gate_proj.shifts,
                 up_shifts: &ex.up_proj.shifts,
                 down_shifts: &ex.down_proj.shifts,
+                gate_karte: ex.gate_proj.auf_karte(),
+                up_karte: ex.up_proj.auf_karte(),
+                down_karte: ex.down_proj.auf_karte(),
             }
         };
         // ⚑ **Der geteilte Experte rechnet in denselben zwei Runden mit**
@@ -3880,6 +4060,9 @@ impl IntegerModel {
                     gate_shifts: &ge.mlp.gate_proj.shifts,
                     up_shifts: &ge.mlp.up_proj.shifts,
                     down_shifts: &ge.mlp.down_proj.shifts,
+                    gate_karte: ge.mlp.gate_proj.auf_karte(),
+                    up_karte: ge.mlp.up_proj.auf_karte(),
+                    down_karte: ge.mlp.down_proj.auf_karte(),
                 },
                 Expertenskala {
                     gate_out_frac: ge.gate_frac,
@@ -4319,8 +4502,37 @@ fn eingaenge_fuer_alle(xs: &[&[i16]], t: &QTensor, x_frac: u8) -> (Option<Vec<i1
 
 /// Wie [`linear_fuer_alle`], mit der Eingangsdrehung des Tensors
 /// ([`QTensor::drehung`]); ohne Drehung genau `linear_fuer_alle`.
+/// **Eine Eingabe, die Matrix dauerhaft auf einer Karte** (12.99i, Stufe
+/// 2b, 2026-12-13): als Buendel aus einem Teil ueber die Karte. Dieselbe
+/// Zeilenformel wie `linear_matrix` (eine Skala) und `linear_matrix_pc` (je
+/// Zeile), siehe [`integer_llm_kernels::linear::Ausgangsskala`]. `None`, wenn
+/// die Matrix nicht auf einer Karte liegt.
+fn einzeln_auf_karte(
+    x: &[i16],
+    t: &QTensor,
+    act_frac_bits: u8,
+    aus: integer_llm_kernels::linear::Ausgangsskala<'_>,
+) -> Option<Vec<i16>> {
+    let karte = t.auf_karte()?;
+    Some(integer_llm_kernels::linear::linear_w8a16_buendel(&[integer_llm_kernels::linear::Buendelteil {
+        w: t.matrix(),
+        x,
+        in_features: t.cols(),
+        w_shifts: &t.shifts,
+        act_frac_bits,
+        aus,
+        karte: Some(karte),
+    }]))
+}
+
 fn projektion_fuer_alle(xs: &[&[i16]], t: &QTensor, x_frac: u8, out_frac: u8) -> Vec<Vec<i16>> {
     let (gedreht, frac) = eingaenge_fuer_alle(xs, t, x_frac);
+    if let [x] = xs {
+        let x = gedreht.as_deref().unwrap_or(x);
+        if let Some(y) = einzeln_auf_karte(x, t, frac, integer_llm_kernels::linear::Ausgangsskala::Eine(out_frac)) {
+            return vec![y];
+        }
+    }
     match &gedreht {
         None => linear_fuer_alle(xs, t.matrix(), t.cols(), &t.shifts, frac, out_frac),
         Some(flach) => {
@@ -4333,6 +4545,12 @@ fn projektion_fuer_alle(xs: &[&[i16]], t: &QTensor, x_frac: u8, out_frac: u8) ->
 /// Wie [`projektion_fuer_alle`], mit einer Ausgangsskala je Kanal.
 fn projektion_pc_fuer_alle(xs: &[&[i16]], t: &QTensor, x_frac: u8, out_frac: &[u8]) -> Vec<Vec<i16>> {
     let (gedreht, frac) = eingaenge_fuer_alle(xs, t, x_frac);
+    if let [x] = xs {
+        let x = gedreht.as_deref().unwrap_or(x);
+        if let Some(y) = einzeln_auf_karte(x, t, frac, integer_llm_kernels::linear::Ausgangsskala::JeZeile(out_frac)) {
+            return vec![y];
+        }
+    }
     match &gedreht {
         None => linear_pc_fuer_alle(xs, t.matrix(), t.cols(), &t.shifts, frac, out_frac),
         Some(flach) => {
@@ -4375,6 +4593,7 @@ fn buendel_einzeln(x: &[i16], matrizen: &[(&QTensor, u8)], act_frac_bits: u8) ->
                 w_shifts: &m.shifts,
                 act_frac_bits: act,
                 aus: Ausgangsskala::Eine(*frac),
+                karte: m.auf_karte(),
             }
         })
         .collect();
@@ -4647,22 +4866,34 @@ impl IntegerModel {
         //   `schritte_fenster`.
         let faecher = masse.auffaecherung();
         let (sd, wd) = (masse.schluessel_dim, masse.wert_dim);
-        let (roh_aus, roh_fracs) = zk::schritte_fenster(
-            speicher.zustaende_mut(ebene),
-            normen.len(),
-            |h, t| {
-                let (q_norm, k_norm, v_wert, beta, zerfall, _) = &vorbereitet[t];
-                let s_kopf = h / faecher;
-                (
-                    &q_norm[s_kopf * sd..(s_kopf + 1) * sd],
-                    &k_norm[s_kopf * sd..(s_kopf + 1) * sd],
-                    &v_wert[h * wd..(h + 1) * wd],
-                    zerfall[h],
-                    beta[h],
-                )
-            },
-            faeden,
-        );
+        // ⚑ **Ein Token im Decode: der Schritt auf der Karte** (12.99i, Stufe
+        //   2b, 2026-12-13), mit dem Zustand dort. Ohne Mitschnitt und ohne
+        //   Spur, denn die lesen Zwischenwerte, die die Karte nicht liefert.
+        let auf_der_karte = match (&vorbereitet[..], mit_spur || spur) {
+            ([(q_norm, k_norm, v_wert, beta, zerfall, _)], false) => {
+                speicher.karten_schritt(ebene, q_norm, k_norm, v_wert, zerfall, beta, faecher)
+            }
+            _ => None,
+        };
+        let (roh_aus, roh_fracs) = match auf_der_karte {
+            Some((aus, fracs)) => (vec![aus], vec![fracs]),
+            None => zk::schritte_fenster(
+                speicher.zustaende_mut(ebene),
+                normen.len(),
+                |h, t| {
+                    let (q_norm, k_norm, v_wert, beta, zerfall, _) = &vorbereitet[t];
+                    let s_kopf = h / faecher;
+                    (
+                        &q_norm[s_kopf * sd..(s_kopf + 1) * sd],
+                        &k_norm[s_kopf * sd..(s_kopf + 1) * sd],
+                        &v_wert[h * wd..(h + 1) * wd],
+                        zerfall[h],
+                        beta[h],
+                    )
+                },
+                faeden,
+            ),
+        };
 
         // --- 7. je Token das Ausgangstor, danach die Ruecktransformation
         //    fuer das ganze Fenster.
@@ -4924,7 +5155,7 @@ fn torgesteuerte_norm(
 /// ⚑ **Ohne Wurzel und ohne Gleitkomma.** Gesucht ist das groesste
 /// `f` mit `sqrt(d) * g * 2^f <= i16::MAX`; quadriert ist das
 /// `d * g^2 * 2^(2f) <= i16::MAX^2`, und damit bleibt alles ganzzahlig.
-fn normskala(d: usize, gamma: &QTensor) -> u8 {
+pub(crate) fn normskala(d: usize, gamma: &QTensor) -> u8 {
     // Das groesste Gamma in Q20.
     let g_q20 = gamma
         .data

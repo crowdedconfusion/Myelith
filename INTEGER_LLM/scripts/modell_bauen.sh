@@ -10,6 +10,7 @@
 # zugelassen. Die letzte Zeile ist "Fertig" oder beginnt mit "FEHLER".
 set -euo pipefail
 INTEGER_LLM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "${INTEGER_LLM_DIR}/scripts/nixos_bibliotheken.sh"  # unter NixOS: Bibliotheken von nix-ld fuer die pip-Raeder
 # ⚑ "Fertig" allein auf einer Zeile schreibt nur das Bauskript, als letzte:
 #   Ein Waechter wartet darauf (dasselbe in `laufen` im Bauskript).
 bash "${INTEGER_LLM_DIR}/scripts/python_einrichten.sh" | tail -n 1 | sed 's/^Fertig$/[bauen] Umgebung bereit/'

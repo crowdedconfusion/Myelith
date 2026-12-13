@@ -1,6 +1,6 @@
 # SHARED_TYPES: die gemeinsamen Typen (`myl-types`)
 
-> **Version:** 0.92.1
+> **Version:** 0.92.2
 > **Datum:** 2026-12-09
 > **Status:** In Gebrauch bei jeder Kiste des Protokolls: Hash,
 > Merkle-Baum, BLS12-381
@@ -37,8 +37,6 @@ SHARED_TYPES/
         │                      Borsh, Hex-Darstellung
         ├── merkle.rs          Merkle-Baum: Aufbau, Beweis-Erzeugung/-Prüfung,
         │                      Domain-Separation, Borsh-Beweise
-        ├── vrf.rs             VRF: ECVRF-EDWARDS25519-SHA512-TAI (RFC 9381),
-        │                      Kanonizitätsprüfung, RFC-Testvektoren
         ├── bls.rs             BLS12-381 (min-pk, blst): KeyGen, Signatur,
         │                      Aggregation, FastAggregateVerify/AggregateVerify
         ├── ids.rs             ID-Newtypes: Address, MinerId, PodId, SegmentId,
@@ -48,6 +46,13 @@ SHARED_TYPES/
 ```
 
 ## Changelog
+
+### v0.92.2 (2026-12-13): Die Prüfrate misst auch ML-DSA-87
+
+- 📌 **`examples/pruefrate.rs` maß nur BLS** (Stand 2026-10-30). Seit dem 2026-12-04 trägt jede Transaktion BLS **und** ML-DSA-87, die Gebühr zählt zwei Prüfeinheiten; die Zahl deckte also nur die Hälfte der Prüfarbeit. Jetzt zwei Zeilen: `bls` (einzeln, Stapel, wie bisher) und `mldsa87` mit einem **neuen** Absender (der Schlüssel wird dekodiert) und einem **bekannten** (dekodierter Schlüssel im Zwischenspeicher von `MlDsaSchluessel::gilt`), dazu die Summe je Transaktion (BLS im Stapel und ML-DSA-87 eines neuen Absenders). ML-DSA-87 kennt keine Stapelprüfung.
+- Gemessen auf x86_64 (AMD Ryzen 9 5950X, ruhende Maschine, `n = 1000`): auf vier Kernen (`taskset -c 0-3`) BLS einzeln 807 µs, im Stapel 199 µs; ML-DSA-87 neu 324 µs, bekannt 155 µs; **je Transaktion 523 µs**. Auf allen 32 Fäden: Stapel 130 µs, ML-DSA unverändert (einzeln, ein Faden), je Transaktion 453 µs.
+- Nur das Beispiel, nicht ausgeliefert; kein Code der Kiste geändert. Clippy mit `-D warnings` sauber.
+- In der Übersicht der Dateien die Zeile zu `vrf.rs` gestrichen: Die Datei ist seit 0.90.0 entfernt (F2).
 
 ### v0.92.1 (2026-12-09): `serde` 1.0.230 (`myl-types` 0.92.1)
 

@@ -114,6 +114,17 @@ dafür in `nix develop` noch einmal auf. Die Programme landen unter
 `/etc/nixos/configuration.nix` anfasst, nähme einem NixOS-Nutzer genau
 das weg, wofür er NixOS benutzt.
 
+**Die Kalibrier-Umgebung unter NixOS** (`INTEGER_LLM/calibrate/.venv`, für
+Modellbau und Messungen): Ihr Python ist ein Nix-Programm und nutzt den Lader
+von nix-ld nicht; torch und numpy finden dann `libstdc++.so.6` nicht. Die
+Skripte unter `INTEGER_LLM/scripts/` setzen den Pfad selbst
+(`nixos_bibliotheken.sh`); wer das Python der Umgebung direkt aufruft, setzt
+ihn vorher:
+
+```sh
+export LD_LIBRARY_PATH="$NIX_LD_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
 **Linux ohne Nix:** `installieren-linux.sh`, siehe oben.
 
 ### Windows
@@ -160,7 +171,7 @@ Informationen*, dann *Trotzdem ausführen*.
 | **Das macOS-Skript** | ✅ von Anfang bis Ende gemessen (2026-09-17): frischer Klon, leerer Cargo-Vorrat, Netz blockiert, alle fünf Programme samt Bündel in 1 Minute 57 |
 | **Das Linux-Skript** | ✅ am 2026-10-21 aus einer entpackten Sicherheitskopie in einem frischen Debian 12 ohne Netz: ohne Fensterpakete vier Programme in 65 s, mit ihnen alle fünf in 103 s samt Menüeintrag. Andere Distributionen: nur die Paketnamen, nicht gefahren |
 | **Das Nix-Skript ohne Netz** | ✅ am 2026-10-21 der Werkzeugvorrat in einem frischen `nixos/nix`-Behälter ohne Netz eingespielt, `nix develop --offline` mit Rust 1.98, WebKitGTK 2.52, Python 3.12 (x86_64); der Bau aus der Kopie steht im Changelog. Auf einem echten NixOS noch nicht |
-| **Das Nix-Skript** | ⚠️ eingebaut und in Teilen ausgeführt, **auf einer echten NixOS-Anlage noch nicht gelaufen**. Die Paketnamen in `flake.nix` stammen aus der Dokumentation von Tauri und nixpkgs |
+| **Das Nix-Skript** | ✅ am 2026-12-13 auf einer echten NixOS-Anlage (26.11, x86_64, nix-ld, zwei NVIDIA-Karten, Wayland): alle sechs Programme unter `~/.local/bin` samt Menüeintrag, die Konsole beantwortet eine Frage am 0,6B. ⚠️ Offen: Das Fenster bricht unter Wayland mit NVIDIA ab (`Error 71`), mit `WEBKIT_DISABLE_DMABUF_RENDERER=1` läuft es; das installierte Programm findet den Klon erst, nachdem es einmal aus ihm gestartet wurde |
 | **Das Aktualisieren** | ✅ am 2026-11-18 mit dem echten Skript von GitHub, je ein frischer Klon auf einem Stand mit Schlüsselliste: unter macOS (eigenes `HOME`) und in einem Debian 12 (arm64, Behälter, mit den Fensterpaketen) „Signatur des neuen Stands: gueltig“, vorwärts auf den signierten Stand, alle sechs Programme samt Fenster gebaut und gelegt; ein unsignierter Folgestand abgewiesen (macOS). Unter Windows noch nicht von Hand |
 | **Das Windows-Skript** | ⚠️ **noch nicht auf Windows gelaufen**. Bis zum 2026-09-29 nannte es zwei Ordner, die es seit einem Umzug nicht mehr gab; eine Probe prüft seitdem auf jedem System, dass jeder Pfad in den drei Skripten im Klon liegt |
 
@@ -606,25 +617,11 @@ geholt; das braucht **git ab 2.29** (Oktober 2020). Mit älterem git
 scheitert der Abruf, und die Prüfung weist ab: Es kommt nichts Ungeprüftes
 herein, aber auch kein Update, bis git neuer ist.
 
-Freigeben (auf der Maschine mit dem verschlüsselten Laufwerk) in einem Zug:
-
-```sh
-sh SYSTEM/install/freigeben.sh <titeldatei>
-```
-
-`freigeben.sh` legt den Commit mit Ed25519-Signatur an, prüft ihn gegen
-`freigabeschluessel`, signiert das Tag `freigabe/<commit>` mit ML-DSA-87
-und SLH-DSA, prüft es gegen `freigabeschluessel-pq` und schiebt Commit und
-Tag gemeinsam (`git push --atomic`). Scheitert eine Prüfung, bricht es vor
-dem Push ab. Für den PQ-Satz hat die Passphrase drei Versuche. Bricht der
-Lauf nach dem Commit ab, macht derselbe Aufruf mit derselben Titeldatei dort
-weiter: Trägt `HEAD` diesen Titel und ist noch nicht auf `origin/main`, wird
-nicht neu committet; ein schon angelegter Tag wird nur geprüft. Den Pfad der Geheimdatei liest es aus dem Klon, nicht aus dem
-Repositorium; einmal je Klon:
-
-```sh
-git config myelith.pqgeheimdatei <geheimdatei>
-```
+Eine Freigabe besteht aus einem Commit mit Ed25519-Signatur und dem Tag
+`freigabe/<commit>` mit ML-DSA-87 und SLH-DSA (`myl-freigabe signieren`),
+beide gemeinsam auf `main` geschoben. Wie die Inhaber eines
+Freigabeschlüssels das tun, gehört nicht ins Repositorium; geprüft wird nur
+das Ergebnis, wie oben beschrieben.
 
 Einen Satz anlegen: `myl-freigabe schluessel <name> <geheimdatei>`. Die
 Geheimdatei enthält nur die Saaten beider Verfahren, verschlüsselt mit

@@ -1,6 +1,6 @@
 # TESTCLIENT: das Messgerät (`myl-testclient`, Programm `myl-test`)
 
-> **Version:** 0.86.2
+> **Version:** 0.86.3
 > **Datum:** 2026-12-09
 > **Status:** `myl-test` fährt Hardware-, Determinismus- und
 > Konformitätsläufe mit einem Protokoll, das zwischen Maschinen und
@@ -537,6 +537,10 @@ COMPUTE_PIPELINE Phase 1: erstmals über einen aufrufbaren Befehl statt
 über einen Integrationstest.
 
 ## Changelog
+
+### v0.86.3 (2026-12-13): Der Auftragslauf hinterlegt `S_min`
+
+- `netzbedingungen/auftragslauf.py`: `EINSATZ` 200 MYL statt 0,5 MYL, also `S_min` des Testnetzes. Mit 0,5 MYL sperrte die Einsatzsperre (NODE 0.163.0) jeden Miner, und der Lauf wartete vergebens auf „acht laufende Shards“ (Fund im Auftragslauf K1 vom 2026-12-13; Ursache und Fix des Probehahns im Changelog von NODE). Den Einsatz deckt der Probehahn des Testnetzes.
 
 ### v0.86.2 (2026-12-09): `serde` 1.0.230 (`myl-testclient` 0.86.2)
 

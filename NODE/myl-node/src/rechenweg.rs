@@ -485,10 +485,11 @@ impl myl_gateway::oai::Rechenweg for Ortsweg {
             return gescheitert("der Shard nannte keinen Pipeline-Stand", self.epoche());
         };
 
-        let versiegelt = {
+        let (versiegelt, epoche_versiegelt) = {
             let Ok(mut sitzungen) = self.sitzungen.lock() else {
                 return gescheitert("Sitzungen vergiftet", self.epoche());
             };
+            let epoche_versiegelt = sitzungen.epoche();
             let Some(v) = sitzungen
                 .kanal(self.pod, gegenstelle, &punkte)
                 .ok()
@@ -496,7 +497,7 @@ impl myl_gateway::oai::Rechenweg for Ortsweg {
             else {
                 return gescheitert("kein Kanal zum Shard", self.epoche());
             };
-            v
+            (v, epoche_versiegelt)
         };
         let inferenz = Inferenzauftrag {
             sitzung: auftrag.sitzung,
@@ -561,7 +562,7 @@ impl myl_gateway::oai::Rechenweg for Ortsweg {
                     }
                 };
                 antwort.map(|a| {
-                    let a = antwort_oeffnen(&sitzungen, pod, gegenstelle, &punkte, a);
+                    let a = antwort_oeffnen(&sitzungen, epoche_versiegelt, pod, gegenstelle, &punkte, a);
                     if let Some(b) = &abbuchung {
                         b.abbuchen(&a);
                     }
@@ -733,8 +734,20 @@ pub fn fuer_betreiber(
 /// Shard, über den der Prompt ging. Was aufgeht und ein Ergebnis derselben
 /// Sitzung ist, ersetzt den Umschlag; alles andere bleibt, wie es kam, und
 /// der Aufrufer weist einen ungeöffneten Umschlag ab.
+///
+/// ⛔️ **Nur in der Epoche, in der versiegelt wurde** (Fund im Auftragslauf
+/// auf Entity, 2026-12-13). Wechselt die Tür ihre Sitzungsschlüssel,
+/// während ein Lauf noch rechnet, gehören `shard` und `punkte` zur alten
+/// Epoche. `Umschlag::oeffnen` legte dann in den neuen `Sitzungen` einen
+/// Kanal mit den alten Punkten an; `Sitzungen::kanal` sucht nur nach Pod
+/// und Gegenstelle, also bekam jede neue Anfrage dieser Epoche genau
+/// diesen Kanal, und der Shard wies sie alle mit `NichtEntsiegelbar` ab
+/// (sechs Anfragen in Folge, bis zum nächsten Wechsel). Jetzt bleibt eine
+/// solche Antwort versiegelt, wie sie ohnehin nicht aufging, und die neuen
+/// `Sitzungen` bleiben unberührt.
 fn antwort_oeffnen(
     sitzungen: &Mutex<Sitzungen>,
+    epoche_versiegelt: myl_types::ids::EpochId,
     pod: PodId,
     shard: Endpunkt,
     punkte: &Gegenpunkte,
@@ -746,6 +759,7 @@ fn antwort_oeffnen(
     let offen = sitzungen
         .lock()
         .ok()
+        .filter(|s| s.epoche() == epoche_versiegelt)
         .and_then(|mut s| Umschlag::oeffnen(&mut s, pod, shard, punkte, umschlag).ok())
         .and_then(|klartext| Inferenzantwort::aus_klartext(*sitzung, &klartext));
     match offen {
@@ -780,5 +794,45 @@ mod tests {
         assert_eq!(super::betrag_der_antwort(10, 4, 13, 8), 8, "nie über der Zusage");
         assert_eq!(super::betrag_der_antwort(10, 0, 0, 100), 0, "nichts gerechnet, nichts abgebucht");
     }
-}
 
+    /// ⛔️ **Eine Antwort aus der alten Epoche vergiftet die neuen
+    /// Sitzungen nicht** (Fund im Auftragslauf auf Entity, 2026-12-13).
+    /// Tür und Shard führen schon Epoche 2; ein Lauf aus Epoche 1 öffnet
+    /// seine Antwort mit den Punkten des Shards aus Epoche 1. Danach muss
+    /// eine frische Anfrage mit den Punkten aus Epoche 2 beim Shard
+    /// aufgehen. Bis zum Fund legte das Öffnen einen Kanal mit den alten
+    /// Punkten an, und jede weitere Anfrage der Epoche bekam ihn.
+    #[test]
+    fn eine_antwort_der_alten_epoche_vergiftet_die_neuen_sitzungen_nicht() {
+        use myl_siegel::{Endpunkt, Epochenschluessel, Sitzungen, Umschlag};
+        use myl_types::ids::{EpochId, PodId};
+        use myl_types::inferenzauftrag::Inferenzantwort;
+        use myl_types::ortsleitung::Ortsantwort;
+        let pod = PodId::new([7; 32]);
+        let (tuer, shard) = (Endpunkt::aus_bytes([0xaa; 32]), Endpunkt::aus_bytes([0xbb; 32]));
+        let shard_alt = Epochenschluessel::probe(EpochId(1), [2; 32]);
+        let shard_neu = Epochenschluessel::probe(EpochId(2), [3; 32]);
+        let shard_neu_punkte = shard_neu.gegenpunkte();
+        let tuer_neu = Epochenschluessel::probe(EpochId(2), [4; 32]);
+        let tuer_punkte = tuer_neu.gegenpunkte();
+        let sitzungen = std::sync::Mutex::new(Sitzungen::neu(tuer, tuer_neu));
+        let mut beim_shard = Sitzungen::neu(shard, shard_neu);
+        // Die Antwort, die der Shard in Epoche 2 versiegelt hat.
+        let umschlag = Umschlag::schliessen(beim_shard.kanal(pod, tuer, &tuer_punkte).expect("Kanal"), b"antwort")
+            .expect("versiegelt");
+        let antwort = Ortsantwort::Inferenz(Inferenzantwort::Versiegelt { sitzung: 3, umschlag });
+        // Der Lauf aus Epoche 1 öffnet mit den alten Punkten.
+        let ergebnis = super::antwort_oeffnen(&sitzungen, EpochId(1), pod, shard, &shard_alt.gegenpunkte(), antwort);
+        assert!(
+            matches!(ergebnis, Ortsantwort::Inferenz(Inferenzantwort::Versiegelt { .. })),
+            "die Antwort der alten Epoche bleibt versiegelt"
+        );
+        // Die nächste Anfrage dieser Epoche, mit den Punkten aus Epoche 2.
+        let roh = {
+            let mut s = sitzungen.lock().expect("Sperre");
+            Umschlag::schliessen(s.kanal(pod, shard, &shard_neu_punkte).expect("Kanal"), b"frage").expect("versiegelt")
+        };
+        let offen = Umschlag::oeffnen(&mut beim_shard, pod, tuer, &tuer_punkte, &roh);
+        assert_eq!(offen.ok().as_deref(), Some(&b"frage"[..]), "der Shard öffnet die frische Anfrage");
+    }
+}
