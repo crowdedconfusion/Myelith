@@ -33,6 +33,13 @@ typedef unsigned long long myl_u64;
 #ifndef MYL_GERAET
 #define MYL_GERAET __device__ static inline
 #endif
+// Hoechstens `f` Faeden je Gruppe und mindestens `g` Gruppen je
+// Multiprozessor (auf der CPU ohne Bedeutung).
+#if defined(__CUDACC_RTC__) || defined(__HIPCC_RTC__)
+#define MYL_GRENZEN(f, g) __launch_bounds__(f, g)
+#else
+#define MYL_GRENZEN(f, g)
+#endif
 
 // Kachelmass. Die Rust-Seite startet dieselben Masse (`treiber.rs`,
 // `KACHEL_ZEILEN`, `KACHEL_EINGABEN`, `FAEDEN_X`, `FAEDEN_Y`).
@@ -859,7 +866,11 @@ MYL_GERAET myl_i64 silu_nach(int x, const myl_i16* lut, int laenge, int versatz,
 // den gemeinsamen Speicher, dann Zeilengruppe um Zeilengruppe) waren
 // langsamer, es liefen weniger Gruppen zugleich.
 // Der Rumpf des Sammelkerns fuer die Fadengruppe `block`.
-MYL_GERAET void sammel_gruppe(const MylAuftrag* auftraege, int anzahl, int block) {
+//
+// `x_neu` und `aus_neu` (nicht null): Eingabe und Ziel des gefundenen
+// Auftrags ersetzt (der gebuendelte Vorlauf, `myl_mv_stapel`); beim Paar nur
+// das Ziel des gate, das up behaelt die Werte der SiLU.
+MYL_GERAET void sammel_gruppe(const MylAuftrag* auftraege, int anzahl, int block, myl_u64 x_neu, myl_u64 aus_neu) {
     __shared__ MylVier X0[VB_WORTE];
     __shared__ MylVier X1[VB_WORTE];
     __shared__ myl_i32 XS[VB_WORTE];
@@ -875,6 +886,10 @@ MYL_GERAET void sammel_gruppe(const MylAuftrag* auftraege, int anzahl, int block
         }
     }
     MylAuftrag t = auftraege[a];
+    if (x_neu != 0) {
+        t.x = x_neu;
+        t.aus = aus_neu;
+    }
     // ⚑ Teilsummen (Merkbit 0x100 in `art`, 2026-12-13): die rohe Summe je
     // Zeile in int64, ohne Umskalieren, nach `aus` und nach `abstaende` (dort
     // steht dann das zweite Ziel, auch auf einer anderen Karte). Zwei Karten
@@ -988,7 +1003,317 @@ MYL_KERN void myl_mv_sammel(const MylAuftrag* auftraege, int anzahl, int gesamt)
     if (block >= gesamt) {
         return;
     }
-    sammel_gruppe(auftraege, anzahl, block);
+    sammel_gruppe(auftraege, anzahl, block, 0, 0);
+}
+
+// ⚑ **Der Sammelkern im Stapel** (gebuendelter Vorlauf, 2026-12-14): Wie
+// `myl_mv_sammel`, aber je Auftrag eine Liste von Token, jedes mit eigener
+// Eingabe und eigenem Ziel (`listen`: je Auftrag Anfang und Zahl in `xs` und
+// `auss`). Die Fadengruppe (`blockIdx.x` wie dort) rechnet ihre Zeilen fuer
+// die Token `blockIdx.y * je_gruppe` bis vor `(blockIdx.y + 1) * je_gruppe`
+// nacheinander, mit genau dem Rumpf des Sammelkerns; die Zeilen kommen beim
+// ersten Token aus dem Speicher und danach aus dem Zwischenspeicher. Jede
+// Zahl ist dieselbe wie bei einem Start je Token. Teilsummen (0x100) gibt es
+// hier nicht.
+MYL_KERN void myl_mv_stapel(const MylAuftrag* auftraege, const myl_i32* listen, const myl_u64* xs,
+                            const myl_u64* auss, int anzahl, int gesamt, int je_gruppe) {
+    const int block = (int)blockIdx.x;
+    if (block >= gesamt) {
+        return;
+    }
+    int a = 0;
+    for (int i = 1; i < anzahl; i++) {
+        if (auftraege[i].block0 <= block) {
+            a = i;
+        }
+    }
+    const int anfang = listen[2 * a];
+    const int n = listen[2 * a + 1];
+    const int t0 = (int)blockIdx.y * je_gruppe;
+    const int t1 = n < t0 + je_gruppe ? n : t0 + je_gruppe;
+    for (int i = t0; i < t1; i++) {
+        sammel_gruppe(auftraege, anzahl, block, xs[anfang + i], auss[anfang + i]);
+        // Der gemeinsame Speicher der Eingaben gehoert danach dem naechsten.
+        __syncthreads();
+    }
+}
+
+// ⚑ **Vier Produkte in einem Befehl** (`dp4a`, NVIDIA ab sm_61): die Summe
+// der vier Produkte der Bytes von `a` und `b` (beide mit Vorzeichen) plus
+// `c`, exakt in int32. Ohne den Befehl (AMD, aeltere Karten, der Nachbau)
+// dieselbe Summe von Hand.
+MYL_GERAET myl_i32 myl_dp4a(unsigned int a, unsigned int b, myl_i32 c) {
+#if defined(__CUDACC_RTC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610
+    return __dp4a((int)a, (int)b, c);
+#else
+    for (int k = 0; k < 4; k++) {
+        c += mv_i8(a, k) * mv_i8(b, k);
+    }
+    return c;
+#endif
+}
+
+// Vier int16 als zwei Woerter aus Bytes mit Vorzeichen: `hoch` die oberen
+// Bytes (x >> 8), `tief` die unteren minus 128. Dann ist
+// x = 256 * hoch + tief + 128, und fuer Bytes w mit Vorzeichen
+// sum w * x = 256 * dp4a(w, hoch) + dp4a(w, tief) + 128 * sum w, dieselbe
+// ganze Zahl (|sum w * x| < 2^31, siehe die Aufrufer).
+MYL_GERAET void zerlegen4(const myl_i32* x, unsigned int* hoch, unsigned int* tief) {
+    unsigned int h = 0;
+    unsigned int t = 0;
+    for (int k = 0; k < 4; k++) {
+        h |= ((unsigned int)(x[k] >> 8) & 255u) << (8 * k);
+        t |= ((unsigned int)((x[k] & 255) - 128) & 255u) << (8 * k);
+    }
+    *hoch = h;
+    *tief = t;
+}
+
+// Der Auftrag der Fadengruppe `block` (wie in `sammel_gruppe`).
+MYL_GERAET int stapel_auftrag(const MylAuftrag* auftraege, int anzahl, int block) {
+    int a = 0;
+    for (int i = 1; i < anzahl; i++) {
+        if (auftraege[i].block0 <= block) {
+            a = i;
+        }
+    }
+    return a;
+}
+
+// Vorbereitete Eingabe eines Worts fuer ein Token: die Bytes zerlegt
+// (`zerlegen4`); bei vier Bit x0 und x1 wie in `mv4_wort`, bei int8 nur die
+// ersten beiden Felder.
+struct MylStapelX {
+    unsigned int h0;
+    unsigned int t0;
+    unsigned int h1;
+    unsigned int t1;
+};
+
+// ⚑ **Der Kachelkern des Stapels** (`myl_mm_stapel`, 2026-12-14): je
+// Fadengruppe `MM_ZEILEN` Zeilen eines Auftrags mal `MM_TOKEN` seiner Token
+// (`blockIdx.y`), 128 Faeden zu je 4 Zeilen mal 2 Token. In Schritten von
+// `MM_WORTE` Woertern (int8: 64 Spalten, vier Bit: genau eine Gruppe zu 128)
+// kommen Gewichte und Eingaben in den gemeinsamen Speicher, die Eingaben
+// zerlegt wie bei `myl_dp4a`.
+//
+// Dieselbe ganze Zahl je Zeile und Token wie `mv8_bahn` bzw.
+// `mv4_vorbereitet`: int8 als 256 * sum dp4a(w, hoch) + sum dp4a(w, tief) +
+// 128 * sum w (jede Teilsumme bei hoechstens 4096 Spalten unter 2^27, in
+// int64 zusammengesetzt); vier Bit je Gruppe, wo Schritt und Versatz fest
+// sind: q * Schritt + (Summe der Eingaben) * Versatz, und q ist die Summe der
+// `qx` der 16 Woerter (unter 2^27). Danach umskaliert und gekappt wie dort,
+// ein Paar mit `silu_produkt` wie in `sammel_gruppe`. Voraussetzungen
+// (prueft der Aufrufer): int8 mit durch vier teilbaren und hoechstens 4096
+// Spalten, vier Bit mit ganzen Gruppen; keine Teilsummen.
+#define MM_ZEILEN 64
+#define MM_TOKEN 16
+#define MM_WORTE 16
+#define MM_FAEDEN 128
+
+MYL_KERN void myl_mm_stapel(const MylAuftrag* auftraege, const myl_i32* listen, const myl_u64* xs,
+                            const myl_u64* auss, int anzahl, int gesamt) {
+    __shared__ unsigned int W0[MM_ZEILEN][MM_WORTE + 1];
+    __shared__ unsigned int W1[MM_ZEILEN][MM_WORTE + 1];
+    __shared__ MylStapelX X[MM_TOKEN][MM_WORTE];
+    __shared__ myl_i32 XS[MM_TOKEN][MM_WORTE];
+    const int block = (int)blockIdx.x;
+    if (block >= gesamt) {
+        return;
+    }
+    const int a = stapel_auftrag(auftraege, anzahl, block);
+    const int anfang = listen[2 * a];
+    const int n = listen[2 * a + 1];
+    const int tok0 = (int)blockIdx.y * MM_TOKEN;
+    if (tok0 >= n) {
+        return;
+    }
+    MylAuftrag t = auftraege[a];
+    const bool paar = (t.art & 0x400) != 0;
+    t.art &= 0xff;
+    const MylAuftrag t2 = paar ? auftraege[a + 1] : t;
+    const bool vier = t.art == 2;
+    const int bytes_zeile = vier ? t.spalten / 2 : t.spalten;
+    const int worte = bytes_zeile / 4;
+    const myl_i64 zeile0 = (myl_i64)(block - t.block0) * MM_ZEILEN;
+    const int f = (int)threadIdx.x;
+    const int ri = f % 16;
+    const int tc = f / 16;
+    const unsigned int eins = 0x01010101u;
+    myl_i64 s0[4][2];
+    myl_i64 s1[4][2];
+    myl_i32 h0[4][2];
+    myl_i32 l0[4][2];
+    myl_i32 h1[4][2];
+    myl_i32 l1[4][2];
+    myl_i32 su0[4];
+    myl_i32 su1[4];
+    MYL_ABROLLEN
+    for (int j = 0; j < 4; j++) {
+        su0[j] = 0;
+        su1[j] = 0;
+        MYL_ABROLLEN
+        for (int c = 0; c < 2; c++) {
+            s0[j][c] = 0;
+            s1[j][c] = 0;
+            h0[j][c] = 0;
+            l0[j][c] = 0;
+            h1[j][c] = 0;
+            l1[j][c] = 0;
+        }
+    }
+    for (int k0 = 0; k0 < worte; k0 += MM_WORTE) {
+        for (int q = f; q < MM_ZEILEN * MM_WORTE; q += MM_FAEDEN) {
+            const int rr = q / MM_WORTE;
+            const int kw = q % MM_WORTE;
+            const myl_i64 z = zeile0 + rr;
+            const int k = k0 + kw;
+            const bool da = z < t.zeilen && k < worte;
+            W0[rr][kw] = da ? mv_wort((const myl_u8*)t.w + z * bytes_zeile + 4 * k) : 0u;
+            if (paar) {
+                W1[rr][kw] = da ? mv_wort((const myl_u8*)t2.w + z * bytes_zeile + 4 * k) : 0u;
+            }
+        }
+        for (int q = f; q < MM_TOKEN * MM_WORTE; q += MM_FAEDEN) {
+            const int u = q / MM_WORTE;
+            const int kw = q % MM_WORTE;
+            const int k = k0 + kw;
+            MylStapelX v;
+            v.h0 = 0;
+            v.t0 = 0;
+            v.h1 = 0;
+            v.t1 = 0;
+            myl_i32 summe = 0;
+            if (tok0 + u < n && k < worte) {
+                const myl_i16* x = (const myl_i16*)xs[anfang + tok0 + u];
+                myl_i32 x0[4];
+                myl_i32 x1[4];
+                if (vier) {
+                    const int g = k / (GRUPPE / 8);
+                    const int p = (k % (GRUPPE / 8)) * 4;
+                    const int basis = g * GRUPPE + (p / 16) * 32 + (p % 16);
+                    mv_x4(x, basis, x0);
+                    mv_x4(x, basis + 16, x1);
+                    zerlegen4(x1, &v.h1, &v.t1);
+                    summe = x0[0] + x0[1] + x0[2] + x0[3] + x1[0] + x1[1] + x1[2] + x1[3];
+                } else {
+                    mv_x4(x, 4 * k, x0);
+                }
+                zerlegen4(x0, &v.h0, &v.t0);
+            }
+            X[u][kw] = v;
+            XS[u][kw] = summe;
+        }
+        __syncthreads();
+        for (int kw = 0; kw < MM_WORTE; kw++) {
+            MYL_ABROLLEN
+            for (int j = 0; j < 4; j++) {
+                const unsigned int w = W0[ri * 4 + j][kw];
+                const unsigned int lo = vier ? (w & 0x0f0f0f0fu) : w;
+                const unsigned int hi = (w >> 4) & 0x0f0f0f0fu;
+                unsigned int lo2 = 0;
+                unsigned int hi2 = 0;
+                if (paar) {
+                    const unsigned int w2 = W1[ri * 4 + j][kw];
+                    lo2 = w2 & 0x0f0f0f0fu;
+                    hi2 = (w2 >> 4) & 0x0f0f0f0fu;
+                }
+                if (vier) {
+                    su0[j] = myl_dp4a(lo, eins, myl_dp4a(hi, eins, su0[j]));
+                    if (paar) {
+                        su1[j] = myl_dp4a(lo2, eins, myl_dp4a(hi2, eins, su1[j]));
+                    }
+                } else {
+                    su0[j] = myl_dp4a(lo, eins, su0[j]);
+                }
+                MYL_ABROLLEN
+                for (int c = 0; c < 2; c++) {
+                    const MylStapelX v = X[tc * 2 + c][kw];
+                    if (vier) {
+                        h0[j][c] = myl_dp4a(lo, v.h0, myl_dp4a(hi, v.h1, h0[j][c]));
+                        l0[j][c] = myl_dp4a(lo, v.t0, myl_dp4a(hi, v.t1, l0[j][c]));
+                        if (paar) {
+                            h1[j][c] = myl_dp4a(lo2, v.h0, myl_dp4a(hi2, v.h1, h1[j][c]));
+                            l1[j][c] = myl_dp4a(lo2, v.t0, myl_dp4a(hi2, v.t1, l1[j][c]));
+                        }
+                    } else {
+                        h0[j][c] = myl_dp4a(lo, v.h0, h0[j][c]);
+                        l0[j][c] = myl_dp4a(lo, v.t0, l0[j][c]);
+                    }
+                }
+            }
+        }
+        if (vier) {
+            // Ende einer Gruppe: mit Schritt und Versatz der Zeile in int64.
+            const int g = k0 / MM_WORTE;
+            const int gruppen = t.spalten / GRUPPE;
+            myl_i32 xg[2];
+            MYL_ABROLLEN
+            for (int c = 0; c < 2; c++) {
+                xg[c] = 0;
+                for (int kw = 0; kw < MM_WORTE; kw++) {
+                    xg[c] += XS[tc * 2 + c][kw];
+                }
+            }
+            MYL_ABROLLEN
+            for (int j = 0; j < 4; j++) {
+                const myl_i64 z = zeile0 + ri * 4 + j;
+                myl_i32 schritt0 = 0;
+                myl_i32 versatz0 = 0;
+                myl_i32 schritt1 = 0;
+                myl_i32 versatz1 = 0;
+                if (z < t.zeilen) {
+                    gitter_lesen((const myl_u8*)t.hilf + z * gruppen * 2, g, &schritt0, &versatz0);
+                    if (paar) {
+                        gitter_lesen((const myl_u8*)t2.hilf + z * gruppen * 2, g, &schritt1, &versatz1);
+                    }
+                }
+                MYL_ABROLLEN
+                for (int c = 0; c < 2; c++) {
+                    const myl_i32 q0 = 256 * h0[j][c] + l0[j][c] + 128 * su0[j];
+                    s0[j][c] += (myl_i64)q0 * schritt0 + (myl_i64)xg[c] * versatz0;
+                    h0[j][c] = 0;
+                    l0[j][c] = 0;
+                    if (paar) {
+                        const myl_i32 q1 = 256 * h1[j][c] + l1[j][c] + 128 * su1[j];
+                        s1[j][c] += (myl_i64)q1 * schritt1 + (myl_i64)xg[c] * versatz1;
+                        h1[j][c] = 0;
+                        l1[j][c] = 0;
+                    }
+                }
+                su0[j] = 0;
+                su1[j] = 0;
+            }
+        }
+        __syncthreads();
+    }
+    MYL_ABROLLEN
+    for (int j = 0; j < 4; j++) {
+        const myl_i64 z = zeile0 + ri * 4 + j;
+        MYL_ABROLLEN
+        for (int c = 0; c < 2; c++) {
+            const int tok = tok0 + tc * 2 + c;
+            if (z >= t.zeilen || tok >= n) {
+                continue;
+            }
+            myl_i16* aus = (myl_i16*)auss[anfang + tok];
+            if (!vier) {
+                aus_schreiben(256 * (myl_i64)h0[j][c] + (myl_i64)l0[j][c] + 128 * (myl_i64)su0[j], z,
+                              (const myl_i8*)t.abstaende, aus);
+            } else if (paar) {
+                const myl_i16 g = klemmen(umskalieren(s0[j][c], (int)((const myl_i8*)t.abstaende)[z]));
+                const myl_i16 uu = klemmen(umskalieren(s1[j][c], (int)((const myl_i8*)t2.abstaende)[z]));
+                const myl_u64* pp = (const myl_u64*)t2.aus;
+                const myl_i16* lut = (const myl_i16*)pp[0];
+                const myl_i32* pz = (const myl_i32*)(pp + 1);
+                const myl_i32 dom = rescale32((myl_i32)g, pz[4], pz[1]);
+                const myl_i64 akt = silu_nach(dom, lut, pz[0], pz[2], pz[1], pz[3]);
+                aus[z] = klemmen16(rescale64(akt * (myl_i64)uu, pz[3] + pz[5], pz[6]));
+            } else {
+                aus_schreiben(s0[j][c], z, (const myl_i8*)t.abstaende, aus);
+            }
+        }
+    }
 }
 
 // ── Ein Schritt der Zustandsschicht (Gated DeltaNet, 2026-12-13) ──────
@@ -1421,7 +1746,7 @@ MYL_GERAET void rmsnorm_zeile(const myl_i16* xr, const S* sr, int xs_elem, const
 // (int32), gamma und seine Schiebung bei [r * gamma_zeile + i], und schreibt
 // aus[r * aus_zeile + i]. `inv_n` ist `inv_n_q20` (oder der Faktor der
 // Einheitslaenge), `eps` ist `eps_q40` (null ohne).
-MYL_KERN void myl_rmsnorm(const myl_i16* x, const myl_i32* xs, const myl_i8* gamma, const myl_u8* gs,
+MYL_GERAET void myl_rmsnorm_rumpf(const myl_i16* x, const myl_i32* xs, const myl_i8* gamma, const myl_u8* gs,
                           const myl_i16* lut, myl_i16* aus, int n, int x_zeile, int xs_zeile, int xs_elem,
                           int gamma_zeile, int aus_zeile, int lut_laenge, int lut_ein, int lut_aus, int inv_n,
                           int eps, int aus_frac) {
@@ -1432,6 +1757,23 @@ MYL_KERN void myl_rmsnorm(const myl_i16* x, const myl_i32* xs, const myl_i8* gam
     rmsnorm_zeile(x + (myl_i64)r * x_zeile, xs + (myl_i64)r * xs_zeile, xs_elem, gamma + (myl_i64)r * gamma_zeile,
                   gs + (myl_i64)r * gamma_zeile, lut, aus + (myl_i64)r * aus_zeile, n, lut_laenge, lut_ein, lut_aus,
                   inv_n, eps, aus_frac, hoch, tief, ablage);
+}
+
+MYL_KERN void myl_rmsnorm(const myl_i16* x, const myl_i32* xs, const myl_i8* gamma, const myl_u8* gs,
+                          const myl_i16* lut, myl_i16* aus, int n, int x_zeile, int xs_zeile, int xs_elem,
+                          int gamma_zeile, int aus_zeile, int lut_laenge, int lut_ein, int lut_aus, int inv_n,
+                          int eps, int aus_frac) {
+    myl_rmsnorm_rumpf(x, xs, gamma, gs, lut, aus, n, x_zeile, xs_zeile, xs_elem, gamma_zeile, aus_zeile, lut_laenge,
+                      lut_ein, lut_aus, inv_n, eps, aus_frac);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_rmsnorm_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_rmsnorm_rumpf((const myl_i16*)e[0], (const myl_i32*)e[1], (const myl_i8*)e[2], (const myl_u8*)e[3],
+                      (const myl_i16*)e[4], (myl_i16*)e[5], (int)e[6], (int)e[7], (int)e[8], (int)e[9], (int)e[10],
+                      (int)e[11], (int)e[12], (int)e[13], (int)e[14], (int)e[15], (int)e[16], (int)e[17]);
 }
 
 // Die Residualaddition: aus = klemmen(rescale(rescale(a, fa, facc) + b,
@@ -1448,7 +1790,7 @@ MYL_KERN void myl_residual(const myl_i16* a, const myl_u8* fa, const myl_u8* fac
 
 // `silu_produkt` in Abschnitten zu `abschnitt` Werten, je Abschnitt eigene
 // Skalen: skalen[3 * s] gate_out, [3 * s + 1] up_out, [3 * s + 2] down_in.
-MYL_KERN void myl_silu_produkt(const myl_i16* g, const myl_i16* u, const myl_i32* skalen, const myl_i16* lut,
+MYL_GERAET void myl_silu_produkt_rumpf(const myl_i16* g, const myl_i16* u, const myl_i32* skalen, const myl_i16* lut,
                                myl_i16* aus, int n, int abschnitt, int lut_laenge, int silu_ein, int versatz,
                                int silu_aus) {
     const int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
@@ -1461,9 +1803,23 @@ MYL_KERN void myl_silu_produkt(const myl_i16* g, const myl_i16* u, const myl_i32
     aus[i] = klemmen16(rescale64(akt * (myl_i64)u[i], silu_aus + s[1], s[2]));
 }
 
+MYL_KERN void myl_silu_produkt(const myl_i16* g, const myl_i16* u, const myl_i32* skalen, const myl_i16* lut,
+                               myl_i16* aus, int n, int abschnitt, int lut_laenge, int silu_ein, int versatz,
+                               int silu_aus) {
+    myl_silu_produkt_rumpf(g, u, skalen, lut, aus, n, abschnitt, lut_laenge, silu_ein, versatz, silu_aus);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_silu_produkt_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_silu_produkt_rumpf((const myl_i16*)e[0], (const myl_i16*)e[1], (const myl_i32*)e[2], (const myl_i16*)e[3],
+                           (myl_i16*)e[4], (int)e[5], (int)e[6], (int)e[7], (int)e[8], (int)e[9], (int)e[10]);
+}
+
 // `tor_anwenden`: aus[i] = klemmen(rshift_round(a[i] * sigmoid(tor), aus_frac));
 // das Tor des Werts i liegt bei tor[(i / d) * tor_zeile + i % d].
-MYL_KERN void myl_tor(const myl_i16* a, const myl_i16* tor, const myl_i16* lut, myl_i16* aus, int n, int d,
+MYL_GERAET void myl_tor_rumpf(const myl_i16* a, const myl_i16* tor, const myl_i16* lut, myl_i16* aus, int n, int d,
                       int tor_zeile, int lut_laenge, int tor_frac, int versatz, int ein_frac, int aus_frac) {
     const int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (i >= n) {
@@ -1472,6 +1828,19 @@ MYL_KERN void myl_tor(const myl_i16* a, const myl_i16* tor, const myl_i16* lut, 
     const myl_i32 dom = rescale32((myl_i32)tor[(myl_i64)(i / d) * tor_zeile + i % d], tor_frac, ein_frac);
     const myl_i64 s = sigmoid_nach(dom, lut, lut_laenge, versatz, aus_frac);
     aus[i] = klemmen16(rr64((myl_i64)a[i] * s, aus_frac));
+}
+
+MYL_KERN void myl_tor(const myl_i16* a, const myl_i16* tor, const myl_i16* lut, myl_i16* aus, int n, int d,
+                      int tor_zeile, int lut_laenge, int tor_frac, int versatz, int ein_frac, int aus_frac) {
+    myl_tor_rumpf(a, tor, lut, aus, n, d, tor_zeile, lut_laenge, tor_frac, versatz, ein_frac, aus_frac);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_tor_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_tor_rumpf((const myl_i16*)e[0], (const myl_i16*)e[1], (const myl_i16*)e[2], (myl_i16*)e[3], (int)e[4],
+                  (int)e[5], (int)e[6], (int)e[7], (int)e[8], (int)e[9], (int)e[10], (int)e[11]);
 }
 
 // `silu_zerlegt` wie in `integer_math.rs`.
@@ -1568,7 +1937,7 @@ MYL_KERN void myl_zustand_vor(const myl_i16* b_roh, const myl_i16* a_roh, const 
 
 // Umskalieren je Wert auf `aus_frac`: Eingangsskala je Wert (`je_wert` 1)
 // oder `ein_fest`; `breit` 1 wie `rescale_i64`, 0 wie `rescale` (int32).
-MYL_KERN void myl_umskalieren(const myl_i16* x, const myl_u8* ein_frac, myl_i16* aus, int n, int je_wert,
+MYL_GERAET void myl_umskalieren_rumpf(const myl_i16* x, const myl_u8* ein_frac, myl_i16* aus, int n, int je_wert,
                               int ein_fest, int aus_frac, int breit) {
     const int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (i >= n) {
@@ -1577,6 +1946,19 @@ MYL_KERN void myl_umskalieren(const myl_i16* x, const myl_u8* ein_frac, myl_i16*
     const int ein = je_wert ? (int)ein_frac[i] : ein_fest;
     aus[i] = breit ? klemmen16(rescale64((myl_i64)x[i], ein, aus_frac))
                    : klemmen16((myl_i64)rescale32((myl_i32)x[i], ein, aus_frac));
+}
+
+MYL_KERN void myl_umskalieren(const myl_i16* x, const myl_u8* ein_frac, myl_i16* aus, int n, int je_wert,
+                              int ein_fest, int aus_frac, int breit) {
+    myl_umskalieren_rumpf(x, ein_frac, aus, n, je_wert, ein_fest, aus_frac, breit);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_umskalieren_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_umskalieren_rumpf((const myl_i16*)e[0], (const myl_u8*)e[1], (myl_i16*)e[2], (int)e[3], (int)e[4],
+                          (int)e[5], (int)e[6], (int)e[7]);
 }
 
 // `exp_lut_lookup`.
@@ -1831,11 +2213,27 @@ MYL_GERAET void router_rumpf(const myl_i16* logits16, const myl_i16* lut, myl_i3
 
 // `teil` und `teile`: zwei Karten rechnen je die Haelfte der gewaehlten
 // Experten; der Router schreibt nur die Auftraege der eigenen Plaetze.
-MYL_KERN void myl_router(const myl_i16* logits16, const myl_i16* lut, myl_i32* experten, myl_i32* gewichte,
+MYL_GERAET void myl_router_rumpf(const myl_i16* logits16, const myl_i16* lut, myl_i32* experten, myl_i32* gewichte,
                          const MylAuftrag* vorlagen, MylAuftrag* runde1, MylAuftrag* runde2, int n, int k,
                          int laenge, int schieb, int frac, int normieren, int teil, int teile) {
     router_rumpf(logits16, lut, experten, gewichte, vorlagen, runde1, runde2, n, k, laenge, schieb, frac, normieren,
                  teil, teile);
+}
+
+MYL_KERN void myl_router(const myl_i16* logits16, const myl_i16* lut, myl_i32* experten, myl_i32* gewichte,
+                         const MylAuftrag* vorlagen, MylAuftrag* runde1, MylAuftrag* runde2, int n, int k,
+                         int laenge, int schieb, int frac, int normieren, int teil, int teile) {
+    myl_router_rumpf(logits16, lut, experten, gewichte, vorlagen, runde1, runde2, n, k, laenge, schieb, frac,
+                     normieren, teil, teile);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_router_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_router_rumpf((const myl_i16*)e[0], (const myl_i16*)e[1], (myl_i32*)e[2], (myl_i32*)e[3],
+                     (const MylAuftrag*)e[4], (MylAuftrag*)e[5], (MylAuftrag*)e[6], (int)e[7], (int)e[8], (int)e[9],
+                     (int)e[10], (int)e[11], (int)e[12], (int)e[13], (int)e[14]);
 }
 
 // `mische_experten` und `geteilten_experten_addieren` fuer ein Token: k
@@ -1898,7 +2296,7 @@ MYL_KERN void myl_kopieren(const myl_i16* quelle, myl_i16* ziel, int zeilen, int
 // q des Kopfes h bei q[h * q_zeile], Schluessel und Werte des Kopfes h /
 // gruppe bei k[(h / gruppe) * kap * d + p * d] fuer die Positionen p < n.
 // `ablage` haelt je Kopf `kap` int32 (Punkte, dann Wahrscheinlichkeiten).
-MYL_KERN void myl_aufmerksamkeit(const myl_i16* q, const myl_i16* k, const myl_i16* v, const myl_i16* lut,
+MYL_GERAET void myl_aufmerksamkeit_rumpf(const myl_i16* q, const myl_i16* k, const myl_i16* v, const myl_i16* lut,
                                  myl_i32* ablage, myl_i16* aus, int q_zeile, int gruppe, int d, int n, int kap,
                                  int mult, int punkt_schieb, int laenge, int lut_schieb, int frac) {
     __shared__ myl_i32 geteilt[KW_HOECHSTENS];
@@ -2022,6 +2420,168 @@ MYL_KERN void myl_aufmerksamkeit(const myl_i16* q, const myl_i16* k, const myl_i
     }
 }
 
+// ⚑ **Die Aufmerksamkeit ueber die Positionen geteilt** (2026-12-14, beim
+// Dekodieren mit langem Kontext): Gitter (Koepfe, Abschnitte zu `C`
+// Positionen) statt einer Fadengruppe je Kopf, in vier Starts:
+// `myl_achtung_punkte` (Punkte wie oben, Groesstes je Abschnitt),
+// `myl_achtung_exp` (Groesstes aller Abschnitte, Exponenten, Summe mit
+// Umlauf je Abschnitt), `myl_achtung_pv` (Gesamtsumme, Wahrscheinlichkeiten
+// wie oben, Wahrscheinlichkeit mal Wert je Abschnitt in int64) und
+// `myl_achtung_summe` (die Abschnitte in fester Reihenfolge, dann wie oben).
+// Groesstes, Summe modulo 2^32 und die exakten int64-Summen haengen nicht an
+// der Reihenfolge, also dieselben Zahlen wie `myl_aufmerksamkeit`.
+// `teile`: je Kopf und Abschnitt ein int32 Groesstes, ein int32 Summe, dann
+// je Kopf, Abschnitt und Dimension ein int64.
+MYL_KERN void myl_achtung_punkte(const myl_i16* q, const myl_i16* k, myl_i32* ablage, myl_i32* teile, int q_zeile,
+                                 int gruppe, int d, int n, int kap, int mult, int punkt_schieb, int C) {
+    __shared__ myl_i32 geteilt[KW_HOECHSTENS];
+    const int h = (int)blockIdx.x;
+    const int c = (int)blockIdx.y;
+    const int abschnitte = (int)gridDim.y;
+    const int f = (int)threadIdx.x;
+    const myl_i16* qh = q + (myl_i64)h * q_zeile;
+    const myl_i16* kh = k + (myl_i64)(h / gruppe) * kap * d;
+    myl_i32* w = ablage + (myl_i64)h * kap;
+    const int von = c * C;
+    const int bis = von + C < n ? von + C : n;
+    const int bahn = f % 32;
+    const int warp = f / 32;
+    const int warps = (int)blockDim.x / 32;
+    myl_i32 m = -2147483647 - 1;
+    for (int p0 = von; p0 < bis; p0 += warps) {
+        const int p = p0 + warp;
+        myl_i64 s = 0;
+        if (p < bis) {
+            for (int i = bahn; i < d; i += 32) {
+                s += (myl_i64)qh[i] * (myl_i64)kh[(myl_i64)p * d + i];
+            }
+        }
+        for (int weite = 16; weite > 0; weite /= 2) {
+            s += myl_tausch(s, weite);
+        }
+        // Die volle Summe gilt in Bahn null (wie oben).
+        if (bahn == 0 && p < bis) {
+            const myl_i32 wert = abschneiden32((myl_i128)rr64(s * (myl_i64)mult, punkt_schieb));
+            w[p] = wert;
+            m = wert > m ? wert : m;
+        }
+    }
+    m = groesstes32(m, geteilt);
+    if (f == 0) {
+        teile[(myl_i64)h * abschnitte + c] = m;
+    }
+}
+
+MYL_KERN void myl_achtung_exp(myl_i32* ablage, myl_i32* teile, const myl_i16* lut, int n, int kap, int laenge,
+                              int lut_schieb, int C) {
+    __shared__ myl_i32 geteilt[KW_HOECHSTENS];
+    const int h = (int)blockIdx.x;
+    const int c = (int)blockIdx.y;
+    const int abschnitte = (int)gridDim.y;
+    const int koepfe = (int)gridDim.x;
+    const int f = (int)threadIdx.x;
+    myl_i32* w = ablage + (myl_i64)h * kap;
+    myl_i32 m = -2147483647 - 1;
+    for (int u = 0; u < abschnitte; u++) {
+        const myl_i32 x = teile[(myl_i64)h * abschnitte + u];
+        m = x > m ? x : m;
+    }
+    const int von = c * C;
+    const int bis = von + C < n ? von + C : n;
+    const myl_i32 lut_eins = (myl_i32)lut[0];
+    myl_i32 teil = 0;
+    for (int p = von + f; p < bis; p += (int)blockDim.x) {
+        const myl_i32 e = exp_nach(saett_minus32(m, w[p]), lut, laenge, lut_schieb, lut_eins);
+        w[p] = e;
+        teil = plus32(teil, e);
+    }
+    geteilt[f] = teil;
+    __syncthreads();
+    for (int weite = (int)blockDim.x / 2; weite > 0; weite /= 2) {
+        if (f < weite) {
+            geteilt[f] = plus32(geteilt[f], geteilt[f + weite]);
+        }
+        __syncthreads();
+    }
+    if (f == 0) {
+        teile[(myl_i64)koepfe * abschnitte + (myl_i64)h * abschnitte + c] = geteilt[0];
+    }
+}
+
+MYL_KERN void myl_achtung_pv(const myl_i16* v, myl_i32* ablage, myl_i32* teile, int gruppe, int d, int n, int kap,
+                             int frac, int C) {
+    const int h = (int)blockIdx.x;
+    const int c = (int)blockIdx.y;
+    const int abschnitte = (int)gridDim.y;
+    const int koepfe = (int)gridDim.x;
+    const int f = (int)threadIdx.x;
+    myl_i32* w = ablage + (myl_i64)h * kap;
+    const myl_i16* vh = v + (myl_i64)(h / gruppe) * kap * d;
+    myl_i32 s = 0;
+    for (int u = 0; u < abschnitte; u++) {
+        s = plus32(s, teile[(myl_i64)koepfe * abschnitte + (myl_i64)h * abschnitte + u]);
+    }
+    const myl_i32 eins = (myl_i32)1 << frac;
+    const int von = c * C;
+    const int bis = von + C < n ? von + C : n;
+    for (int p = von + f; p < bis; p += (int)blockDim.x) {
+        if (s == 0) {
+            const myl_i32 basis = eins / n;
+            const myl_i32 rest = eins - basis * n;
+            w[p] = basis + (p < rest ? 1 : 0);
+            continue;
+        }
+        const myl_i32 num = mal32(w[p], eins);
+        const myl_i32 qq = num / s;
+        const myl_i32 r = num % s;
+        const myl_i64 doppelt = (r < 0 ? -(myl_i64)r : (myl_i64)r) * 2;
+        const myl_i64 nenner = s < 0 ? -(myl_i64)s : (myl_i64)s;
+        if (doppelt > nenner || (doppelt == nenner && (qq & 1) != 0)) {
+            w[p] = ((num > 0) == (s > 0)) ? qq + 1 : qq - 1;
+        } else {
+            w[p] = qq;
+        }
+    }
+    __syncthreads();
+    myl_i64* pv = (myl_i64*)(teile + 2 * (myl_i64)koepfe * abschnitte);
+    for (int i = f; i < d; i += (int)blockDim.x) {
+        myl_i64 a = 0;
+        for (int p = von; p < bis; p++) {
+            a += (myl_i64)w[p] * (myl_i64)vh[(myl_i64)p * d + i];
+        }
+        pv[((myl_i64)h * abschnitte + c) * d + i] = a;
+    }
+}
+
+MYL_KERN void myl_achtung_summe(const myl_i32* teile, myl_i16* aus, int d, int abschnitte, int frac) {
+    const int h = (int)blockIdx.x;
+    const int koepfe = (int)gridDim.x;
+    const myl_i64* pv = (const myl_i64*)(teile + 2 * (myl_i64)koepfe * abschnitte);
+    for (int i = (int)threadIdx.x; i < d; i += (int)blockDim.x) {
+        myl_i64 summe = 0;
+        for (int u = 0; u < abschnitte; u++) {
+            summe += pv[((myl_i64)h * abschnitte + u) * d + i];
+        }
+        aus[(myl_i64)h * d + i] = klemmen16(rr64(summe, frac));
+    }
+}
+
+MYL_KERN void myl_aufmerksamkeit(const myl_i16* q, const myl_i16* k, const myl_i16* v, const myl_i16* lut,
+                                 myl_i32* ablage, myl_i16* aus, int q_zeile, int gruppe, int d, int n, int kap,
+                                 int mult, int punkt_schieb, int laenge, int lut_schieb, int frac) {
+    myl_aufmerksamkeit_rumpf(q, k, v, lut, ablage, aus, q_zeile, gruppe, d, n, kap, mult, punkt_schieb, laenge,
+                             lut_schieb, frac);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_aufmerksamkeit_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_aufmerksamkeit_rumpf((const myl_i16*)e[0], (const myl_i16*)e[1], (const myl_i16*)e[2], (const myl_i16*)e[3],
+                             (myl_i32*)e[4], (myl_i16*)e[5], (int)e[6], (int)e[7], (int)e[8], (int)e[9], (int)e[10],
+                             (int)e[11], (int)e[12], (int)e[13], (int)e[14], (int)e[15]);
+}
+
 // ⚑ **Residual und Norm in einem Start** (2026-12-13), eine Fadengruppe:
 // erst, falls `misch`, das Gemisch wie `myl_mischen` (k Ausgaben ab `b`, ihre
 // Gewichte, der geteilte Experte mal sigmoid seines Tors), sonst `b` selbst;
@@ -2060,7 +2620,7 @@ MYL_GERAET void myl_zaun() {
 // eine einzige Gruppe alles, 15 us je Start.
 MYL_GERAET void normwert_schreiben(myl_i16* aus, int i, myl_i64 prod, int schieb);
 
-MYL_KERN void myl_residual_norm(const myl_i16* a, const myl_u8* fa, const myl_u8* facc, const myl_i16* b,
+MYL_GERAET void myl_residual_norm_rumpf(const myl_i16* a, const myl_u8* fa, const myl_u8* facc, const myl_i16* b,
                                 const myl_i32* gewichte, const myl_i16* geteilt, const myl_i16* tor_roh,
                                 const myl_i16* sig_lut, const myl_u8* fo, myl_i16* r_aus, const myl_i8* gamma,
                                 const myl_u8* gs, const myl_i16* rsqrt, myl_i16* n_aus, unsigned int* zaehler,
@@ -2220,6 +2780,32 @@ MYL_KERN void myl_residual_norm(const myl_i16* a, const myl_u8* fa, const myl_u8
     }
 }
 
+MYL_KERN void myl_residual_norm(const myl_i16* a, const myl_u8* fa, const myl_u8* facc, const myl_i16* b,
+                                const myl_i32* gewichte, const myl_i16* geteilt, const myl_i16* tor_roh,
+                                const myl_i16* sig_lut, const myl_u8* fo, myl_i16* r_aus, const myl_i8* gamma,
+                                const myl_u8* gs, const myl_i16* rsqrt, myl_i16* n_aus, unsigned int* zaehler,
+                                myl_u64* quad, const myl_i8* teil_abst, int n, int misch, int k,
+                                int frac, int tor_frac, int sig_laenge, int sig_versatz, int sig_ein, int sig_aus,
+                                int mit_norm, int rsqrt_laenge, int lut_ein, int lut_aus, int inv_n, int aus_frac,
+                                int bezug, int teile) {
+    myl_residual_norm_rumpf(a, fa, facc, b, gewichte, geteilt, tor_roh, sig_lut, fo, r_aus, gamma, gs, rsqrt, n_aus,
+                            zaehler, quad, teil_abst, n, misch, k, frac, tor_frac, sig_laenge, sig_versatz, sig_ein,
+                            sig_aus, mit_norm, rsqrt_laenge, lut_ein, lut_aus, inv_n, aus_frac, bezug, teile);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_residual_norm_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_residual_norm_rumpf((const myl_i16*)e[0], (const myl_u8*)e[1], (const myl_u8*)e[2], (const myl_i16*)e[3],
+                            (const myl_i32*)e[4], (const myl_i16*)e[5], (const myl_i16*)e[6], (const myl_i16*)e[7],
+                            (const myl_u8*)e[8], (myl_i16*)e[9], (const myl_i8*)e[10], (const myl_u8*)e[11],
+                            (const myl_i16*)e[12], (myl_i16*)e[13], (unsigned int*)e[14], (myl_u64*)e[15],
+                            (const myl_i8*)e[16], (int)e[17], (int)e[18], (int)e[19], (int)e[20], (int)e[21],
+                            (int)e[22], (int)e[23], (int)e[24], (int)e[25], (int)e[26], (int)e[27], (int)e[28],
+                            (int)e[29], (int)e[30], (int)e[31], (int)e[32], (int)e[33]);
+}
+
 // Ein Wert der Norm: `prod` um `schieb` umskalieren (rechts mit Runden,
 // links mit Umlauf, ausserhalb mit Kappen) und nach `aus[i]` kappen.
 MYL_GERAET void normwert_schreiben(myl_i16* aus, int i, myl_i64 prod, int schieb) {
@@ -2245,10 +2831,11 @@ MYL_GERAET void normwert_schreiben(myl_i16* aus, int i, myl_i64 prod, int schieb
 #define ZS_SPALTEN 32
 #define ZS_GRUPPEN 16
 #define ZS_JE 8
-MYL_KERN void myl_zustand_spalten(myl_i64* werte, const myl_i16* q, const myl_i16* k, const myl_i16* v,
-                                  const myl_i64* g, const myl_i16* beta, myl_u64* akkus, int sd, int wd,
-                                  int faecher, int zerfall, int kv_schieb, int intern_wert, int wert_frac,
-                                  int links) {
+// Ein Schritt auf den Zeilen eines Fadens, ohne Laden und Speichern: `st`
+// haelt seine (hoechstens `ZS_JE`) Werte des Zustands davor und danach.
+MYL_GERAET void zs_schritt(myl_i64* st, const myl_i16* q, const myl_i16* k, const myl_i16* v, const myl_i64* g,
+                           const myl_i16* beta, myl_u64* akkus, int sd, int wd, int faecher, int zerfall,
+                           int kv_schieb, int intern_wert, int wert_frac, int links) {
     __shared__ myl_u64 hoch[ZS_GRUPPEN][ZS_SPALTEN];
     __shared__ myl_u64 tief[ZS_GRUPPEN][ZS_SPALTEN];
     __shared__ myl_i32 delta[ZS_SPALTEN];
@@ -2256,7 +2843,6 @@ MYL_KERN void myl_zustand_spalten(myl_i64* werte, const myl_i16* q, const myl_i1
     const int tx = (int)threadIdx.x;
     const int ty = (int)threadIdx.y;
     const int b = (int)blockIdx.y * ZS_SPALTEN + tx;
-    myl_i64* S = werte + (myl_i64)h * sd * wd;
     const int s_kopf = h / faecher;
     const myl_i16* qh = q + (myl_i64)s_kopf * sd;
     const myl_i16* kh = k + (myl_i64)s_kopf * sd;
@@ -2268,7 +2854,7 @@ MYL_KERN void myl_zustand_spalten(myl_i64* werte, const myl_i16* q, const myl_i1
         const int a = ty + ZS_GRUPPEN * j;
         sv[j] = 0;
         if (a < sd) {
-            sv[j] = (myl_i64)rr128((myl_i128)S[(myl_i64)a * wd + b] * (myl_i128)gh, zerfall);
+            sv[j] = (myl_i64)rr128((myl_i128)st[j] * (myl_i128)gh, zerfall);
             kv += (myl_i128)sv[j] * (myl_i128)kh[a];
         }
     }
@@ -2296,7 +2882,7 @@ MYL_KERN void myl_zustand_spalten(myl_i64* werte, const myl_i16* q, const myl_i1
             if (kh[a] != 0) {
                 s = umlauf_plus(s, umlauf_links((myl_i64)kh[a] * (myl_i64)d, links));
             }
-            S[(myl_i64)a * wd + b] = s;
+            st[j] = s;
             akku += (myl_i128)s * (myl_i128)qh[a];
         }
     }
@@ -2312,6 +2898,62 @@ MYL_KERN void myl_zustand_spalten(myl_i64* werte, const myl_i16* q, const myl_i1
         akkus[((myl_i64)h * wd + b) * 2] = (myl_u64)summe;
         akkus[((myl_i64)h * wd + b) * 2 + 1] = (myl_u64)(summe >> 64);
     }
+    // Die gemeinsamen Felder gehoeren danach dem naechsten Schritt.
+    __syncthreads();
+}
+
+// Die Zeilen eines Fadens aus dem Zustand des Kopfes laden und speichern.
+MYL_GERAET void zs_laden(const myl_i64* werte, myl_i64* st, int sd, int wd) {
+    const myl_i64* S = werte + (myl_i64)blockIdx.x * sd * wd;
+    const int b = (int)blockIdx.y * ZS_SPALTEN + (int)threadIdx.x;
+    MYL_ABROLLEN
+    for (int j = 0; j < ZS_JE; j++) {
+        const int a = (int)threadIdx.y + ZS_GRUPPEN * j;
+        st[j] = a < sd ? S[(myl_i64)a * wd + b] : 0;
+    }
+}
+
+MYL_GERAET void zs_speichern(myl_i64* werte, const myl_i64* st, int sd, int wd) {
+    myl_i64* S = werte + (myl_i64)blockIdx.x * sd * wd;
+    const int b = (int)blockIdx.y * ZS_SPALTEN + (int)threadIdx.x;
+    MYL_ABROLLEN
+    for (int j = 0; j < ZS_JE; j++) {
+        const int a = (int)threadIdx.y + ZS_GRUPPEN * j;
+        if (a < sd) {
+            S[(myl_i64)a * wd + b] = st[j];
+        }
+    }
+}
+
+MYL_KERN void myl_zustand_spalten(myl_i64* werte, const myl_i16* q, const myl_i16* k, const myl_i16* v,
+                                  const myl_i64* g, const myl_i16* beta, myl_u64* akkus, int sd, int wd,
+                                  int faecher, int zerfall, int kv_schieb, int intern_wert, int wert_frac,
+                                  int links) {
+    myl_i64 st[ZS_JE];
+    zs_laden(werte, st, sd, wd);
+    zs_schritt(st, q, k, v, g, beta, akkus, sd, wd, faecher, zerfall, kv_schieb, intern_wert, wert_frac, links);
+    zs_speichern(werte, st, sd, wd);
+}
+
+// ⚑ **Der Zustandsschritt fuer eine Folge von Token** (gebuendelter Vorlauf,
+// 2026-12-14): je Token eine Zeile in `tafel` mit den Argumenten des
+// Einzelstarts (derselbe Zustand `werte` in jeder). Jede Fadengruppe besitzt
+// ihre Spalten ganz, also laedt sie ihren Teil des Zustands einmal, rechnet
+// die Token der Reihe nach in Registern und speichert ihn einmal; dieselben
+// Schritte wie `n` Einzelstarts.
+MYL_KERN void MYL_GRENZEN(ZS_SPALTEN * ZS_GRUPPEN, 2) myl_zustand_spalten_folge(const myl_u64* tafel, int zeile, int n) {
+    myl_i64 st[ZS_JE];
+    myl_i64* werte = (myl_i64*)tafel[0];
+    const int sd = (int)tafel[7];
+    const int wd = (int)tafel[8];
+    zs_laden(werte, st, sd, wd);
+    for (int t = 0; t < n; t++) {
+        const myl_u64* e = tafel + (myl_i64)t * zeile;
+        zs_schritt(st, (const myl_i16*)e[1], (const myl_i16*)e[2], (const myl_i16*)e[3], (const myl_i64*)e[4],
+                   (const myl_i16*)e[5], (myl_u64*)e[6], sd, wd, (int)e[9], (int)e[10], (int)e[11], (int)e[12],
+                   (int)e[13], (int)e[14]);
+    }
+    zs_speichern(werte, st, sd, wd);
 }
 
 // ⚑ **Ausgang der Zustandsschicht je Kopf** (2026-12-13): aus den rohen
@@ -2319,7 +2961,7 @@ MYL_KERN void myl_zustand_spalten(myl_i64* werte, const myl_i16* q, const myl_i1
 // Norm (`rmsnorm_kern` mit dieser Skala, eps) und das Tor `silu_produkt(z,
 // normiert)`, alles in einem Start. Eine Fadengruppe je Kopf, Zweierpotenz
 // Faeden, mindestens wd. skalen: z_frac, zwischen_frac, norm_aus_frac.
-MYL_KERN void myl_zustand_aus(const myl_u64* akkus, const myl_i16* z, const myl_i8* gamma, const myl_u8* gs,
+MYL_GERAET void myl_zustand_aus_rumpf(const myl_u64* akkus, const myl_i16* z, const myl_i8* gamma, const myl_u8* gs,
                               const myl_i16* rsqrt, const myl_i16* silu_lut, const myl_i32* skalen, myl_i16* aus,
                               myl_i32* fracs, int wd, int max_schieb, int rsqrt_laenge, int lut_ein, int lut_aus,
                               int inv_n, int eps, int silu_laenge, int silu_ein, int silu_versatz, int silu_aus) {
@@ -2385,6 +3027,24 @@ MYL_KERN void myl_zustand_aus(const myl_u64* akkus, const myl_i16* z, const myl_
     }
 }
 
+MYL_KERN void myl_zustand_aus(const myl_u64* akkus, const myl_i16* z, const myl_i8* gamma, const myl_u8* gs,
+                              const myl_i16* rsqrt, const myl_i16* silu_lut, const myl_i32* skalen, myl_i16* aus,
+                              myl_i32* fracs, int wd, int max_schieb, int rsqrt_laenge, int lut_ein, int lut_aus,
+                              int inv_n, int eps, int silu_laenge, int silu_ein, int silu_versatz, int silu_aus) {
+    myl_zustand_aus_rumpf(akkus, z, gamma, gs, rsqrt, silu_lut, skalen, aus, fracs, wd, max_schieb, rsqrt_laenge,
+                          lut_ein, lut_aus, inv_n, eps, silu_laenge, silu_ein, silu_versatz, silu_aus);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_zustand_aus_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_zustand_aus_rumpf((const myl_u64*)e[0], (const myl_i16*)e[1], (const myl_i8*)e[2], (const myl_u8*)e[3],
+                          (const myl_i16*)e[4], (const myl_i16*)e[5], (const myl_i32*)e[6], (myl_i16*)e[7],
+                          (myl_i32*)e[8], (int)e[9], (int)e[10], (int)e[11], (int)e[12], (int)e[13], (int)e[14],
+                          (int)e[15], (int)e[16], (int)e[17], (int)e[18], (int)e[19]);
+}
+
 // ⚑ **Die Vorbereitung der Zustandsschicht in einem Start** (2026-12-13), wie
 // nacheinander `myl_faltung`, die Einheitslaenge von q und k (`myl_rmsnorm`
 // je Schluesselkopf), `myl_zustand_vor` und `myl_umskalieren` fuer v. Jede
@@ -2395,7 +3055,7 @@ MYL_KERN void myl_zustand_aus(const myl_u64* akkus, const myl_i16* z, const myl_
 // zahlen: kanaele, qkv_frac, sig_laenge, sig_versatz, sig_ein, sig_aus, sk,
 // sd, wk, rsqrt_laenge, lut_ein, lut_aus, norm_frac, sp_laenge, sp_ein,
 // sp_aus, zf_laenge, zf_raster, zf_aus, wert_frac, b_frac, a_frac.
-MYL_KERN void myl_zustand_vorbereiten(const myl_i8* conv_w, const myl_u8* conv_s, const myl_u8* conv_af,
+MYL_GERAET void myl_zustand_vorbereiten_rumpf(const myl_i8* conv_w, const myl_u8* conv_s, const myl_u8* conv_af,
                                       const myl_i16* sig_lut, myl_i16* fenster, const myl_i16* qkv,
                                       const myl_i32* q_xs, const myl_i32* k_xs, const myl_i8* eins,
                                       const myl_u8* null_s, const myl_i16* rsqrt, myl_i16* qn, myl_i16* kn,
@@ -2449,6 +3109,37 @@ MYL_KERN void myl_zustand_vorbereiten(const myl_i8* conv_w, const myl_u8* conv_s
     }
 }
 
+MYL_KERN void myl_zustand_vorbereiten(const myl_i8* conv_w, const myl_u8* conv_s, const myl_u8* conv_af,
+                                      const myl_i16* sig_lut, myl_i16* fenster, const myl_i16* qkv,
+                                      const myl_i32* q_xs, const myl_i32* k_xs, const myl_i8* eins,
+                                      const myl_u8* null_s, const myl_i16* rsqrt, myl_i16* qn, myl_i16* kn,
+                                      const myl_u8* v_fin, myl_i16* vw, const myl_i16* b_roh, const myl_i16* a_roh,
+                                      const myl_i32* softplus_rest, const myl_i32* zerfall_exp,
+                                      const myl_i16* dt_bias, const myl_u8* dt_s, const myl_i16* exp_a,
+                                      const myl_u8* exp_s, myl_i16* beta, myl_i64* g, const myl_i32* z) {
+    myl_zustand_vorbereiten_rumpf(conv_w, conv_s, conv_af, sig_lut, fenster, qkv, q_xs, k_xs, eins, null_s, rsqrt, qn, kn, v_fin, vw, b_roh, a_roh, softplus_rest, zerfall_exp, dt_bias, dt_s, exp_a, exp_s, beta, g, z);
+}
+
+// ⚑ Fuer eine Folge von Token (gebuendelter Vorlauf): je Token eine Zeile in
+// `tafel` mit den Argumenten des Einzelstarts, der Reihe nach in derselben
+// Fadengruppe. Jede Gruppe schiebt nur die Fenster ihrer eigenen Kanaele
+// (siehe oben), also sieht sie beim naechsten Token ihre eigenen Schritte.
+MYL_KERN void myl_zustand_vorbereiten_folge(const myl_u64* tafel, int zeile, int n) {
+    for (int t = 0; t < n; t++) {
+        const myl_u64* e = tafel + (myl_i64)t * zeile;
+        myl_zustand_vorbereiten_rumpf((const myl_i8*)e[0], (const myl_u8*)e[1], (const myl_u8*)e[2],
+                                      (const myl_i16*)e[3], (myl_i16*)e[4], (const myl_i16*)e[5],
+                                      (const myl_i32*)e[6], (const myl_i32*)e[7], (const myl_i8*)e[8],
+                                      (const myl_u8*)e[9], (const myl_i16*)e[10], (myl_i16*)e[11], (myl_i16*)e[12],
+                                      (const myl_u8*)e[13], (myl_i16*)e[14], (const myl_i16*)e[15],
+                                      (const myl_i16*)e[16], (const myl_i32*)e[17], (const myl_i32*)e[18],
+                                      (const myl_i16*)e[19], (const myl_u8*)e[20], (const myl_i16*)e[21],
+                                      (const myl_u8*)e[22], (myl_i16*)e[23], (myl_i64*)e[24],
+                                      (const myl_i32*)e[25]);
+        __syncthreads();
+    }
+}
+
 // ⚑ **Die Vorbereitung der Aufmerksamkeit in einem Start** (2026-12-13), wie
 // nacheinander die q/k-Norm (`qk_norm_heads`), RoPE (`rotate_half_split_i16`)
 // fuer q und k, und das Ablegen von k und v im Speicher und im
@@ -2458,7 +3149,7 @@ MYL_KERN void myl_zustand_vorbereiten(const myl_i8* conv_w, const myl_u8* conv_s
 // (Zeilenabstand kap * d) und nach `ablage` (k-Koepfe, dann v-Koepfe).
 // zahlen: koepfe, kv, d, q_zeile, q_frac, k_frac, q_out, k_out, halb, pos,
 // rope_frac, kap, rsqrt_laenge, lut_ein, lut_aus, inv_n.
-MYL_KERN void myl_achtung_vorbereiten(const myl_i16* qr, const myl_i16* kr, const myl_i16* vr, const myl_i8* qg,
+MYL_GERAET void myl_achtung_vorbereiten_rumpf(const myl_i16* qr, const myl_i16* kr, const myl_i16* vr, const myl_i8* qg,
                                       const myl_u8* qgs, const myl_i8* kg, const myl_u8* kgs, const myl_i16* rsqrt,
                                       const myl_i16* cos_lut, const myl_i16* sin_lut, myl_i16* qn, myl_i16* kc,
                                       myl_i16* vc, myl_i16* ablage, int koepfe, int kv, int d, int q_zeile,
@@ -2506,6 +3197,30 @@ MYL_KERN void myl_achtung_vorbereiten(const myl_i16* qr, const myl_i16* kr, cons
             ablage[(myl_i64)(kv + h) * d + f] = vr[(myl_i64)h * d + f];
         }
     }
+}
+
+MYL_KERN void myl_achtung_vorbereiten(const myl_i16* qr, const myl_i16* kr, const myl_i16* vr, const myl_i8* qg,
+                                      const myl_u8* qgs, const myl_i8* kg, const myl_u8* kgs, const myl_i16* rsqrt,
+                                      const myl_i16* cos_lut, const myl_i16* sin_lut, myl_i16* qn, myl_i16* kc,
+                                      myl_i16* vc, myl_i16* ablage, int koepfe, int kv, int d, int q_zeile,
+                                      int q_frac, int k_frac, int q_out, int k_out, int halb, int pos, int rope_frac,
+                                      int kap, int rsqrt_laenge, int lut_ein, int lut_aus, int inv_n) {
+    myl_achtung_vorbereiten_rumpf(qr, kr, vr, qg, qgs, kg, kgs, rsqrt, cos_lut, sin_lut, qn, kc, vc, ablage, koepfe,
+                                  kv, d, q_zeile, q_frac, k_frac, q_out, k_out, halb, pos, rope_frac, kap,
+                                  rsqrt_laenge, lut_ein, lut_aus, inv_n);
+}
+
+// Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
+// Argumente des Einzelstarts in ihrer Reihenfolge (gebuendelter Vorlauf).
+MYL_KERN void myl_achtung_vorbereiten_z(const myl_u64* tafel, int zeile) {
+    const myl_u64* e = tafel + (myl_i64)blockIdx.z * zeile;
+    myl_achtung_vorbereiten_rumpf((const myl_i16*)e[0], (const myl_i16*)e[1], (const myl_i16*)e[2],
+                                  (const myl_i8*)e[3], (const myl_u8*)e[4], (const myl_i8*)e[5],
+                                  (const myl_u8*)e[6], (const myl_i16*)e[7], (const myl_i16*)e[8],
+                                  (const myl_i16*)e[9], (myl_i16*)e[10], (myl_i16*)e[11], (myl_i16*)e[12],
+                                  (myl_i16*)e[13], (int)e[14], (int)e[15], (int)e[16], (int)e[17], (int)e[18],
+                                  (int)e[19], (int)e[20], (int)e[21], (int)e[22], (int)e[23], (int)e[24],
+                                  (int)e[25], (int)e[26], (int)e[27], (int)e[28], (int)e[29]);
 }
 
 // ⚑ **Der Anteil einer Karte am Gemisch** (2026-12-13): die gewichtete Summe

@@ -272,6 +272,7 @@ fn die_kerne_des_kartenwegs_rechnen_wie_die_cpu() {
                 st.gitter.1 as i32,
                 st.gruppe.0 as i32,
                 st.gruppe.1 as i32,
+                st.z as i32,
             ];
             for n in kopf.iter().chain(st.adressen.iter().map(|&i| i as i32).collect::<Vec<_>>().iter()).chain(&st.zahlen) {
                 e.extend_from_slice(&n.to_le_bytes());

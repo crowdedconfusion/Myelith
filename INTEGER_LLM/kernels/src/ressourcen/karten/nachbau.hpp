@@ -75,6 +75,10 @@ static void myl_starten(MylDrei gitter, MylDrei gruppe, F kern) {
                 for (auto& t : alle) {
                     t.join();
                 }
+                // Die Schranke endet mit dieser Gruppe; der Zeiger auf sie
+                // auch (g++ 13 meldet sonst `-Wdangling-pointer`, mit
+                // `-Werror` scheitert der Nachbau: die rote CI seit a095593).
+                myl_schranke = nullptr;
             }
         }
     }

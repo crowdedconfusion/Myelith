@@ -42,6 +42,15 @@ pub enum Wegkern {
     Sammel,
     /// Der Kopf in 12 Bit (`myl_kopf12`).
     Kopf12,
+    /// Der Sammelkern im Stapel (`myl_mv_stapel`) und der Kachelkern
+    /// (`myl_mm_stapel`).
+    Stapel,
+    StapelMm,
+    /// Die Aufmerksamkeit ueber die Positionen geteilt (`myl_achtung_*`).
+    AchtungPunkte,
+    AchtungExp,
+    AchtungPv,
+    AchtungSumme,
 }
 
 impl Wegkern {
@@ -69,6 +78,12 @@ impl Wegkern {
             Wegkern::MischenTeil => A::MischenTeil,
             Wegkern::Sammel => A::Sammel,
             Wegkern::Kopf12 => A::Kopf12,
+            Wegkern::Stapel => A::Stapel,
+            Wegkern::StapelMm => A::StapelMm,
+            Wegkern::AchtungPunkte => A::AchtungPunkte,
+            Wegkern::AchtungExp => A::AchtungExp,
+            Wegkern::AchtungPv => A::AchtungPv,
+            Wegkern::AchtungSumme => A::AchtungSumme,
         }
     }
 }
@@ -221,6 +236,123 @@ impl Wegkarte {
         self.karte.starten_sammel_in(strom, tabelle, anzahl, bloecke)
     }
 
+    /// **Startet einen Stapelkern**: `kern` ist [`Wegkern::Stapel`]
+    /// (`myl_mv_stapel`, je Fadengruppe `je_gruppe` Token) oder
+    /// [`Wegkern::StapelMm`] (`myl_mm_stapel`, Kacheln zu
+    /// [`Wegkarte::MM_TOKEN`] Token); `tabelle` mit `anzahl` Auftraegen und
+    /// `bloecke` Fadengruppen in x, je Auftrag in `listen` Anfang und Zahl
+    /// seiner Token in `xs` und `auss`, `gruppen_y` Gruppen in y.
+    ///
+    /// # Safety
+    ///
+    /// Wie [`Wegkarte::sammel`]; dazu zeigt jede Adresse in `xs` und `auss`
+    /// auf eine Eingabe und ein Ziel passender Groesse.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn stapel_in(
+        &self,
+        strom: usize,
+        kern: Wegkern,
+        (tabelle, listen, xs, auss): (u64, u64, u64, u64),
+        anzahl: usize,
+        bloecke: usize,
+        je_gruppe: usize,
+        gruppen_y: usize,
+    ) -> Result<(), String> {
+        let ganz = |v: usize| i32::try_from(v).map_err(|_| format!("{v} passt nicht in int32"));
+        let y = u32::try_from(gruppen_y).map_err(|_| "zu viele Gruppen in y".to_string())?;
+        let (zahlen, gruppe) = match kern {
+            Wegkern::Stapel => (vec![ganz(anzahl)?, ganz(bloecke)?, ganz(je_gruppe)?], (32, treiber::SAMMEL_Y)),
+            Wegkern::StapelMm => (vec![ganz(anzahl)?, ganz(bloecke)?], (128, 1)),
+            _ => return Err("kein Stapelkern".into()),
+        };
+        // SAFETY: vom Aufrufer verbuergt (siehe oben).
+        unsafe { self.starten_in(strom, kern, &[tabelle, listen, xs, auss], &zahlen, (ganz(bloecke)? as u32, y), gruppe) }
+    }
+
+    /// **Startet die Huelle `<kern>_z`** fuer `token` Token: `tafel` haelt je
+    /// Token eine Zeile von `zeile` Werten, die Adressen und Zahlen des
+    /// Einzelstarts dieses Tokens (Zahlen mit Vorzeichen auf 64 Bit
+    /// erweitert); Gitter und Fadengruppe wie beim Einzelstart.
+    ///
+    /// # Safety
+    ///
+    /// Wie [`Wegkarte::starten_in`] fuer jede Zeile.
+    pub unsafe fn starten_z_in(
+        &self,
+        strom: usize,
+        kern: Wegkern,
+        (tafel, zeile): (u64, usize),
+        gitter: (u32, u32),
+        token: usize,
+        gruppe: (u32, u32),
+    ) -> Result<(), String> {
+        let z = kern.allgemein().z().ok_or_else(|| format!("{kern:?} hat keine Huelle in z"))?;
+        let zeile = i32::try_from(zeile).map_err(|_| "zu lange Zeile".to_string())?;
+        let token = u32::try_from(token).map_err(|_| "zu viele Token".to_string())?;
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        self.karte.starten_allgemein_z_in(strom, z, &[tafel], &[zeile], (gitter.0, gitter.1, token), gruppe)
+    }
+
+    /// **Startet den Kern fuer eine Folge** (`<kern>_folge`) ueber `token`
+    /// Token der Reihe nach: `tafel` wie bei [`Wegkarte::starten_z_in`],
+    /// Gitter und Fadengruppe wie beim Einzelstart.
+    ///
+    /// # Safety
+    ///
+    /// Wie [`Wegkarte::starten_in`] fuer jede Zeile.
+    pub unsafe fn starten_folge_in(
+        &self,
+        strom: usize,
+        kern: Wegkern,
+        (tafel, zeile): (u64, usize),
+        gitter: (u32, u32),
+        token: usize,
+        gruppe: (u32, u32),
+    ) -> Result<(), String> {
+        let f = kern.allgemein().folge().ok_or_else(|| format!("{kern:?} hat keinen Kern fuer eine Folge"))?;
+        let zeile = i32::try_from(zeile).map_err(|_| "zu lange Zeile".to_string())?;
+        let token = i32::try_from(token).map_err(|_| "zu viele Token".to_string())?;
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        self.karte.starten_allgemein_in(strom, f, &[tafel], &[zeile, token], gitter, gruppe)
+    }
+
+    /// Hat `kern` einen Kern fuer eine Folge?
+    pub fn hat_folge(kern: Wegkern) -> bool {
+        kern.allgemein().folge().is_some()
+    }
+
+    /// **Festgehaltener Speicher des Wirts** fuer [`Wegpuffer::hoch_im_strom`];
+    /// `None`, wenn der Treiber das nicht kann (dann synchron hinauf).
+    pub fn wirtspuffer(&self, bytes: usize) -> Option<Wirtspuffer> {
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren().ok()?;
+        let zeiger = self.karte.wirt_neu(bytes)?;
+        Some(Wirtspuffer { karte: self.karte, zeiger, bytes })
+    }
+
+    /// **Beginnt die Aufnahme** des Stroms `strom` (CUDA Graph); `false`,
+    /// wenn der Treiber das nicht kann. Beenden mit
+    /// [`Wegkarte::aufnahme_beenden`], im selben Strom.
+    pub fn aufnahme_beginnen(&self, strom: usize) -> Result<bool, String> {
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        self.karte.aufnahme_beginnen(strom)
+    }
+
+    pub fn aufnahme_beenden(&self, strom: usize) -> Result<Weggraph, String> {
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        let (graph, instanz) = self.karte.aufnahme_beenden(strom)?;
+        Ok(Weggraph { karte: self.karte, graph, instanz })
+    }
+
+    /// Hat `kern` eine Huelle in z?
+    pub fn hat_z(kern: Wegkern) -> bool {
+        kern.allgemein().z().is_some()
+    }
+
     /// Alle Karten, die rechnen duerfen.
     pub fn alle() -> Vec<Wegkarte> {
         super::verbund().karten.iter().filter(|k| k.darf_rechnen()).map(|karte| Wegkarte { karte }).collect()
@@ -236,6 +368,20 @@ impl Wegkarte {
         }
         zeilen.div_ceil(treiber::sammel_zeilen(art, spalten))
     }
+
+    /// Zeilen und Token je Fadengruppe des Kachelkerns (`MM_ZEILEN`,
+    /// `MM_TOKEN` in `kerne.cu`).
+    pub const MM_ZEILEN: usize = 64;
+    pub const MM_TOKEN: usize = 16;
+
+    /// Fadengruppen eines Auftrags im Kachelkern (`myl_mm_stapel`); das up
+    /// eines Paars hat keine.
+    pub fn mm_bloecke(zeilen: usize, art: i32) -> usize {
+        if art & 0x800 != 0 {
+            return 0;
+        }
+        zeilen.div_ceil(Self::MM_ZEILEN)
+    }
 }
 
 /// **Ein Puffer auf einer Karte**, freigegeben beim Verwerfen.
@@ -243,6 +389,79 @@ pub struct Wegpuffer {
     karte: &'static treiber::Karte,
     zeiger: treiber::Zeiger,
     bytes: usize,
+}
+
+/// **Ein aufgenommener Ablauf** (CUDA Graph), freigegeben beim Verwerfen.
+pub struct Weggraph {
+    karte: &'static treiber::Karte,
+    graph: usize,
+    instanz: usize,
+}
+
+impl std::fmt::Debug for Weggraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Weggraph({})", self.karte.name)
+    }
+}
+
+impl Weggraph {
+    /// Startet den Ablauf im Strom `strom`.
+    pub fn starten(&self, strom: usize) -> Result<(), String> {
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        self.karte.graph_starten(self.instanz, strom)
+    }
+}
+
+impl Drop for Weggraph {
+    fn drop(&mut self) {
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        if self.karte.aktivieren().is_ok() {
+            self.karte.graph_freigeben(self.graph, self.instanz);
+        }
+    }
+}
+
+/// **Festgehaltener Speicher des Wirts** fuer das Hinauf im Strom
+/// ([`Wegpuffer::hoch_im_strom`]), freigegeben beim Verwerfen.
+pub struct Wirtspuffer {
+    karte: &'static treiber::Karte,
+    zeiger: usize,
+    bytes: usize,
+}
+
+impl std::fmt::Debug for Wirtspuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Wirtspuffer({} Byte)", self.bytes)
+    }
+}
+
+impl Wirtspuffer {
+    /// Schreibt `daten` ab `versatz`.
+    ///
+    /// # Safety
+    ///
+    /// Keine Kopie im Strom liest diesen Bereich noch (sie ist ausgefuehrt,
+    /// etwa weil die Karte seitdem gewartet hat).
+    pub unsafe fn schreiben(&mut self, versatz: usize, daten: &[u8]) -> Result<(), String> {
+        if versatz + daten.len() > self.bytes {
+            return Err(format!("{} Byte ab {versatz} passen nicht in {}", daten.len(), self.bytes));
+        }
+        // SAFETY: Der Bereich liegt im belegten Puffer (oben geprueft), und
+        // laut Aufrufer liest ihn gerade keine Kopie.
+        unsafe { std::ptr::copy_nonoverlapping(daten.as_ptr(), (self.zeiger + versatz) as *mut u8, daten.len()) };
+        Ok(())
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl Drop for Wirtspuffer {
+    fn drop(&mut self) {
+        self.karte.wirt_frei(self.zeiger);
+    }
 }
 
 impl std::fmt::Debug for Wegpuffer {
@@ -274,6 +493,24 @@ impl Wegpuffer {
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.hoch(self.zeiger + versatz as u64, daten)
+    }
+
+    /// **Kopiert `n` Byte ab `w_versatz` des Wirtspuffers `w` im Strom
+    /// `strom` an `versatz`**, ohne den Wirt anzuhalten; die Kopie reiht sich
+    /// zwischen die Kerne dieses Stroms.
+    ///
+    /// # Safety
+    ///
+    /// Der Bereich des Wirtspuffers bleibt unveraendert, bis der Strom die
+    /// Kopie ausgefuehrt hat, und `w` lebt so lange.
+    pub unsafe fn hoch_im_strom(&self, strom: usize, versatz: usize, w: &Wirtspuffer, w_versatz: usize, n: usize) -> Result<(), String> {
+        if versatz + n > self.bytes || w_versatz + n > w.bytes {
+            return Err(format!("{n} Byte passen nicht ({versatz} in {}, {w_versatz} in {})", self.bytes, w.bytes));
+        }
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        // SAFETY: Bereiche oben geprueft; das Uebrige verbuergt der Aufrufer.
+        unsafe { self.karte.hoch_im_strom(strom, self.zeiger + versatz as u64, (w.zeiger + w_versatz) as *const u8, n) }
     }
 
     /// Kopiert ab `versatz` herunter (wartet, bis die Karte davor fertig ist).

@@ -1862,11 +1862,43 @@ impl IntegerModel {
                 .map(|(i, &t)| self.vierstrom_durch(t, pos_start + i, cache))
                 .collect();
         }
-        let zustaende: Vec<Vec<i16>> =
-            token_ids.iter().map(|&t| self.embed_token(t)).collect();
+        // ⚑ **Ueber den Kartenweg, ohne Kopf** (2026-12-14): Beim 35B
+        //   rechnete die Vorbereitung gebuendelt auf der CPU, rund 58 Token/s.
+        //   Zuerst der gebuendelte Vorlauf (`Kartenweg::vorlauf`, eine Karte:
+        //   dieselben Schritte wie beim Dekodieren, jede Matrix einmal je
+        //   Stueck), sonst Token fuer Token durch den Weg des Dekodierens
+        //   (zwei Karten). Beides bitgleich zum Dekodieren und damit zur CPU;
+        //   zurueck kommt derselbe Zustand vor der Schlussnorm. Was der Weg
+        //   nicht nimmt (`None`), rechnet ab dort die CPU wie bisher. Mit einem
+        //   Blick nach jeder Ebene bleibt es bei der CPU. Abschalten:
+        //   `MYL_KARTENWEG_VORLAUF=0` (alles), `MYL_KARTENWEG_STAPEL=0` (nur
+        //   den gebuendelten).
+        let mut zustaende: Vec<Vec<i16>> = Vec::with_capacity(token_ids.len());
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        if nach_ebene.is_none() && std::env::var("MYL_KARTENWEG_VORLAUF").map_or(true, |v| v.trim() != "0") {
+            if let Some(weg) = self.kartenweg.get_or_init(|| crate::kartenweg::Kartenweg::bauen(self)).as_ref() {
+                let eingebettet: Vec<Vec<i16>> = token_ids.iter().map(|&t| self.embed_token(t)).collect();
+                if let Some(z) = weg.vorlauf(self, &eingebettet, pos_start, cache) {
+                    return z;
+                }
+                for (b, &t) in token_ids.iter().enumerate() {
+                    match weg.token(self, &self.embed_token(t), pos_start + b, cache, None) {
+                        Some((h, _)) => zustaende.push(h),
+                        None => break,
+                    }
+                }
+            }
+        }
+        let fertig = zustaende.len();
+        if fertig == token_ids.len() {
+            return zustaende;
+        }
+        let rest: Vec<Vec<i16>> =
+            token_ids[fertig..].iter().map(|&t| self.embed_token(t)).collect();
         let belegung: Vec<Belegung> =
-            (0..token_ids.len()).map(|b| Belegung { speicher: 0, position: pos_start + b }).collect();
-        self.ebenen_stapel_innen(zustaende, &belegung, std::slice::from_mut(cache), 0, self.layers.len(), nach_ebene)
+            (fertig..token_ids.len()).map(|b| Belegung { speicher: 0, position: pos_start + b }).collect();
+        zustaende.extend(self.ebenen_stapel_innen(rest, &belegung, std::slice::from_mut(cache), 0, self.layers.len(), nach_ebene));
+        zustaende
     }
 
     /// ⚑ **Ebenen `[von, bis)` fuer einen Stapel von Zustaenden, die zu

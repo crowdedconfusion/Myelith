@@ -29,6 +29,8 @@ pub(super) struct Kernschritt {
     pub zahlen: Vec<i32>,
     pub gitter: (u32, u32),
     pub gruppe: (u32, u32),
+    /// Gruppen in z (eins ausser bei den Huellen `<kern>_z`).
+    pub z: u32,
 }
 
 impl Kernprobe {
@@ -46,7 +48,7 @@ impl Kernprobe {
         Kernprobe {
             name,
             puffer,
-            schritte: vec![Kernschritt { kern, adressen, zahlen, gitter, gruppe }],
+            schritte: vec![Kernschritt { kern, adressen, zahlen, gitter, gruppe, z: 1 }],
             erwartet,
             adressen: Vec::new(),
         }
@@ -118,6 +120,9 @@ pub(super) fn kernproben() -> Vec<Kernprobe> {
     sammel_teilsummen_proben(&mut z, &mut f);
     kopf12_proben(&mut z, &mut f);
     sammel_paar_proben(&mut z, &mut f);
+    stapel_proben(&mut z, &mut f);
+    z_proben(&mut f);
+    folge_proben(&mut f);
     f
 }
 
@@ -213,6 +218,7 @@ fn sammel_paar_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             zahlen: vec![2, gesamt as i32],
             gitter: (gesamt as u32, 1),
             gruppe: (32, super::treiber::SAMMEL_Y),
+            z: 1,
         }],
         erwartet: vec![(8, b16(&soll))],
         adressen: vec![
@@ -799,6 +805,53 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             vec![(5, b16(&soll))],
         ));
     }
+    // Ueber die Positionen geteilt: Abschnitte zu 8 und zu 16 Positionen (der
+    // letzte unvollstaendig), 64 und 256 Faeden; dieselbe Erwartung.
+    for (c, faeden) in [(8usize, 64u32), (16, 256)] {
+        let abschnitte = n.div_ceil(c);
+        let teile = vec![0u8; koepfe * abschnitte * 8 + koepfe * abschnitte * d * 8];
+        let gitter = (koepfe as u32, abschnitte as u32);
+        f.push(Kernprobe {
+            name: format!("Aufmerksamkeit geteilt, Abschnitte zu {c}, {faeden} Faeden"),
+            puffer: vec![b16(&q), b16(&k), b16(&v), b16(&lut), vec![0u8; koepfe * kap * 4], vec![0u8; koepfe * d * 2], teile],
+            schritte: vec![
+                Kernschritt {
+                    kern: Allgemein::AchtungPunkte,
+                    adressen: vec![0, 1, 4, 6],
+                    zahlen: vec![q_zeile as i32, (koepfe / kv) as i32, d as i32, n as i32, kap as i32, mult as i32, i32::from(punkt_schieb), c as i32],
+                    gitter,
+                    gruppe: (faeden, 1),
+                    z: 1,
+                },
+                Kernschritt {
+                    kern: Allgemein::AchtungExp,
+                    adressen: vec![4, 6, 3],
+                    zahlen: vec![n as i32, kap as i32, lut.len() as i32, i32::from(lut_schieb), c as i32],
+                    gitter,
+                    gruppe: (faeden, 1),
+                    z: 1,
+                },
+                Kernschritt {
+                    kern: Allgemein::AchtungPv,
+                    adressen: vec![2, 4, 6],
+                    zahlen: vec![(koepfe / kv) as i32, d as i32, n as i32, kap as i32, i32::from(frac), c as i32],
+                    gitter,
+                    gruppe: (faeden, 1),
+                    z: 1,
+                },
+                Kernschritt {
+                    kern: Allgemein::AchtungSumme,
+                    adressen: vec![6, 5],
+                    zahlen: vec![d as i32, abschnitte as i32, i32::from(frac)],
+                    gitter: (koepfe as u32, 1),
+                    gruppe: (faeden, 1),
+                    z: 1,
+                },
+            ],
+            erwartet: vec![(5, b16(&soll))],
+            adressen: Vec::new(),
+        });
+    }
 }
 
 /// Residual und Norm in einem Start: ohne und mit Gemisch davor, mit und
@@ -973,6 +1026,7 @@ fn zustand_spalten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             ],
             gitter: (koepfe as u32, (wd / 32) as u32),
             gruppe: (32, 16),
+            z: 1,
         });
         schritte.push(Kernschritt {
             kern: Allgemein::ZustandAus,
@@ -992,6 +1046,7 @@ fn zustand_spalten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             ],
             gitter: (koepfe as u32, 1),
             gruppe: (128, 1),
+            z: 1,
         });
         let mut getort = Vec::with_capacity(koepfe * wd);
         for h in 0..koepfe {
@@ -1340,6 +1395,7 @@ fn sammel_teilsummen_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             zahlen: vec![2, gesamt as i32],
             gitter: (gesamt as u32, 1),
             gruppe: (32, super::treiber::SAMMEL_Y),
+            z: 1,
         }],
         erwartet: vec![(3, i64b(&soll8)), (4, i64b(&soll8)), (8, i64b(&soll4)), (9, i64b(&soll4))],
         adressen: vec![
@@ -1377,7 +1433,7 @@ pub(super) fn kernproben_pruefen(k: &super::treiber::Karte) -> Result<(), String
             }
             for st in &p.schritte {
                 let adressen: Vec<u64> = st.adressen.iter().map(|&i| belegt[i]).collect();
-                k.starten_allgemein(st.kern, &adressen, &st.zahlen, st.gitter, st.gruppe)?;
+                k.starten_allgemein_z_in(0, st.kern, &adressen, &st.zahlen, (st.gitter.0, st.gitter.1, st.z), st.gruppe)?;
             }
             k.warten()?;
             for (i, soll) in &p.erwartet {
@@ -1395,4 +1451,329 @@ pub(super) fn kernproben_pruefen(k: &super::treiber::Karte) -> Result<(), String
         ergebnis?;
     }
     Ok(())
+}
+
+/// **Der Sammelkern im Stapel** (`myl_mv_stapel`): int8 (70 x 200, fuenf
+/// Token), vier Bit mit vorbereiteten Eingaben (40 x 256, drei Token), ein
+/// Paar aus gate und up mit SiLU (45 x 256, vier Token) und ein Auftrag ohne
+/// Token, dessen Ziel unberuehrt bleiben muss; je Fadengruppe zwei Token,
+/// also drei Gruppen in y und unvollstaendige letzte. Erwartung je Token wie
+/// beim Sammelkern: `dot_i8_i16`, `vierbit::zeile_skalar`, Umskalieren und
+/// `mlp::silu_element`.
+fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use super::Sammelauftrag;
+    use crate::fixed_point::{clamp_i16_from_i64, rshift_round_i64};
+    let umsk = |w: i64, a: i8| -> i16 {
+        let v = if a < 0 { ((w as u64) << (-(a as i32))) as i64 } else { rshift_round_i64(w, a as u8) };
+        clamp_i16_from_i64(v)
+    };
+    let vierbit = |z: &mut Zufall, zeilen: usize, spalten: usize| {
+        let mut w: Vec<i8> = Vec::with_capacity(zeilen * spalten);
+        for _ in 0..zeilen * spalten / crate::vierbit::GRUPPE {
+            let schritt = z.bereich(1, 7);
+            let versatz = z.bereich(-120, 127 - 15 * schritt);
+            w.extend((0..crate::vierbit::GRUPPE).map(|_| (versatz + schritt * z.bereich(0, 15)) as i8));
+        }
+        crate::vierbit::packen(&w, spalten).expect("packen")
+    };
+    let zeile4 = |m: &crate::vierbit::Gepackt, spalten: usize, r: usize, x: &[i16]| {
+        let g4 = spalten / crate::vierbit::GRUPPE * crate::vierbit::GITTER_JE_GRUPPE;
+        crate::vierbit::zeile_skalar(&m.codes[r * spalten / 2..(r + 1) * spalten / 2], &m.gitter[r * g4..(r + 1) * g4], x)
+    };
+    let abst = |z: &mut Zufall, n: usize| -> Vec<i8> { (0..n).map(|_| z.bereich(-3, 20) as i8).collect() };
+    let eingaben = |z: &mut Zufall, n: usize, spalten: usize| -> Vec<Vec<i16>> {
+        (0..n)
+            .map(|_| {
+                let mut x = werte(z, spalten, 32767);
+                x[0] = i16::MIN;
+                x[1] = i16::MAX;
+                x
+            })
+            .collect()
+    };
+    let flach = |v: &[Vec<i16>]| -> Vec<u8> { v.iter().flat_map(|x| b16(x)).collect() };
+
+    // int8
+    let (z8, s8, n8) = (70usize, 200usize, 19usize);
+    let w8: Vec<i8> = (0..z8 * s8).map(|_| z.naechste() as i8).collect();
+    let a8 = abst(z, z8);
+    let x8 = eingaben(z, n8, s8);
+    let soll8: Vec<Vec<i16>> =
+        x8.iter().map(|x| (0..z8).map(|r| umsk(crate::dot::dot_i8_i16(&w8[r * s8..(r + 1) * s8], x), a8[r])).collect()).collect();
+    // vier Bit
+    let (z4, s4, n4) = (40usize, 256usize, 3usize);
+    let m4 = vierbit(z, z4, s4);
+    let a4 = abst(z, z4);
+    let x4 = eingaben(z, n4, s4);
+    let soll4: Vec<Vec<i16>> = x4.iter().map(|x| (0..z4).map(|r| umsk(zeile4(&m4, s4, r, x), a4[r])).collect()).collect();
+    // Paar
+    let (zp, sp, np) = (45usize, 256usize, 4usize);
+    let (gate, up) = (vierbit(z, zp, sp), vierbit(z, zp, sp));
+    let (ag, au) = (abst(z, zp), abst(z, zp));
+    let xp = eingaben(z, np, sp);
+    let lut = tafel(z, 4096);
+    let (silu_ein, versatz, silu_aus) = (8u8, 2048i16, 12u8);
+    let (g_out, u_out, d_in) = (10u8, 11u8, 9u8);
+    let sollp: Vec<Vec<i16>> = xp
+        .iter()
+        .map(|x| {
+            (0..zp)
+                .map(|r| {
+                    let g = umsk(zeile4(&gate, sp, r, x), ag[r]);
+                    let u = umsk(zeile4(&up, sp, r, x), au[r]);
+                    crate::mlp::silu_element(g, u, &lut, g_out, u_out, d_in, silu_ein, versatz, silu_aus)
+                })
+                .collect()
+        })
+        .collect();
+    // ohne Token
+    let (zl, sl) = (10usize, 64usize);
+    let wl: Vec<i8> = (0..zl * sl).map(|_| z.naechste() as i8).collect();
+    let al = abst(z, zl);
+
+    let alle = n8 + n4 + np;
+    let mut werte_silu = vec![0u8; 8];
+    werte_silu.extend(b32(&[
+        lut.len() as i32,
+        i32::from(silu_ein),
+        i32::from(versatz),
+        i32::from(silu_aus),
+        i32::from(g_out),
+        i32::from(u_out),
+        i32::from(d_in),
+    ]));
+    // Die Puffer ab 4 (0 bis 3: Tabelle, Listen, Eingaben, Ziele).
+    let puffer = vec![
+        Vec::new(),
+        Vec::new(),
+        vec![0u8; alle * 8],         // 2 xs
+        vec![0u8; alle * 8],         // 3 auss
+        b8(&w8),                     // 4
+        b8(&a8),                     // 5
+        flach(&x8),                  // 6
+        vec![0u8; n8 * z8 * 2],      // 7
+        m4.codes.clone(),            // 8
+        m4.gitter.clone(),           // 9
+        b8(&a4),                     // 10
+        flach(&x4),                  // 11
+        vec![0u8; n4 * z4 * 2],      // 12
+        gate.codes.clone(),          // 13
+        gate.gitter.clone(),         // 14
+        up.codes.clone(),            // 15
+        up.gitter.clone(),           // 16
+        b8(&ag),                     // 17
+        b8(&au),                     // 18
+        flach(&xp),                  // 19
+        vec![0u8; np * zp * 2],      // 20
+        werte_silu,                  // 21
+        b16(&lut),                   // 22
+        b8(&wl),                     // 23
+        b8(&al),                     // 24
+        vec![0u8; zl * 2],           // 25
+    ];
+    // Je Auftrag: Zeilen, Spalten, Art, Gewichte, Hilfspuffer, Abstaende,
+    // festes Ziel (das up eines Paars), Token (Eingabepuffer, Spalten,
+    // Zielpuffer, Zeilen), Erwartung.
+    struct Auftrag {
+        zeilen: usize,
+        spalten: usize,
+        art: i32,
+        w: usize,
+        hilf: Option<usize>,
+        abst: usize,
+        fest: Option<usize>,
+        token: usize,
+        ein: usize,
+        ziel: usize,
+        soll: Option<Vec<u8>>,
+    }
+    let flach16 = |v: &[Vec<i16>]| -> Vec<u8> { v.iter().flat_map(|x| b16(x)).collect() };
+    let auftraege = [
+        Auftrag { zeilen: z8, spalten: s8, art: 0, w: 4, hilf: None, abst: 5, fest: None, token: n8, ein: 6, ziel: 7, soll: Some(flach16(&soll8)) },
+        Auftrag { zeilen: z4, spalten: s4, art: 2, w: 8, hilf: Some(9), abst: 10, fest: None, token: n4, ein: 11, ziel: 12, soll: Some(flach16(&soll4)) },
+        Auftrag { zeilen: zp, spalten: sp, art: 2 | 0x400, w: 13, hilf: Some(14), abst: 17, fest: None, token: np, ein: 19, ziel: 20, soll: Some(flach16(&sollp)) },
+        Auftrag { zeilen: zp, spalten: sp, art: 2 | 0x800, w: 15, hilf: Some(16), abst: 18, fest: Some(21), token: 0, ein: 0, ziel: 0, soll: None },
+        Auftrag { zeilen: zl, spalten: sl, art: 0, w: 23, hilf: None, abst: 24, fest: Some(25), token: 0, ein: 0, ziel: 0, soll: Some(vec![0u8; zl * 2]) },
+    ];
+    let je_gruppe = 2usize;
+    let bb = Sammelauftrag::BYTES;
+    for (name, kern, welche) in [
+        ("Sammelkern im Stapel", Allgemein::Stapel, vec![0usize, 1, 2, 3, 4]),
+        ("Kachelkern des Stapels", Allgemein::StapelMm, vec![0usize, 1, 2, 3, 4]),
+    ] {
+        let mm = kern == Allgemein::StapelMm;
+        let mut puffer = puffer.clone();
+        let mut roh = vec![0u8; welche.len() * bb];
+        let mut listen = Vec::new();
+        let mut adressen = vec![(21, 0, 22, 0)];
+        let mut erwartet = Vec::new();
+        let (mut block0, mut platz, mut groesser) = (0usize, 0usize, 0usize);
+        for (nr, &a) in welche.iter().enumerate() {
+            let f = &auftraege[a];
+            Sammelauftrag {
+                w: 0,
+                hilf: 0,
+                x: 0,
+                abstaende: 0,
+                aus: 0,
+                zeilen: f.zeilen as i32,
+                spalten: f.spalten as i32,
+                art: f.art,
+                block0: block0 as i32,
+            }
+            .schreiben(&mut roh[nr * bb..(nr + 1) * bb]);
+            block0 += if mm { super::Wegkarte::mm_bloecke(f.zeilen, f.art) } else { super::Wegkarte::bloecke(f.zeilen, f.art, f.spalten) };
+            adressen.push((0, nr * bb, f.w, 0));
+            if let Some(h) = f.hilf {
+                adressen.push((0, nr * bb + 8, h, 0));
+            }
+            adressen.push((0, nr * bb + 24, f.abst, 0));
+            if let Some(z) = f.fest {
+                adressen.push((0, nr * bb + 32, z, 0));
+            }
+            listen.extend([platz as i32, f.token as i32]);
+            for t in 0..f.token {
+                adressen.push((2, 8 * platz, f.ein, (t * f.spalten * 2) as u64));
+                adressen.push((3, 8 * platz, f.ziel, (t * f.zeilen * 2) as u64));
+                platz += 1;
+            }
+            groesser = groesser.max(f.token);
+            if let Some(soll) = &f.soll {
+                erwartet.push((if f.token == 0 { f.fest.unwrap_or(f.ziel) } else { f.ziel }, soll.clone()));
+            }
+        }
+        puffer[0] = roh;
+        puffer[1] = b32(&listen);
+        f.push(Kernprobe {
+            name: name.into(),
+            puffer,
+            schritte: vec![Kernschritt {
+                kern,
+                adressen: vec![0, 1, 2, 3],
+                zahlen: if mm {
+                    vec![welche.len() as i32, block0 as i32]
+                } else {
+                    vec![welche.len() as i32, block0 as i32, je_gruppe as i32]
+                },
+                gitter: (block0 as u32, groesser.div_ceil(if mm { super::Wegkarte::MM_TOKEN } else { je_gruppe }) as u32),
+                gruppe: if mm { (128, 1) } else { (32, super::treiber::SAMMEL_Y) },
+                z: 1,
+            }],
+            erwartet,
+            adressen,
+        });
+    }
+}
+
+/// **Die Huellen in z** (`<kern>_z`): jede Probe eines Kerns mit Huelle noch
+/// einmal fuer zwei Token, jedes mit eigener Kopie aller Puffer und seiner
+/// Zeile in der Tabelle (die Argumente des Einzelstarts, Zahlen auf 64 Bit
+/// erweitert); jedes Token muss genau die Erwartung des Einzelstarts treffen.
+/// Schriebe ein Token in die Puffer des anderen, bliebe ein Ziel null.
+fn z_proben(f: &mut Vec<Kernprobe>) {
+    let neu: Vec<Kernprobe> = f
+        .iter()
+        .filter_map(|p| {
+            let [st] = p.schritte.as_slice() else {
+                return None;
+            };
+            let kern = st.kern.z()?;
+            let k = p.puffer.len();
+            let zeile = st.adressen.len() + st.zahlen.len();
+            let mut tafel = vec![0u8; 2 * zeile * 8];
+            let mut adressen = Vec::new();
+            for tok in 0..2 {
+                for (i, &b) in st.adressen.iter().enumerate() {
+                    adressen.push((0, 8 * (tok * zeile + i), 1 + tok * k + b, 0));
+                }
+                for (j, &v) in st.zahlen.iter().enumerate() {
+                    let o = 8 * (tok * zeile + st.adressen.len() + j);
+                    tafel[o..o + 8].copy_from_slice(&i64::from(v).to_le_bytes());
+                }
+                for &(pb, v, ziel, dazu) in &p.adressen {
+                    adressen.push((1 + tok * k + pb, v, 1 + tok * k + ziel, dazu));
+                }
+            }
+            let mut puffer = vec![tafel];
+            puffer.extend(p.puffer.iter().cloned());
+            puffer.extend(p.puffer.iter().cloned());
+            let erwartet = (0..2).flat_map(|tok| p.erwartet.iter().map(move |(i, s)| (1 + tok * k + i, s.clone()))).collect();
+            Some(Kernprobe {
+                name: format!("{} (in z)", p.name),
+                puffer,
+                schritte: vec![Kernschritt { kern, adressen: vec![0], zahlen: vec![zeile as i32], gitter: st.gitter, gruppe: st.gruppe, z: 2 }],
+                erwartet,
+                adressen,
+            })
+        })
+        .collect();
+    assert!(neu.len() >= 9, "jede Huelle in z hat eine Probe ({} gefunden)", neu.len());
+    f.extend(neu);
+}
+
+/// **Die Kerne fuer eine Folge** (`<kern>_folge`): jede Probe, deren Starts
+/// eines solchen Kerns aufeinander folgen, noch einmal mit einem Start fuer
+/// alle, je Start eine Zeile der Tabelle. Beim Zustandsschritt bekommt jedes
+/// Token eigene Summen (sonst laese der Ausgang nur die des letzten), und die
+/// Ausgaenge laufen danach; erwartet wird dasselbe, auch der Zustand am Ende
+/// (drei Token nacheinander gegen die CPU).
+fn folge_proben(f: &mut Vec<Kernprobe>) {
+    let mut neu = Vec::new();
+    for p in f.iter() {
+        let Some(kern) = p.schritte.first().and_then(|s| s.kern.folge()) else {
+            continue;
+        };
+        let basis = p.schritte[0].kern;
+        let eigene: Vec<&Kernschritt> = p.schritte.iter().filter(|s| s.kern == basis).collect();
+        let zeile = eigene[0].adressen.len() + eigene[0].zahlen.len();
+        let mut puffer = vec![vec![0u8; eigene.len() * zeile * 8]];
+        puffer.extend(p.puffer.iter().cloned());
+        let mut adressen: Vec<(usize, usize, usize, u64)> = p.adressen.iter().map(|&(a, v, z, d)| (a + 1, v, z + 1, d)).collect();
+        let mut danach = Vec::new();
+        let mut summen: Option<usize> = None;
+        let mut nr = 0usize;
+        for s in &p.schritte {
+            if s.kern == basis {
+                let mut a: Vec<usize> = s.adressen.iter().map(|i| i + 1).collect();
+                if basis == Allgemein::ZustandSpalten {
+                    // Eigene Summen je Token (Adresse 6).
+                    puffer.push(vec![0u8; p.puffer[s.adressen[6]].len()]);
+                    a[6] = puffer.len() - 1;
+                    summen = Some(a[6]);
+                }
+                for (i, &b) in a.iter().enumerate() {
+                    adressen.push((0, 8 * (nr * zeile + i), b, 0));
+                }
+                for (j, &v) in s.zahlen.iter().enumerate() {
+                    let o = 8 * (nr * zeile + a.len() + j);
+                    puffer[0][o..o + 8].copy_from_slice(&i64::from(v).to_le_bytes());
+                }
+                nr += 1;
+            } else {
+                let mut a: Vec<usize> = s.adressen.iter().map(|i| i + 1).collect();
+                if basis == Allgemein::ZustandSpalten && s.kern == Allgemein::ZustandAus {
+                    a[0] = summen.ok_or("Ausgang vor dem Schritt").expect("Reihenfolge der Probe");
+                }
+                danach.push(Kernschritt { kern: s.kern, adressen: a, zahlen: s.zahlen.clone(), gitter: s.gitter, gruppe: s.gruppe, z: s.z });
+            }
+        }
+        let mut schritte = vec![Kernschritt {
+            kern,
+            adressen: vec![0],
+            zahlen: vec![zeile as i32, nr as i32],
+            gitter: eigene[0].gitter,
+            gruppe: eigene[0].gruppe,
+            z: 1,
+        }];
+        schritte.extend(danach);
+        neu.push(Kernprobe {
+            name: format!("{} (in Folge)", p.name),
+            puffer,
+            schritte,
+            erwartet: p.erwartet.iter().map(|(i, s)| (i + 1, s.clone())).collect(),
+            adressen,
+        });
+    }
+    assert!(neu.len() >= 2, "jeder Kern fuer eine Folge hat eine Probe ({} gefunden)", neu.len());
+    f.extend(neu);
 }

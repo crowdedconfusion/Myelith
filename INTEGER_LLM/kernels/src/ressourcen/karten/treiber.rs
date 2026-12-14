@@ -150,6 +150,15 @@ struct Cuda {
     /// Festgehaltener Speicher des Wirts (schnelleres Herunterladen).
     wirt_belegen: Option<unsafe extern "C" fn(*mut *mut c_void, usize) -> Ergebnis>,
     wirt_freigeben: Option<unsafe extern "C" fn(*mut c_void) -> Ergebnis>,
+    /// Hinauf im Strom, ohne den Wirt anzuhalten (aus festgehaltenem Speicher).
+    hoch_async: Option<unsafe extern "C" fn(u64, *const c_void, usize, *mut c_void) -> Ergebnis>,
+    /// CUDA Graph: Aufnahme eines Stroms, Instanz, Start, Freigabe.
+    aufnahme_beginnen: Option<unsafe extern "C" fn(*mut c_void, c_uint) -> Ergebnis>,
+    aufnahme_beenden: Option<unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> Ergebnis>,
+    graph_instanz: Option<unsafe extern "C" fn(*mut *mut c_void, *mut c_void, u64) -> Ergebnis>,
+    graph_starten: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> Ergebnis>,
+    graph_instanz_frei: Option<unsafe extern "C" fn(*mut c_void) -> Ergebnis>,
+    graph_frei: Option<unsafe extern "C" fn(*mut c_void) -> Ergebnis>,
     rtc: Rtc,
 }
 
@@ -311,6 +320,13 @@ fn cuda_laden() -> Result<Cuda, String> {
         strom_anlegen: vielleicht!(t, "cuStreamCreate"),
         wirt_belegen: vielleicht!(t, "cuMemAllocHost_v2"),
         wirt_freigeben: vielleicht!(t, "cuMemFreeHost"),
+        hoch_async: vielleicht!(t, "cuMemcpyHtoDAsync_v2"),
+        aufnahme_beginnen: vielleicht!(t, "cuStreamBeginCapture_v2"),
+        aufnahme_beenden: vielleicht!(t, "cuStreamEndCapture"),
+        graph_instanz: vielleicht!(t, "cuGraphInstantiateWithFlags"),
+        graph_starten: vielleicht!(t, "cuGraphLaunch"),
+        graph_instanz_frei: vielleicht!(t, "cuGraphExecDestroy"),
+        graph_frei: vielleicht!(t, "cuGraphDestroy"),
         rtc: Rtc {
             anlegen: hole!(r, "nvrtcCreateProgram"),
             uebersetzen: hole!(r, "nvrtcCompileProgram"),
@@ -456,10 +472,34 @@ pub(super) enum Allgemein {
     MischenTeil,
     Sammel,
     Kopf12,
+    /// Der Sammelkern im Stapel (`myl_mv_stapel`, gebuendelter Vorlauf).
+    Stapel,
+    /// Der Kachelkern des Stapels (`myl_mm_stapel`).
+    StapelMm,
+    /// Die Huellen `<kern>_z`: je Token (`blockIdx.z`) die Argumente des
+    /// Einzelstarts aus einer Tabelle (gebuendelter Vorlauf).
+    RmsnormZ,
+    SiluProduktZ,
+    TorZ,
+    UmskalierenZ,
+    RouterZ,
+    AufmerksamkeitZ,
+    ResidualNormZ,
+    ZustandAusZ,
+    AchtungVorbereitenZ,
+    /// Die Kerne der Zustandsschicht fuer eine Folge von Token in einem
+    /// Start (`<kern>_folge`).
+    ZustandSpaltenFolge,
+    ZustandVorbereitenFolge,
+    /// Die Aufmerksamkeit ueber die Positionen geteilt, in vier Starts.
+    AchtungPunkte,
+    AchtungExp,
+    AchtungPv,
+    AchtungSumme,
 }
 
 impl Allgemein {
-    pub(super) const ALLE: [Allgemein; 21] = [
+    pub(super) const ALLE: [Allgemein; 38] = [
         Allgemein::Zustandsschritt,
         Allgemein::Rmsnorm,
         Allgemein::Residual,
@@ -481,6 +521,23 @@ impl Allgemein {
         Allgemein::MischenTeil,
         Allgemein::Sammel,
         Allgemein::Kopf12,
+        Allgemein::Stapel,
+        Allgemein::StapelMm,
+        Allgemein::RmsnormZ,
+        Allgemein::SiluProduktZ,
+        Allgemein::TorZ,
+        Allgemein::UmskalierenZ,
+        Allgemein::RouterZ,
+        Allgemein::AufmerksamkeitZ,
+        Allgemein::ResidualNormZ,
+        Allgemein::ZustandAusZ,
+        Allgemein::AchtungVorbereitenZ,
+        Allgemein::ZustandSpaltenFolge,
+        Allgemein::ZustandVorbereitenFolge,
+        Allgemein::AchtungPunkte,
+        Allgemein::AchtungExp,
+        Allgemein::AchtungPv,
+        Allgemein::AchtungSumme,
     ];
 
     /// Der Name in `kerne.cu`.
@@ -507,7 +564,49 @@ impl Allgemein {
             Allgemein::MischenTeil => c"myl_mischen_teil",
             Allgemein::Sammel => c"myl_mv_sammel",
             Allgemein::Kopf12 => c"myl_kopf12",
+            Allgemein::Stapel => c"myl_mv_stapel",
+            Allgemein::StapelMm => c"myl_mm_stapel",
+            Allgemein::RmsnormZ => c"myl_rmsnorm_z",
+            Allgemein::SiluProduktZ => c"myl_silu_produkt_z",
+            Allgemein::TorZ => c"myl_tor_z",
+            Allgemein::UmskalierenZ => c"myl_umskalieren_z",
+            Allgemein::RouterZ => c"myl_router_z",
+            Allgemein::AufmerksamkeitZ => c"myl_aufmerksamkeit_z",
+            Allgemein::ResidualNormZ => c"myl_residual_norm_z",
+            Allgemein::ZustandAusZ => c"myl_zustand_aus_z",
+            Allgemein::AchtungVorbereitenZ => c"myl_achtung_vorbereiten_z",
+            Allgemein::ZustandSpaltenFolge => c"myl_zustand_spalten_folge",
+            Allgemein::ZustandVorbereitenFolge => c"myl_zustand_vorbereiten_folge",
+            Allgemein::AchtungPunkte => c"myl_achtung_punkte",
+            Allgemein::AchtungExp => c"myl_achtung_exp",
+            Allgemein::AchtungPv => c"myl_achtung_pv",
+            Allgemein::AchtungSumme => c"myl_achtung_summe",
         }
+    }
+
+    /// Die Huelle `<kern>_z` dieses Kerns, wenn es sie gibt.
+    pub(super) fn z(self) -> Option<Allgemein> {
+        Some(match self {
+            Allgemein::Rmsnorm => Allgemein::RmsnormZ,
+            Allgemein::SiluProdukt => Allgemein::SiluProduktZ,
+            Allgemein::Tor => Allgemein::TorZ,
+            Allgemein::Umskalieren => Allgemein::UmskalierenZ,
+            Allgemein::Router => Allgemein::RouterZ,
+            Allgemein::Aufmerksamkeit => Allgemein::AufmerksamkeitZ,
+            Allgemein::ResidualNorm => Allgemein::ResidualNormZ,
+            Allgemein::ZustandAus => Allgemein::ZustandAusZ,
+            Allgemein::AchtungVorbereiten => Allgemein::AchtungVorbereitenZ,
+            _ => return None,
+        })
+    }
+
+    /// Der Kern fuer eine Folge von Token (`<kern>_folge`), wenn es ihn gibt.
+    pub(super) fn folge(self) -> Option<Allgemein> {
+        Some(match self {
+            Allgemein::ZustandSpalten => Allgemein::ZustandSpaltenFolge,
+            Allgemein::ZustandVorbereiten => Allgemein::ZustandVorbereitenFolge,
+            _ => return None,
+        })
     }
 
     pub(super) fn nummer(self) -> usize {
@@ -691,6 +790,111 @@ impl Karte {
             }
         };
         self.api.pruefen("hochladen", e)
+    }
+
+    /// **Beginnt die Aufnahme des Stroms `strom`** (CUDA Graph, Modus
+    /// „entspannt“): Was danach in ihn und die an ihn gebundenen Stroeme
+    /// eingereiht wird, laeuft nicht, sondern wird aufgezeichnet. `false`
+    /// ohne die Funktionen im Treiber (AMD, nachgebildet).
+    pub(super) fn aufnahme_beginnen(&self, strom: usize) -> Result<bool, String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Ok(false);
+        };
+        let (Some(beginnen), Some(_), Some(_), Some(_), Some(_), Some(_)) =
+            (c.aufnahme_beginnen, c.aufnahme_beenden, c.graph_instanz, c.graph_starten, c.graph_instanz_frei, c.graph_frei)
+        else {
+            return Ok(false);
+        };
+        // SAFETY: `strom` ist ein Strom dieser Karte (`strom`); 2 = entspannt.
+        self.api.pruefen("Aufnahme beginnen", unsafe { beginnen(strom as *mut c_void, 2) })?;
+        Ok(true)
+    }
+
+    /// **Beendet die Aufnahme** und gibt (Graph, Instanz) zurueck.
+    pub(super) fn aufnahme_beenden(&self, strom: usize) -> Result<(usize, usize), String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("ohne Aufnahme".into());
+        };
+        let (Some(beenden), Some(instanz), Some(frei)) = (c.aufnahme_beenden, c.graph_instanz, c.graph_frei) else {
+            return Err("ohne Aufnahme".into());
+        };
+        let mut g: *mut c_void = std::ptr::null_mut();
+        // SAFETY: Zeiger auf eine lokale Variable; der Strom nimmt auf.
+        self.api.pruefen("Aufnahme beenden", unsafe { beenden(strom as *mut c_void, &mut g) })?;
+        let mut e: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `g` ist der eben aufgenommene Graph.
+        if let Err(f) = self.api.pruefen("Graph instanziieren", unsafe { instanz(&mut e, g, 0) }) {
+            // SAFETY: `g` gehoert niemandem sonst.
+            unsafe { frei(g) };
+            return Err(f);
+        }
+        Ok((g as usize, e as usize))
+    }
+
+    /// Startet die Instanz `instanz` im Strom `strom`.
+    pub(super) fn graph_starten(&self, instanz: usize, strom: usize) -> Result<(), String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("ohne Graph".into());
+        };
+        let f = c.graph_starten.ok_or("ohne Graph")?;
+        // SAFETY: `instanz` stammt aus `aufnahme_beenden` und lebt.
+        self.api.pruefen("Graph starten", unsafe { f(instanz as *mut c_void, strom as *mut c_void) })
+    }
+
+    pub(super) fn graph_freigeben(&self, graph: usize, instanz: usize) {
+        if let Schnittstelle::Cuda(c) = self.api {
+            // SAFETY: beide stammen aus `aufnahme_beenden` und werden nicht
+            // mehr benutzt.
+            unsafe {
+                if let Some(f) = c.graph_instanz_frei {
+                    f(instanz as *mut c_void);
+                }
+                if let Some(f) = c.graph_frei {
+                    f(graph as *mut c_void);
+                }
+            }
+        }
+    }
+
+    /// **Belegt `n` Byte festgehaltenen Speicher des Wirts**; `None` ohne die
+    /// Funktion im Treiber (AMD, nachgebildet). Freigeben mit
+    /// [`Karte::wirt_frei`].
+    pub(super) fn wirt_neu(&self, n: usize) -> Option<usize> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return None;
+        };
+        let (belegen, _) = c.wirt_belegen.zip(c.wirt_freigeben)?;
+        c.hoch_async?;
+        let mut p: *mut c_void = std::ptr::null_mut();
+        // SAFETY: Zeiger auf eine lokale Variable; der Treiber belegt.
+        (unsafe { belegen(&mut p, n.max(1)) } == 0 && !p.is_null()).then_some(p as usize)
+    }
+
+    pub(super) fn wirt_frei(&self, p: usize) {
+        if let Schnittstelle::Cuda(c) = self.api {
+            if let Some(freigeben) = c.wirt_freigeben {
+                // SAFETY: `p` stammt aus `wirt_neu` und wird nicht mehr benutzt.
+                unsafe { freigeben(p as *mut c_void) };
+            }
+        }
+    }
+
+    /// **Kopiert `n` Byte ab `quelle` (festgehalten) im Strom `strom`** an
+    /// `ziel`, ohne den Wirt anzuhalten.
+    ///
+    /// # Safety
+    ///
+    /// `quelle` liegt in einem Puffer aus [`Karte::wirt_neu`] und bleibt
+    /// unveraendert, bis der Strom die Kopie ausgefuehrt hat; `ziel` fasst `n`
+    /// Byte.
+    pub(super) unsafe fn hoch_im_strom(&self, strom: usize, ziel: Zeiger, quelle: *const u8, n: usize) -> Result<(), String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("kein Hinauf im Strom".into());
+        };
+        let f = c.hoch_async.ok_or("kein Hinauf im Strom")?;
+        // SAFETY: vom Aufrufer verbuergt.
+        let e = unsafe { f(ziel, quelle as *const c_void, n, strom as *mut c_void) };
+        self.api.pruefen("hochladen im Strom", e)
     }
 
     /// Kopiert von der Adresse `quelle` auf der Karte nach `ziel`.
@@ -919,11 +1123,28 @@ impl Karte {
         gitter: (u32, u32),
         gruppe: (u32, u32),
     ) -> Result<(), String> {
-        if gitter.0 == 0 || gitter.1 == 0 {
+        self.starten_allgemein_z_in(strom, kern, zeiger, zahlen, (gitter.0, gitter.1, 1), gruppe)
+    }
+
+    /// Wie [`Karte::starten_allgemein_in`], mit einem Gitter in drei
+    /// Dimensionen.
+    pub(super) fn starten_allgemein_z_in(
+        &self,
+        strom: usize,
+        kern: Allgemein,
+        zeiger: &[Zeiger],
+        zahlen: &[i32],
+        gitter: (u32, u32, u32),
+        gruppe: (u32, u32),
+    ) -> Result<(), String> {
+        if gitter.0 == 0 || gitter.1 == 0 || gitter.2 == 0 {
             return Ok(());
         }
+        if self.nachgebildet() && gitter.2 != 1 {
+            return Err("die nachgebildete Karte kennt kein Gitter in z".into());
+        }
         if self.nachgebildet() {
-            return super::nachbaukarte::allgemein_starten(kern, zeiger, zahlen, gitter, gruppe);
+            return super::nachbaukarte::allgemein_starten(kern, zeiger, zahlen, (gitter.0, gitter.1), gruppe);
         }
         let mut werte: Vec<u64> = zeiger.to_vec();
         let mut ganze: Vec<i32> = zahlen.to_vec();
@@ -940,11 +1161,11 @@ impl Karte {
         let e = unsafe {
             match self.api {
                 Schnittstelle::Cuda(c) => (c.starten)(
-                    f, gitter.0, gitter.1, 1, gruppe.0, gruppe.1, 1, 0,
+                    f, gitter.0, gitter.1, gitter.2, gruppe.0, gruppe.1, 1, 0,
                     strom as *mut c_void, argumente.as_mut_ptr(), std::ptr::null_mut(),
                 ),
                 Schnittstelle::Hip(h) => (h.starten)(
-                    f, gitter.0, gitter.1, 1, gruppe.0, gruppe.1, 1, 0,
+                    f, gitter.0, gitter.1, gitter.2, gruppe.0, gruppe.1, 1, 0,
                     strom as *mut c_void, argumente.as_mut_ptr(), std::ptr::null_mut(),
                 ),
                 Schnittstelle::Nachbau => 0,

@@ -80,7 +80,7 @@ mod treiber;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 mod weg;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
-pub use weg::{Wegauftrag, Wegkarte, Wegkern, Wegpuffer};
+pub use weg::{Wegauftrag, Wegkarte, Wegkern, Wegpuffer, Weggraph, Wirtspuffer};
 pub mod verteiler;
 
 #[cfg(all(test, any(feature = "cuda", feature = "rocm")))]
@@ -915,17 +915,38 @@ pub(super) fn kopf12_packen(w: &[i16], spalten: usize) -> Option<(Vec<u8>, Vec<u
     }
     let mut m = vec![0u8; w.len()];
     let mut se = vec![0u8; w.len() / 2];
-    for (k, &v) in w.iter().enumerate() {
-        let a = i32::from(v).unsigned_abs();
-        let e = (u32::BITS - a.leading_zeros()).saturating_sub(8);
-        if e > 7 || a & ((1u32 << e) - 1) != 0 {
-            return None;
-        }
-        m[k] = (a >> e) as u8;
-        let halb = e as u8 | if v < 0 { 8 } else { 0 };
-        se[k / 2] |= if k % 2 == 0 { halb } else { halb << 4 };
-    }
-    Some((m, se))
+    // ⚑ In Stuecken ganzer Zeilen auf alle Faeden (2026-12-14): Der Kopf des
+    //   35B hat rund 500 Millionen Werte, Wert fuer Wert in einem Faden kostete
+    //   das rund eine Sekunde beim ersten Token. Jeder Wert haengt nur an sich
+    //   selbst (die Halbbytes liegen paarweise in einer Zeile, `spalten` ist
+    //   gerade), also dieselben Bytes.
+    let faeden = std::thread::available_parallelism().map_or(1, |n| n.get()).min(32);
+    let zeilen = w.len() / spalten;
+    let je = zeilen.div_ceil(faeden).max(1) * spalten;
+    let gut = std::thread::scope(|bereich| {
+        let laeufe: Vec<_> = w
+            .chunks(je)
+            .zip(m.chunks_mut(je))
+            .zip(se.chunks_mut(je / 2))
+            .map(|((w, m), se)| {
+                bereich.spawn(move || {
+                    for (k, &v) in w.iter().enumerate() {
+                        let a = i32::from(v).unsigned_abs();
+                        let e = (u32::BITS - a.leading_zeros()).saturating_sub(8);
+                        if e > 7 || a & ((1u32 << e) - 1) != 0 {
+                            return false;
+                        }
+                        m[k] = (a >> e) as u8;
+                        let halb = e as u8 | if v < 0 { 8 } else { 0 };
+                        se[k / 2] |= if k % 2 == 0 { halb } else { halb << 4 };
+                    }
+                    true
+                })
+            })
+            .collect();
+        laeufe.into_iter().all(|l| l.join().unwrap_or(false))
+    });
+    gut.then_some((m, se))
 }
 
 impl std::fmt::Debug for Kopfkarte {

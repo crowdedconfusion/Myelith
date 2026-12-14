@@ -27,7 +27,7 @@
 //   je Eintrag int64 Puffer, Versatz, Zielpuffer, Zielversatz (dort steht dann
 //   die Adresse des Zielpuffers plus Versatz); je Start int32 Kernnummer (Platz in
 //   `Allgemein::ALLE`), Zahl der Adressen, Zahl der Zahlen, Gitter x, y,
-//   Gruppe x, y, dann die Pufferindizes der Adressen und die Zahlen. Ausgabe:
+//   Gruppe x, y, Gitter z, dann die Pufferindizes der Adressen und die Zahlen. Ausgabe:
 //   alle Puffer nach dem letzten Start, hintereinander.
 //
 // art 9, der Zustandsschritt: Felder Koepfe, sd, wd; dann int32 faecher,
@@ -102,8 +102,8 @@ int main(int argc, char** argv) {
                 __builtin_memcpy((char*)alle[ae[0]] + ae[1], &adresse, 8);
             }
             for (int st = 0; st < schritte; st++) {
-                int32_t kopf2[7];
-                if (fread(kopf2, sizeof(int32_t), 7, ein) != 7) {
+                int32_t kopf2[8];
+                if (fread(kopf2, sizeof(int32_t), 8, ein) != 8) {
                     fprintf(stderr, "Schritt unvollstaendig\n");
                     return 1;
                 }
@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < na; i++) {
                     p[i] = alle[idx[i]];
                 }
-                MylDrei raster{(unsigned)kopf2[3], (unsigned)kopf2[4], 1};
+                MylDrei raster{(unsigned)kopf2[3], (unsigned)kopf2[4], (unsigned)kopf2[7]};
                 MylDrei gruppe{(unsigned)kopf2[5], (unsigned)kopf2[6], 1};
                 bool bekannt = true;
                 myl_starten(raster, gruppe, [&] {
@@ -226,6 +226,61 @@ int main(int argc, char** argv) {
                 case 20:
                     myl_kopf12((const myl_u8*)p[0], (const myl_u8*)p[1], (const myl_i16*)p[2], (const myl_u8*)p[3],
                                (myl_i32*)p[4], z[0], z[1], z[2]);
+                    break;
+                case 21:
+                    myl_mv_stapel((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2],
+                                  (const myl_u64*)p[3], z[0], z[1], z[2]);
+                    break;
+                case 22:
+                    myl_mm_stapel((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2],
+                                  (const myl_u64*)p[3], z[0], z[1]);
+                    break;
+                case 23:
+                    myl_rmsnorm_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 24:
+                    myl_silu_produkt_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 25:
+                    myl_tor_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 26:
+                    myl_umskalieren_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 27:
+                    myl_router_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 28:
+                    myl_aufmerksamkeit_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 29:
+                    myl_residual_norm_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 30:
+                    myl_zustand_aus_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 31:
+                    myl_achtung_vorbereiten_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 32:
+                    myl_zustand_spalten_folge((const myl_u64*)p[0], z[0], z[1]);
+                    break;
+                case 33:
+                    myl_zustand_vorbereiten_folge((const myl_u64*)p[0], z[0], z[1]);
+                    break;
+                case 34:
+                    myl_achtung_punkte((const myl_i16*)p[0], (const myl_i16*)p[1], (myl_i32*)p[2], (myl_i32*)p[3], z[0],
+                                       z[1], z[2], z[3], z[4], z[5], z[6], z[7]);
+                    break;
+                case 35:
+                    myl_achtung_exp((myl_i32*)p[0], (myl_i32*)p[1], (const myl_i16*)p[2], z[0], z[1], z[2], z[3], z[4]);
+                    break;
+                case 36:
+                    myl_achtung_pv((const myl_i16*)p[0], (myl_i32*)p[1], (myl_i32*)p[2], z[0], z[1], z[2], z[3], z[4],
+                                   z[5]);
+                    break;
+                case 37:
+                    myl_achtung_summe((const myl_i32*)p[0], (myl_i16*)p[1], z[0], z[1], z[2]);
                     break;
                 default:
                     bekannt = false;

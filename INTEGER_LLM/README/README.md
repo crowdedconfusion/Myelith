@@ -1,7 +1,7 @@
 # INTEGER_LLM: Inferenz ganz ohne Gleitkomma (`kernels`, `runtime`, `pipeline`, θ_v)
 
-> **Version:** 0.157.1 (θ_v 0.22.0; kernels 0.95.1, runtime 0.109.1, pipeline 0.16.1)
-> **Datum:** 2026-12-09
+> **Version:** 0.158.0 (θ_v 0.22.0; kernels 0.96.0, runtime 0.110.0, pipeline 0.16.1)
+> **Datum:** 2026-12-14
 > **Status:** Rechnet die Modelle des Katalogs bitgleich auf der CPU
 > (`reference`, `cpu-simd` mit NEON und AVX2), auf Apple-Grafik (`metal`)
 > und, nach bestandener Selbstprüfung, auf Karten von NVIDIA und AMD. Das
@@ -671,6 +671,45 @@ aber die numerische Validierung erfolgt ausschließlich auf GPU-Hardware
   volle Paritätstests nur auf GPU-Runnern (nightly oder PR-basiert)
 
 ## Changelog
+
+### v0.158.0 (2026-12-14, `integer-llm-kernels` 0.96.0, `integer-llm-runtime` 0.110.0): Der gebündelte Vorlauf auf der Karte, die Erzeugung als aufgenommener Ablauf, Prompt und Aufbau schneller, der Nachbau übersetzt mit g++ 13
+
+- ⚑ **Die Erzeugung als aufgenommener Ablauf** (CUDA Graph, eine Karte; `Kartenweg::ebenen_im_graph`): Die Ebenen eines Tokens werden beim ersten Token aufgenommen und danach je Token abgespielt, statt rund 600 Starts einzeln einzureihen. Nur die beiden Kerne, die an der Position hängen (Vorbereitung der Aufmerksamkeit, Aufmerksamkeit), starten zwischen den elf Abschnitten wie bisher; ändern sich die Adressen von Zustand oder KV-Spiegel, wird neu aufgenommen. Ohne die Funktionen im Treiber (AMD) wie bisher; abschalten mit `MYL_KARTENWEG_GRAPH=0`. `bench_probe`, 128 Token: 143 bis 146 → 149 bis 150 Token/s, Abdruck `0e75809a…`.
+  - 📌 Verworfen: die beiden über ihre Hüllen in z mit einer Tafel im Ablauf (die Aufmerksamkeit kostete so 1,78 statt 1,24 ms je Token bei 1700 Token Kontext).
+- ⚑ **Die Aufmerksamkeit beim Dekodieren über die Positionen geteilt** (ab 512 Positionen, Abschnitte zu 128; `myl_achtung_punkte`, `_exp`, `_pv`, `_summe`): Gitter Köpfe mal Abschnitte statt 16 Fadengruppen auf 84 Multiprozessoren. Größtes, Summe modulo 2^32 und die int64-Summen hängen nicht an der Reihenfolge, also dieselben Zahlen; Probe mit Abschnitten zu 8 und 16 (letzter unvollständig) gegen `aufmerksamkeit_einer_abfrage`, Gegenprobe rot. Abschalten mit `MYL_ACHTUNG_GETEILT=0`. Erzeugung hinter 1672 Token Prompt: 126 → 132 (Ablauf) → 143 Token/s, Abdruck `6f0d85a1…`.
+- 📌 Gemessen und verworfen: im Paar aus gate und up zwei Wörter je Matrix vorab laden (gleich schnell, wie schon am 2026-12-13 beim Sammelkern).
+- Wo die Zeit eines Tokens jetzt bleibt (Nsight Systems, kurzer Kontext): je Ebene der Zustandsschicht rund 143 µs, davon etwa 86 µs Matrizen (die großen int8-Projektionen über 900 GB/s, die Experten in vier Bit rund 400 GB/s) und 57 µs kleine Kerne in Folge (Zustand 30, zwei ResidualNorm 14, Router 10); dazu der Kopf rund 1 ms.
+
+- ⚑ **Ein Prompt mit 1672 Token in 3,2 statt 28,6 s** (35B, eine Karte, `bench_probe`, 64 Token Decode, Abdruck in jedem Lauf `6f0d85a1…`); der Vorlauf selbst 2,9 s, rund 570 Token/s. Schritte, jeder bitgleich gemessen:
+
+  | Schritt | Prompt |
+  |---|---|
+  | Ausgang: gebündelt auf der CPU | 28,6 s |
+  | Token für Token durch den Kartenweg (unten) | 12,0 s |
+  | gebündelter Vorlauf, Sammelkern je Token in einer Schleife | 11,7 s |
+  | Kachelkern mit `dp4a` für die Matrizen | 7,1 s |
+  | die kleinen Kerne aller Token in einem Start (Hüllen in z) | 4,6 s |
+  | Zustandsschritt als Folge, Stücke zu 512 Token | 4,3 s |
+  | Kopf parallel gepackt (vorher 1,45 s beim ersten Token) | 3,2 s |
+
+- ⚑ **Der Agentenauftrag in 21,6 s** (vorher 68,6 und 31,0 s; derselbe Verlauf, 2078 Token bis 3857 Kontext): Vorbereitung 51,3 → 14,0 → 4,35 s, Erzeugung unverändert 17,2 s. Ein Werkzeugergebnis von 30 Token kostet 0,2 s; dort überwiegen die festen Kosten je Stück (ein Abgleich je Ebene).
+- ⚑ **Der gebündelte Vorlauf** (`runtime/src/kartenweg.rs`, `Kartenweg::vorlauf`, vorerst eine Karte; zwei Karten rechnen Token für Token wie unten): Die Schritte eines Tokens (`Teil::mischer`, `gemisch`, `abschluss`) gehen jetzt an eine Senke (`Schritt`). Beim Dekodieren führt sie jeden sofort aus wie bisher; im Vorlauf sammelt sie die Schritte aller Token einer Ebene, jedes Token mit eigenem Arbeitsbereich, und rechnet Schritt für Schritt über alle Token. Erlaubt, weil jeder Kern nur an seinem Token hängt oder, wo nicht, an den früheren Token derselben Art Kern (Zustand, Faltungsfenster, K und V davor). Dabei:
+  - jede Tabelle des Sammelkerns in einem Start für alle Token (`myl_mm_stapel`, Kacheln zu 64 Zeilen mal 16 Token, int8 und vier Bit mit `dp4a`, vier Bit je Gruppe mit festem Schritt und Versatz; sonst `myl_mv_stapel`);
+  - die Experten nach dem Router je Experte gesammelt (ein Abgleich je Ebene holt die Wahl aller Token), jeder Experte liest seine Gewichte einmal je Stück;
+  - die unabhängigen kleinen Kerne in einem Start (Hüllen `<kern>_z`: je Token `blockIdx.z` eine Zeile mit den Argumenten des Einzelstarts; die Aufmerksamkeit mit eigener Ablage je Token);
+  - Faltung und Zustandsschritt der Reihe nach in einem Start (`myl_zustand_vorbereiten_folge`, `myl_zustand_spalten_folge`: jede Fadengruppe besitzt ihre Kanäle bzw. Spalten ganz; der Zustandsschritt hält seinen Teil über alle Token in Registern, eine gemeinsame Gerätefunktion `zs_schritt` mit dem Einzelkern);
+  - Tabellen über festgehaltenen Speicher im Strom hinauf (`Wegkarte::wirtspuffer`, `Wegpuffer::hoch_im_strom`, `cuMemcpyHtoDAsync`), ohne die Funktion synchron wie bisher.
+  - Abschalten mit `MYL_KARTENWEG_STAPEL=0` (dann Token für Token).
+- Neue Kerne mit Proben auf jeder Karte und im C++-Nachbau, je mit Gegenprobe (verfälscht rot): `myl_mv_stapel` und `myl_mm_stapel` (int8 über zwei Kacheln in y, vier Bit, Paar mit SiLU, Auftrag ohne Token), jede Hülle in z (jede Probe eines Kerns mit Hülle noch einmal für zwei Token mit eigenen Puffern), die beiden Folgen (der Zustandsschritt drei Token nacheinander gegen die CPU samt Endzustand). Der Probenschritt kennt dafür ein Gitter in z, der Nachbau liest es mit.
+- 📌 **Gemessen und verworfen:** der Sammelkern je Token in einer Schleife (11,7 s: hängt an der Latenz wie beim Dekodieren, nur einmal je Token) und zwei Kerne mit 32 Bahnen je Zeile und Eingaben im gemeinsamen Speicher (9,0 bis 9,6 s: zu viele Reduktionen und Vorbereitungen je Zeile). Erst die Kachel zu 4 Zeilen mal 2 Token je Faden trug.
+- ⚑ **Der Prompt läuft über den Kartenweg** (`runtime/src/model.rs`, `vorbereiten_stapel_innen`; jetzt nur noch der Rückfall hinter dem gebündelten Vorlauf, etwa mit zwei Karten): Token für Token durch denselben Weg wie beim Dekodieren, ohne Kopf; zurück kommt derselbe Zustand vor der Schlussnorm. Vorher rechnete die Vorbereitung gebündelt auf der CPU (beim 35B rund 58 Token/s), während ein ganzer Token auf der Karte 7 ms kostet. Was der Weg nicht nimmt, rechnet ab dort die CPU wie bisher; mit einem Blick nach jeder Ebene (`vorbereiten_stapel_mit_ebenen`) bleibt alles auf der CPU. Abschalten mit `MYL_KARTENWEG_VORLAUF=0`. Gemessen mit `bench_probe`, 1672 Token Prompt, 64 Token Decode, Abdruck in allen vier Läufen `6f0d85a1…`:
+  - eine Karte: 28,6 → 12,0 s (58 → 140 Token/s);
+  - zwei Karten: 24,2 → 10,0 s (69 → 167 Token/s).
+- ⚑ **Ein Agentenauftrag in 31 statt 69 s** (35B, eine Karte, vier Werkzeuge, fünf Schritte, KV-Speicher über die Schritte stehend; derselbe Verlauf mit 2078 erzeugten Token bis 3857 Token Kontext): Vorbereitung 51,3 → 14,0 s, Erzeugung 17,3 → 17,0 s, Aufbau des Kartenwegs einmalig 39 → 5,8 s. Ein Werkzeugergebnis von 30 Token kostet jetzt 0,3 statt 2,5 s.
+- ⚑ **Der Kopf in 0,24 statt 1,45 s auf der Karte** (beim ersten Token): `kopf12_packen` in Stücken ganzer Zeilen auf alle Fäden, dieselben Bytes.
+- ⚑ **Der Aufbau des Kartenwegs in 5,7 statt 39 s** (eine Karte, 35B; zwei Karten 10,4 s): `zeilen_von` und `spalten_von` kopierten die Gewichte mit `flat_map(.. to_vec()).collect()`, also jeden Bereich zweimal und Byte für Byte ohne bekannte Länge. Jetzt blockweise in einen Vektor passender Größe (`bereiche_von`). Nsight Systems zeigte vorher nur rund 4 s in Treiberaufrufen (Belegen, Hochladen), den Rest auf der CPU.
+- ⛔️ **Die rote CI seit v0.157.0 behoben** („Kisten rechnen (Linux)“, `cargo test --features cuda,rocm --lib ressourcen::karten`, Exit 101 bei `a095593` und `433bd358`): Der Nachbau der Karten (`nachbau.hpp`) legt je Fadengruppe eine `std::barrier` auf den Stapel und ihre Adresse in die globale `myl_schranke` (seit dem Tausch im Warp). g++ 13 von Ubuntu 24.04 meldet das als `-Wdangling-pointer`, mit `-Werror` scheitert das Übersetzen und mit ihm alle fünf Nachbauproben. Der Übersetzer der Nix-Umgebung meldet es nicht, darum lokal grün. Jetzt setzt `myl_starten` den Zeiger nach jeder Gruppe zurück. Belegt im Behälter `ubuntu24.04` mit g++ 13.3 (`CXX=g++`): vorher fünf Proben rot, nachher alle 421 Proben der Kerne grün; lokal die 28 Kartenproben grün.
+  - 📌 Lokal nachgestellt mit `.github/ci/kisten.sh pruefen rechnen` (ohne Karte, ohne Artefakte) war alles grün; erst der Übersetzer der CI zeigte den Fehler. Wer den Nachbau ändert, übersetzt ihn auch mit dem g++ von Ubuntu.
 
 ### v0.157.1 (2026-12-14, `integer-llm-kernels` 0.95.1, `integer-llm-runtime` 0.109.1): Eine Karte rund 145 Token/s, der Kartenweg wartet auf das Hochgeladene
 
