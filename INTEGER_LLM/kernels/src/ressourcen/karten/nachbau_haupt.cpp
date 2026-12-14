@@ -270,17 +270,84 @@ int main(int argc, char** argv) {
                     break;
                 case 34:
                     myl_achtung_punkte((const myl_i16*)p[0], (const myl_i16*)p[1], (myl_i32*)p[2], (myl_i32*)p[3], z[0],
-                                       z[1], z[2], z[3], z[4], z[5], z[6], z[7]);
+                                       z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8]);
                     break;
                 case 35:
-                    myl_achtung_exp((myl_i32*)p[0], (myl_i32*)p[1], (const myl_i16*)p[2], z[0], z[1], z[2], z[3], z[4]);
+                    myl_achtung_exp((myl_i32*)p[0], (myl_i32*)p[1], (const myl_i16*)p[2], z[0], z[1], z[2], z[3], z[4],
+                                    z[5]);
                     break;
                 case 36:
                     myl_achtung_pv((const myl_i16*)p[0], (myl_i32*)p[1], (myl_i32*)p[2], z[0], z[1], z[2], z[3], z[4],
-                                   z[5]);
+                                   z[5], z[6]);
                     break;
                 case 37:
                     myl_achtung_summe((const myl_i32*)p[0], (myl_i16*)p[1], z[0], z[1], z[2]);
+                    break;
+                case 38:
+                    myl_achtung_punkte_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 39:
+                    myl_achtung_exp_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 40:
+                    myl_achtung_pv_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 41:
+                    myl_achtung_summe_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 42:
+                    myl_mm_stapel8((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                                   z[0], z[1]);
+                    break;
+                case 43:
+                    myl_mm_stapel4((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                                   z[0], z[1]);
+                    break;
+                case 44:
+                    myl_mm_stapel4p((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                                    z[0], z[1]);
+                    break;
+                case 45:
+                    myl_kachel_punkte((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3], z[4], z[5], z[6]);
+                    break;
+                case 46:
+                    myl_kachel_exp((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2]);
+                    break;
+                case 47:
+                    myl_kachel_pv((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3], z[4]);
+                    break;
+                case 48:
+                    myl_kachel_summe((const myl_u64*)p[0], z[0], z[1]);
+                    break;
+                case 49:
+                    myl_kachel_pv4((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3], z[4]);
+                    break;
+                case 50:
+                    myl_mma_probe((const myl_i8*)p[0], (const myl_i8*)p[1], (myl_i32*)p[2], z[0], z[1], z[2]);
+                    break;
+                case 51:
+                    myl_tc_punkte((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3], z[4], z[5], z[6]);
+                    break;
+                case 52:
+                    myl_kachel_norm((const myl_u64*)p[0], z[0], z[1]);
+                    break;
+                case 53:
+                    myl_tc_pv((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3]);
+                    break;
+                case 54:
+                    myl_tc_mm8((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                               z[0], z[1]);
+                    break;
+                case 55:
+                    myl_tc_mm4((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                               z[0], z[1]);
+                    break;
+                case 56:
+                    myl_tc_mm4p((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                                z[0], z[1]);
+                    break;
+                case 57:
+                    myl_tc_q((const myl_u64*)p[0], z[0], z[1]);
                     break;
                 default:
                     bekannt = false;

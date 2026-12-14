@@ -1,6 +1,6 @@
 # INTEGER_LLM: Inferenz ganz ohne Gleitkomma (`kernels`, `runtime`, `pipeline`, θ_v)
 
-> **Version:** 0.158.0 (θ_v 0.22.0; kernels 0.96.0, runtime 0.110.0, pipeline 0.16.1)
+> **Version:** 0.159.0 (θ_v 0.22.0; kernels 0.97.0, runtime 0.111.0, pipeline 0.16.1)
 > **Datum:** 2026-12-14
 > **Status:** Rechnet die Modelle des Katalogs bitgleich auf der CPU
 > (`reference`, `cpu-simd` mit NEON und AVX2), auf Apple-Grafik (`metal`)
@@ -671,6 +671,36 @@ aber die numerische Validierung erfolgt ausschließlich auf GPU-Hardware
   volle Paritätstests nur auf GPU-Runnern (nightly oder PR-basiert)
 
 ## Changelog
+
+### v0.159.0 (2026-12-14, `integer-llm-kernels` 0.97.0, `integer-llm-runtime` 0.111.0): Sehr langer Kontext auf einer Karte, ganzzahlig auf den Tensor Cores
+
+- ⚑ **Gemessen bis 128 k Kontext** (35B, eine Karte, vorübergehender Messtreiber: die ersten N Token eines langen Texts als Prompt, dann ein Token getrennt und 64 weitere). Die Tokenfolgen bei 4 k, 8 k, 16 k, 32 k und 64 k gleich denen des alten Wegs (`MYL_ACHTUNG_GETEILT=0 MYL_KARTENWEG_GRAPH=0`), bei 128 k gleich über zwei verschiedene neue Wege (geteilt und in Kacheln).
+
+  | Kontext | Vorlauf vorher → jetzt | Erzeugung vorher → jetzt |
+  |---|---|---|
+  | 4 k | 512 → 788 Token/s | 112 → 138 Token/s |
+  | 16 k | 318 → 684 Token/s (51,5 → 24 s) | 54 → 125 Token/s |
+  | 32 k | 203 → mindestens 419 Token/s (162 → 78 s, vor den Kacheln) | 32 → mindestens 104 Token/s |
+  | 64 k | 110 → 397 Token/s (596 → 165 s) | **1,35** → 91 Token/s |
+  | 128 k | 117 → 258 Token/s (1118 → 509 s) | 41 → 63 Token/s |
+
+  ⚠️ **Das volle Fenster (262 144) passt nicht auf eine Karte:** Der KV-Spiegel braucht 20 KB je Position (5,4 GB voll), neben rund 19 GB Modell; bei 128 k lag die Spitze bei 21,3 von 23 GB. Darüber rechnet ein Speicher auf der CPU (mit Meldung). Das volle Fenster braucht zwei Karten und dort den gebündelten Vorlauf (offen).
+- ⛔️ **Ab 65 536 Positionen rechnete jeder Token auf der CPU, ohne ein Wort** (`Kartenweg::spiegel_bereit`): Der KV-Spiegel wuchs auf die nächste Zweierpotenz (2,6 GB) und wurde belegt, solange der alte (1,3 GB) noch lag; das Belegen scheiterte, `token` gab still `None`. Jetzt erst freigeben, dann belegen, in Schritten von einem Viertel auf ganze 4096 Positionen; scheitert es doch, steht es einmal im Protokoll.
+- ⚑ **Ganzzahlige Rechnung auf den Tensor Cores** (2026-12-14, auf Entscheidung des Projektinhabers): `myl_mma_s8` (`mma.sync m16n8k32`, int8 mal int8, Summen in int32) ist exakt und in jeder Reihenfolge dieselbe ganze Zahl, solange keine Summe überläuft; die Aufrufer halten die Grenzen (je Summe unter 2^24). Der Determinismus-Vertrag schloss Tensor Cores aus, weil sie in Gleitkomma die Reihenfolge offen lassen; ganzzahlig gibt es diese Freiheit nicht. Vor sm_80, auf AMD und im Nachbau rechnet ein Ersatz über Nachbarbahnen und `dp4a` dieselben Zahlen (`myl_holen`, im Nachbau über ein gemeinsames Feld). Probe `myl_mma_probe` gegen die CPU (Grenzen von int8); Gegenprobe mit vertauschten B-Registern nur auf der Karte rot, der Nachbau grün: die Karte rechnet wirklich auf den Tensor Cores, der Ersatz trifft dieselbe Lage der Fragmente.
+  - **Die Punkte im Vorlauf** (`myl_tc_punkte`): 16 Token mal 8 Abfrageköpfe (128 Zeilen) mal 32 Positionen je Fadengruppe; q und k in Bytes zerlegt, HH, HL + LH, LL aus vier `mma` je Schritt, die festen Glieder je Zeile und Position über Tausch.
+  - **P mal V im Vorlauf** (`myl_kachel_norm`, dann `myl_tc_pv`): erst die Wahrscheinlichkeiten einmal je Position, dann 128 Zeilen mal 64 Dimensionen, die Werte je Schritt umgestellt im gemeinsamen Speicher.
+  - **Die Matrizen des Stapels** (`myl_tc_mm8`, `_4`, `_4p`, eine Vorlage `tc_mm_rumpf<MODUS>`): 128 Zeilen mal 32 Token je Fadengruppe; int8 als 256 H + L + 128 sum w, vier Bit je Gruppe q = 256 H + L + 128 sum c, dann q Schritt + (sum x) Versatz in int64; das Paar danach mit `silu_produkt`. Proben int8, vier Bit und Paar, Gegenproben rot. Abschalten (auch die Aufmerksamkeit) mit `MYL_TENSORKERNE=0`.
+  - Vorlauf bei 64 k: 165 → 132 (Punkte) → 114 (P mal V) → 105 s (Matrizen); bei 16 k 24 → 17,9 s, bei 4 k 5,2 → 4,4 s (922 Token/s); 128 k 509 → 326 → 307 → 295 s. Prompt mit 1672 Token 2,42 → 2,16 s. Tokenfolgen und Abdrücke gleich.
+  - **Vorbereitet statt je Kachel zerlegt** (2026-12-14): die Abfragen einmal je Token in die Hilfe (`myl_tc_q`), die Schlüssel einmal je Fadengruppe gemeinsam in den gemeinsamen Speicher, die Wahrscheinlichkeiten von `myl_kachel_norm` gleich als Bytewörter hinter der Ablage (`ka_wb`). Vorlauf bei 64 k 105 → 101 → 100 s. Verworfen: P mal V mit 32 statt 64 Dimensionen je Fadengruppe (weniger Register, aber doppelt so viele Ladevorgänge: 106 s). Nsight Compute: `myl_tc_pv` mit 186 Registern, eine Fadengruppe je Multiprozessor, Rechenwerke zu 16 % belegt; `myl_tc_punkte` 128 Register, 54 %.
+  - 📌 Die Kerne liegen noch rund fünf- bis siebenfach über dem, was die Rechnung verlangt (Fragmente unmittelbar aus dem Speicher, Zerlegung je Wert, die Wahrscheinlichkeiten je Dimensionsscheibe neu). Offen: gemeinsamer Speicher für A und B, die Experten (bei 16 k 5,3 s: im Mittel 16 Token je Experte, die Kachel zu 32 halb leer), der Zustandsschritt verschränkt über Stücke (bei 16 k 7,1 von 18 s).
+- ⚑ **Die Aufmerksamkeit im Vorlauf in Kacheln** (`myl_kachel_punkte`, `_exp`, `_pv`, `_pv4`, `_summe`; `Kartenweg::achtung_kachel_z`): Gitter KV-Kopf mal Schlüsselabschnitt mal Kachel zu vier Token; eine Fadengruppe lädt einen Abschnitt der Schlüssel einmal und rechnet ihn für vier Token und alle Abfrageköpfe ihres KV-Kopfs (16 auf 2 beim 35B). Größtes (`atomicMax`), Summe modulo 2^32 und Wahrscheinlichkeit mal Wert (`atomicAdd` in int64) über ganzzahlige Atomics in eine Hilfe je Token, also keine Puffer, die mit den Abschnitten wachsen; `myl_kachel_summe` stellt die Hilfe zurück. Punkte und P mal V mit `dp4a` über in Bytes zerlegte Werte (x = 256 hoch + tief + 128; bei P mal V nur mit höchstens 14 Bit je Wahrscheinlichkeit, das 35B hat 14; für w = 0 geht die Zerlegung exakt auf).
+- ⚑ **Die Aufmerksamkeit beim Dekodieren je KV-Kopf** (`myl_achtung_punkte`, `_pv`, ab 512 Positionen geteilt): alle Abfrageköpfe eines KV-Kopfs in einer Fadengruppe; die Punkte mit acht Fäden je Position (ein Warp liest vier Zeilen am Stück) und `dp4a`; Größtes und Summe aller Abschnitte einmal je Fadengruppe statt einmal je Faden (bei 64 k las jeder Faden 512 Werte). Erzeugung bei 64 k: 62 → 72 → 87 → 91 Token/s.
+  - Verworfen: das Dekodieren über die Kachelkerne mit einem Token (16 k: 125 → 107 Token/s, drei Viertel der Kachel bleiben leer).
+- ⚑ **Der Kachelkern der Matrizen je Fall** (`myl_mm_stapel8`, `_4`, `_4p`, eine Vorlage `mm_stapel_rumpf<MODUS>`; gemischte Tabellen weiter `myl_mm_stapel`): Nsight Compute zeigte 168 Register und drei Fadengruppen je Multiprozessor. Dazu doppelt gepuffert über Register. Prompt mit 1672 Token: 3,18 → 3,00 → 2,42 s. Verworfen: `__launch_bounds__` mit vier Gruppen (2,54 s, der Kern lagert aus).
+- 📌 **Ein Fehler, nur bei langem Kontext gesehen:** Mit so vielen Fäden wie Positionen je Abschnitt liefen bei 16 k 224 Fäden; `groesstes32` faltet als Baum und verlangt eine Zweierpotenz, das Größte war falsch (andere Tokenfolge). Die Abdrücke der kurzen Messungen trafen es nicht. Der Abgleich bei langem Kontext gehört in jede Prüfung.
+- 📌 **Die Probe der Aufmerksamkeit war zu grob:** Mit Werten bis 3000 wählt die Softmax fast nur eine Position, eine Verschiebung der Punkte je Schlüssel fiel nicht auf (eine Verschiebung je Abfrage hebt die Softmax ohnehin auf). Jetzt zusätzlich eine weiche Softmax (Werte bis 24); dort ist die Gegenprobe rot.
+- Proben: die geteilte Aufmerksamkeit auch in z (die Ableitung in z kennt jetzt Proben aus mehreren Starts), die Kacheln mit zwei Token verschiedener Länge (die Maske) mit 15 und 14 Bit samt Rückstellung der Hilfe, die drei Kachelkerne der Matrizen je Fall; jede mit Gegenprobe rot.
+- Das Produkt q mal k auch im Einzelkern der Aufmerksamkeit in int32 statt int64 (dieselbe Summe). Der Puffer der Abschnittswerte entfällt, wenn die Köpfe zu den Kacheln passen; sein Platz geht an die Ablage.
 
 ### v0.158.0 (2026-12-14, `integer-llm-kernels` 0.96.0, `integer-llm-runtime` 0.110.0): Der gebündelte Vorlauf auf der Karte, die Erzeugung als aufgenommener Ablauf, Prompt und Aufbau schneller, der Nachbau übersetzt mit g++ 13
 

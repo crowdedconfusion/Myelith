@@ -49,6 +49,18 @@ static inline long long myl_tausch(long long v, int maske) {
     return w;
 }
 
+// Den Wert der Bahn `bahn` desselben Warps holen (alle Faeden der Gruppe rufen
+// gemeinsam auf), wie `__shfl_sync` auf der Karte.
+static unsigned int myl_holfeld[1024];
+static inline unsigned int myl_holen(unsigned int v, int bahn) {
+    const unsigned int id = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+    myl_holfeld[id] = v;
+    __syncthreads();
+    const unsigned int w = myl_holfeld[(id & ~31u) | (unsigned int)bahn];
+    __syncthreads();
+    return w;
+}
+
 template <class F>
 static void myl_starten(MylDrei gitter, MylDrei gruppe, F kern) {
     gridDim = gitter;

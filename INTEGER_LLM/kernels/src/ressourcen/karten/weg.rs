@@ -46,6 +46,22 @@ pub enum Wegkern {
     /// (`myl_mm_stapel`).
     Stapel,
     StapelMm,
+    StapelMm8,
+    StapelMm4,
+    StapelMm4p,
+    /// Die Aufmerksamkeit in Kacheln (`myl_kachel_*`).
+    KachelPunkte,
+    KachelExp,
+    KachelPv,
+    KachelSumme,
+    KachelPv4,
+    TcPunkte,
+    KachelNorm,
+    TcPv,
+    TcMm8,
+    TcMm4,
+    TcMm4p,
+    TcQ,
     /// Die Aufmerksamkeit ueber die Positionen geteilt (`myl_achtung_*`).
     AchtungPunkte,
     AchtungExp,
@@ -80,6 +96,21 @@ impl Wegkern {
             Wegkern::Kopf12 => A::Kopf12,
             Wegkern::Stapel => A::Stapel,
             Wegkern::StapelMm => A::StapelMm,
+            Wegkern::StapelMm8 => A::StapelMm8,
+            Wegkern::StapelMm4 => A::StapelMm4,
+            Wegkern::StapelMm4p => A::StapelMm4p,
+            Wegkern::KachelPunkte => A::KachelPunkte,
+            Wegkern::KachelExp => A::KachelExp,
+            Wegkern::KachelPv => A::KachelPv,
+            Wegkern::KachelSumme => A::KachelSumme,
+            Wegkern::KachelPv4 => A::KachelPv4,
+            Wegkern::TcPunkte => A::TcPunkte,
+            Wegkern::KachelNorm => A::KachelNorm,
+            Wegkern::TcPv => A::TcPv,
+            Wegkern::TcMm8 => A::TcMm8,
+            Wegkern::TcMm4 => A::TcMm4,
+            Wegkern::TcMm4p => A::TcMm4p,
+            Wegkern::TcQ => A::TcQ,
             Wegkern::AchtungPunkte => A::AchtungPunkte,
             Wegkern::AchtungExp => A::AchtungExp,
             Wegkern::AchtungPv => A::AchtungPv,
@@ -262,11 +293,31 @@ impl Wegkarte {
         let y = u32::try_from(gruppen_y).map_err(|_| "zu viele Gruppen in y".to_string())?;
         let (zahlen, gruppe) = match kern {
             Wegkern::Stapel => (vec![ganz(anzahl)?, ganz(bloecke)?, ganz(je_gruppe)?], (32, treiber::SAMMEL_Y)),
-            Wegkern::StapelMm => (vec![ganz(anzahl)?, ganz(bloecke)?], (128, 1)),
+            Wegkern::StapelMm | Wegkern::StapelMm8 | Wegkern::StapelMm4 | Wegkern::StapelMm4p => (vec![ganz(anzahl)?, ganz(bloecke)?], (128, 1)),
+            Wegkern::TcMm8 | Wegkern::TcMm4 | Wegkern::TcMm4p => (vec![ganz(anzahl)?, ganz(bloecke)?], (256, 1)),
             _ => return Err("kein Stapelkern".into()),
         };
         // SAFETY: vom Aufrufer verbuergt (siehe oben).
         unsafe { self.starten_in(strom, kern, &[tabelle, listen, xs, auss], &zahlen, (ganz(bloecke)? as u32, y), gruppe) }
+    }
+
+    /// Wie [`Wegkarte::starten_in`], mit einem Gitter in drei Dimensionen.
+    ///
+    /// # Safety
+    ///
+    /// Wie [`Wegkarte::starten_in`].
+    pub unsafe fn starten_3d_in(
+        &self,
+        strom: usize,
+        kern: Wegkern,
+        adressen: &[u64],
+        zahlen: &[i32],
+        gitter: (u32, u32, u32),
+        gruppe: (u32, u32),
+    ) -> Result<(), String> {
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        self.karte.starten_allgemein_z_in(strom, kern.allgemein(), adressen, zahlen, gitter, gruppe)
     }
 
     /// **Startet die Huelle `<kern>_z`** fuer `token` Token: `tafel` haelt je
@@ -373,6 +424,20 @@ impl Wegkarte {
     /// `MM_TOKEN` in `kerne.cu`).
     pub const MM_ZEILEN: usize = 64;
     pub const MM_TOKEN: usize = 16;
+
+    /// Zeilen und Token je Fadengruppe der Matrizen auf den Tensor Cores
+    /// (`TCM_ZEILEN`, `TCM_TOKEN` in `kerne.cu`).
+    pub const TC_ZEILEN: usize = 128;
+    pub const TC_TOKEN: usize = 32;
+
+    /// Fadengruppen eines Auftrags auf den Tensor Cores (`myl_tc_mm*`); das
+    /// up eines Paars hat keine.
+    pub fn tc_bloecke(zeilen: usize, art: i32) -> usize {
+        if art & 0x800 != 0 {
+            return 0;
+        }
+        zeilen.div_ceil(Self::TC_ZEILEN)
+    }
 
     /// Fadengruppen eines Auftrags im Kachelkern (`myl_mm_stapel`); das up
     /// eines Paars hat keine.

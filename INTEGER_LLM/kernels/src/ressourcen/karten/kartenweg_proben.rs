@@ -123,6 +123,7 @@ pub(super) fn kernproben() -> Vec<Kernprobe> {
     stapel_proben(&mut z, &mut f);
     z_proben(&mut f);
     folge_proben(&mut f);
+    mma_proben(&mut z, &mut f);
     f
 }
 
@@ -763,11 +764,22 @@ fn kopieren_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
 /// Die Aufmerksamkeit: vier Abfragekoepfe auf zwei Schluesselkoepfen, 64
 /// Werte je Kopf, 37 von 50 Positionen belegt, die Abfragen verschraenkt.
 fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    // Zwei Faelle: grosse Werte (die Softmax waehlt fast nur eine Position)
+    // und kleine (viele Positionen tragen; erst dort faellt eine kleine
+    // Verschiebung der Punkte auf).
+    for (grenze, art) in [(3000i64, ""), (24, ", weiche Softmax")] {
     let (koepfe, kv, d, n, kap, q_zeile) = (4usize, 2usize, 64usize, 37usize, 50usize, 128usize);
     let lut = tafel(z, 1024);
     let (lut_schieb, frac) = (4u8, 15u8);
-    let q = werte(z, koepfe * q_zeile, 3000);
-    let k = werte(z, kv * kap * d, 3000);
+    let mut q = werte(z, koepfe * q_zeile, grenze);
+    let mut k = werte(z, kv * kap * d, grenze);
+    // `werte` setzt jeden 37. Wert auf die Grenzen von int16; im weichen Fall
+    // nicht.
+    if grenze < 3000 {
+        for x in q.iter_mut().chain(k.iter_mut()) {
+            *x = (*x).clamp(-grenze as i16, grenze as i16);
+        }
+    }
     let v = werte(z, kv * kap * d, 32767);
     let mult = crate::fixed_point::inv_sqrt_q15(d);
     let punkt_schieb = 20u8;
@@ -785,7 +797,7 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
     // Teile der Positionen.
     for faeden in [64u32, 256, 1024] {
     f.push(Kernprobe::eins(
-            format!("Aufmerksamkeit, {faeden} Faeden"),
+            format!("Aufmerksamkeit, {faeden} Faeden{art}"),
             Allgemein::Aufmerksamkeit,
             vec![b16(&q), b16(&k), b16(&v), b16(&lut), vec![0u8; koepfe * kap * 4], vec![0u8; koepfe * d * 2]],
             vec![
@@ -811,22 +823,23 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
         let abschnitte = n.div_ceil(c);
         let teile = vec![0u8; koepfe * abschnitte * 8 + koepfe * abschnitte * d * 8];
         let gitter = (koepfe as u32, abschnitte as u32);
+        let gitter_kv = (kv as u32, abschnitte as u32);
         f.push(Kernprobe {
-            name: format!("Aufmerksamkeit geteilt, Abschnitte zu {c}, {faeden} Faeden"),
+            name: format!("Aufmerksamkeit geteilt, Abschnitte zu {c}, {faeden} Faeden{art}"),
             puffer: vec![b16(&q), b16(&k), b16(&v), b16(&lut), vec![0u8; koepfe * kap * 4], vec![0u8; koepfe * d * 2], teile],
             schritte: vec![
                 Kernschritt {
                     kern: Allgemein::AchtungPunkte,
                     adressen: vec![0, 1, 4, 6],
-                    zahlen: vec![q_zeile as i32, (koepfe / kv) as i32, d as i32, n as i32, kap as i32, mult as i32, i32::from(punkt_schieb), c as i32],
-                    gitter,
+                    zahlen: vec![q_zeile as i32, (koepfe / kv) as i32, d as i32, n as i32, kap as i32, mult as i32, i32::from(punkt_schieb), c as i32, abschnitte as i32],
+                    gitter: gitter_kv,
                     gruppe: (faeden, 1),
                     z: 1,
                 },
                 Kernschritt {
                     kern: Allgemein::AchtungExp,
                     adressen: vec![4, 6, 3],
-                    zahlen: vec![n as i32, kap as i32, lut.len() as i32, i32::from(lut_schieb), c as i32],
+                    zahlen: vec![n as i32, kap as i32, lut.len() as i32, i32::from(lut_schieb), c as i32, abschnitte as i32],
                     gitter,
                     gruppe: (faeden, 1),
                     z: 1,
@@ -834,8 +847,8 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 Kernschritt {
                     kern: Allgemein::AchtungPv,
                     adressen: vec![2, 4, 6],
-                    zahlen: vec![(koepfe / kv) as i32, d as i32, n as i32, kap as i32, i32::from(frac), c as i32],
-                    gitter,
+                    zahlen: vec![(koepfe / kv) as i32, d as i32, n as i32, kap as i32, i32::from(frac), c as i32, abschnitte as i32],
+                    gitter: gitter_kv,
                     gruppe: (faeden, 1),
                     z: 1,
                 },
@@ -851,6 +864,138 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             erwartet: vec![(5, b16(&soll))],
             adressen: Vec::new(),
         });
+    }
+    // In Kacheln (`myl_kachel_*`): zwei Token mit derselben Abfrage, eines mit
+    // 37 und eines mit 20 Positionen (die Maske), je eigene Ablage, Hilfe und
+    // Ziel; danach die Hilfe wieder im Anfangszustand. P mal V mit 15 Bit
+    // ueber `myl_kachel_pv`, mit 14 Bit ueber `myl_kachel_pv4` (512 Faeden).
+    for (kern_pv, frac, pv_faeden, tc) in
+        [(Allgemein::KachelPv, frac, 256u32, false), (Allgemein::KachelPv4, 14u8, 512, false), (Allgemein::KachelPv4, 14u8, 512, true)]
+    {
+        let n2 = 20usize;
+        let mut soll = vec![0i16; koepfe * d];
+        for h in 0..koepfe {
+            let g = h / (koepfe / kv);
+            let a = crate::attention::aufmerksamkeit_einer_abfrage(
+                &q[h * q_zeile..h * q_zeile + d],
+                &k[g * kap * d..g * kap * d + n * d],
+                &v[g * kap * d..g * kap * d + n * d],
+                mult, punkt_schieb, &lut, lut_schieb, frac, None,
+            );
+            soll[h * d..(h + 1) * d].copy_from_slice(&a);
+        }
+        let mut soll2 = vec![0i16; koepfe * d];
+        for h in 0..koepfe {
+            let g = h / (koepfe / kv);
+            let a = crate::attention::aufmerksamkeit_einer_abfrage(
+                &q[h * q_zeile..h * q_zeile + d],
+                &k[g * kap * d..g * kap * d + n2 * d],
+                &v[g * kap * d..g * kap * d + n2 * d],
+                mult, punkt_schieb, &lut, lut_schieb, frac, None,
+            );
+            soll2[h * d..(h + 1) * d].copy_from_slice(&a);
+        }
+        const KA_KOEPFE: usize = 32;
+        // Wie `KACHEL_HILFE`: Groesstes, Summen, P mal V (je Kopf 256 Werte),
+        // die zerlegten Abfragen und ihre festen Glieder.
+        let mut hilfe = vec![0u8; 8 * KA_KOEPFE + KA_KOEPFE * 256 * 8 + KA_KOEPFE * 128 * 4 + 8 * KA_KOEPFE];
+        for h in 0..KA_KOEPFE {
+            hilfe[4 * h..4 * h + 4].copy_from_slice(&i32::MIN.to_le_bytes());
+        }
+        let mut zeilen = vec![0u8; 2 * 5 * 8];
+        zeilen[4 * 8..5 * 8].copy_from_slice(&(n as u64).to_le_bytes());
+        zeilen[9 * 8..10 * 8].copy_from_slice(&(n2 as u64).to_le_bytes());
+        let tokens = 2i32;
+        f.push(Kernprobe {
+            name: format!("Aufmerksamkeit in Kacheln{art}, {frac} Bit{}", if tc { ", Tensor Cores" } else { "" }),
+            puffer: vec![
+                zeilen,
+                b16(&k),
+                b16(&v),
+                b16(&lut),
+                b16(&q),
+                // Die Ablage, dahinter die zerlegten Wahrscheinlichkeiten.
+                vec![0u8; koepfe * kap * 6],
+                vec![0u8; koepfe * kap * 6],
+                hilfe.clone(),
+                hilfe.clone(),
+                vec![0u8; koepfe * d * 2],
+                vec![0u8; koepfe * d * 2],
+            ],
+            schritte: tc
+                .then(|| Kernschritt {
+                    kern: Allgemein::TcQ,
+                    adressen: vec![0],
+                    zahlen: vec![d as i32, q_zeile as i32],
+                    gitter: (koepfe as u32, 1),
+                    gruppe: ((d / 4) as u32, 1),
+                    z: 2,
+                })
+                .into_iter()
+                .chain([
+                Kernschritt {
+                    kern: if tc { Allgemein::TcPunkte } else { Allgemein::KachelPunkte },
+                    adressen: vec![0, 1],
+                    zahlen: vec![tokens, (koepfe / kv) as i32, d as i32, kap as i32, q_zeile as i32, mult as i32, i32::from(punkt_schieb)],
+                    gitter: (kv as u32, n.div_ceil(32) as u32),
+                    gruppe: (256, 1),
+                    z: 1,
+                },
+                Kernschritt {
+                    kern: Allgemein::KachelExp,
+                    adressen: vec![0, 3],
+                    zahlen: vec![kap as i32, lut.len() as i32, i32::from(lut_schieb)],
+                    gitter: (koepfe as u32, 1),
+                    gruppe: (256, 1),
+                    z: 2,
+                },
+                if tc {
+                    Kernschritt {
+                        kern: Allgemein::KachelNorm,
+                        adressen: vec![0],
+                        zahlen: vec![kap as i32, i32::from(frac)],
+                        gitter: (koepfe as u32, 1),
+                        gruppe: (256, 1),
+                        z: 2,
+                    }
+                } else {
+                    Kernschritt {
+                        kern: kern_pv,
+                        adressen: vec![0, 2],
+                        zahlen: vec![tokens, (koepfe / kv) as i32, d as i32, kap as i32, i32::from(frac)],
+                        gitter: (kv as u32, 1),
+                        gruppe: (pv_faeden, 1),
+                        z: 1,
+                    }
+                },
+                Kernschritt {
+                    kern: if tc { Allgemein::TcPv } else { Allgemein::KachelSumme },
+                    adressen: if tc { vec![0, 2] } else { vec![0] },
+                    zahlen: if tc { vec![tokens, (koepfe / kv) as i32, d as i32, kap as i32] } else { vec![d as i32, i32::from(frac)] },
+                    gitter: if tc { (kv as u32, 1) } else { (koepfe as u32, 1) },
+                    gruppe: (256, 1),
+                    z: if tc { (d / 64) as u32 } else { 2 },
+                },
+            ])
+            .chain(tc.then(|| Kernschritt {
+                kern: Allgemein::KachelSumme,
+                adressen: vec![0],
+                zahlen: vec![d as i32, i32::from(frac)],
+                gitter: (koepfe as u32, 1),
+                gruppe: (256, 1),
+                z: 2,
+            }))
+            .collect(),
+            // Mit den Tensor Cores bleiben die zerlegten Abfragen in der Hilfe
+            // stehen; dort nur die Ziele.
+            erwartet: if tc {
+                vec![(9, b16(&soll)), (10, b16(&soll2))]
+            } else {
+                vec![(9, b16(&soll)), (10, b16(&soll2)), (7, hilfe.clone()), (8, hilfe)]
+            },
+            adressen: vec![(0, 0, 4, 0), (0, 8, 5, 0), (0, 16, 7, 0), (0, 24, 9, 0), (0, 40, 4, 0), (0, 48, 6, 0), (0, 56, 8, 0), (0, 64, 10, 0)],
+        });
+    }
     }
 }
 
@@ -1494,7 +1639,7 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
     let flach = |v: &[Vec<i16>]| -> Vec<u8> { v.iter().flat_map(|x| b16(x)).collect() };
 
     // int8
-    let (z8, s8, n8) = (70usize, 200usize, 19usize);
+    let (z8, s8, n8) = (70usize, 224usize, 19usize);
     let w8: Vec<i8> = (0..z8 * s8).map(|_| z.naechste() as i8).collect();
     let a8 = abst(z, z8);
     let x8 = eingaben(z, n8, s8);
@@ -1600,8 +1745,15 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
     for (name, kern, welche) in [
         ("Sammelkern im Stapel", Allgemein::Stapel, vec![0usize, 1, 2, 3, 4]),
         ("Kachelkern des Stapels", Allgemein::StapelMm, vec![0usize, 1, 2, 3, 4]),
+        ("Kachelkern int8", Allgemein::StapelMm8, vec![0usize, 4]),
+        ("Kachelkern vier Bit", Allgemein::StapelMm4, vec![1usize]),
+        ("Kachelkern Paar", Allgemein::StapelMm4p, vec![2usize, 3]),
+        ("Tensor Cores int8", Allgemein::TcMm8, vec![0usize, 4]),
+        ("Tensor Cores vier Bit", Allgemein::TcMm4, vec![1usize]),
+        ("Tensor Cores Paar", Allgemein::TcMm4p, vec![2usize, 3]),
     ] {
-        let mm = kern == Allgemein::StapelMm;
+        let tc = matches!(kern, Allgemein::TcMm8 | Allgemein::TcMm4 | Allgemein::TcMm4p);
+        let mm = tc || matches!(kern, Allgemein::StapelMm | Allgemein::StapelMm8 | Allgemein::StapelMm4 | Allgemein::StapelMm4p);
         let mut puffer = puffer.clone();
         let mut roh = vec![0u8; welche.len() * bb];
         let mut listen = Vec::new();
@@ -1622,7 +1774,13 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 block0: block0 as i32,
             }
             .schreiben(&mut roh[nr * bb..(nr + 1) * bb]);
-            block0 += if mm { super::Wegkarte::mm_bloecke(f.zeilen, f.art) } else { super::Wegkarte::bloecke(f.zeilen, f.art, f.spalten) };
+            block0 += if tc {
+                super::Wegkarte::tc_bloecke(f.zeilen, f.art)
+            } else if mm {
+                super::Wegkarte::mm_bloecke(f.zeilen, f.art)
+            } else {
+                super::Wegkarte::bloecke(f.zeilen, f.art, f.spalten)
+            };
             adressen.push((0, nr * bb, f.w, 0));
             if let Some(h) = f.hilf {
                 adressen.push((0, nr * bb + 8, h, 0));
@@ -1655,8 +1813,23 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 } else {
                     vec![welche.len() as i32, block0 as i32, je_gruppe as i32]
                 },
-                gitter: (block0 as u32, groesser.div_ceil(if mm { super::Wegkarte::MM_TOKEN } else { je_gruppe }) as u32),
-                gruppe: if mm { (128, 1) } else { (32, super::treiber::SAMMEL_Y) },
+                gitter: (
+                    block0 as u32,
+                    groesser.div_ceil(if tc {
+                        super::Wegkarte::TC_TOKEN
+                    } else if mm {
+                        super::Wegkarte::MM_TOKEN
+                    } else {
+                        je_gruppe
+                    }) as u32,
+                ),
+                gruppe: if tc {
+                    (256, 1)
+                } else if mm {
+                    (128, 1)
+                } else {
+                    (32, super::treiber::SAMMEL_Y)
+                },
                 z: 1,
             }],
             erwartet,
@@ -1674,40 +1847,43 @@ fn z_proben(f: &mut Vec<Kernprobe>) {
     let neu: Vec<Kernprobe> = f
         .iter()
         .filter_map(|p| {
-            let [st] = p.schritte.as_slice() else {
+            // Jeder Start braucht eine Huelle; je Start eine eigene Tafel
+            // (Puffer 0 bis s - 1), danach die Puffer beider Token.
+            if p.schritte.iter().any(|st| st.kern.z().is_none()) {
                 return None;
-            };
-            let kern = st.kern.z()?;
+            }
+            let s = p.schritte.len();
             let k = p.puffer.len();
-            let zeile = st.adressen.len() + st.zahlen.len();
-            let mut tafel = vec![0u8; 2 * zeile * 8];
+            let mut puffer = Vec::new();
             let mut adressen = Vec::new();
+            let mut schritte = Vec::new();
+            for (nr, st) in p.schritte.iter().enumerate() {
+                let zeile = st.adressen.len() + st.zahlen.len();
+                let mut tafel = vec![0u8; 2 * zeile * 8];
+                for tok in 0..2 {
+                    for (i, &b) in st.adressen.iter().enumerate() {
+                        adressen.push((nr, 8 * (tok * zeile + i), s + tok * k + b, 0));
+                    }
+                    for (j, &v) in st.zahlen.iter().enumerate() {
+                        let o = 8 * (tok * zeile + st.adressen.len() + j);
+                        tafel[o..o + 8].copy_from_slice(&i64::from(v).to_le_bytes());
+                    }
+                }
+                puffer.push(tafel);
+                schritte.push(Kernschritt { kern: st.kern.z()?, adressen: vec![nr], zahlen: vec![zeile as i32], gitter: st.gitter, gruppe: st.gruppe, z: 2 });
+            }
             for tok in 0..2 {
-                for (i, &b) in st.adressen.iter().enumerate() {
-                    adressen.push((0, 8 * (tok * zeile + i), 1 + tok * k + b, 0));
-                }
-                for (j, &v) in st.zahlen.iter().enumerate() {
-                    let o = 8 * (tok * zeile + st.adressen.len() + j);
-                    tafel[o..o + 8].copy_from_slice(&i64::from(v).to_le_bytes());
-                }
                 for &(pb, v, ziel, dazu) in &p.adressen {
-                    adressen.push((1 + tok * k + pb, v, 1 + tok * k + ziel, dazu));
+                    adressen.push((s + tok * k + pb, v, s + tok * k + ziel, dazu));
                 }
             }
-            let mut puffer = vec![tafel];
             puffer.extend(p.puffer.iter().cloned());
             puffer.extend(p.puffer.iter().cloned());
-            let erwartet = (0..2).flat_map(|tok| p.erwartet.iter().map(move |(i, s)| (1 + tok * k + i, s.clone()))).collect();
-            Some(Kernprobe {
-                name: format!("{} (in z)", p.name),
-                puffer,
-                schritte: vec![Kernschritt { kern, adressen: vec![0], zahlen: vec![zeile as i32], gitter: st.gitter, gruppe: st.gruppe, z: 2 }],
-                erwartet,
-                adressen,
-            })
+            let erwartet = (0..2).flat_map(|tok| p.erwartet.iter().map(move |(i, w)| (s + tok * k + i, w.clone()))).collect();
+            Some(Kernprobe { name: format!("{} (in z)", p.name), puffer, schritte, erwartet, adressen })
         })
         .collect();
-    assert!(neu.len() >= 9, "jede Huelle in z hat eine Probe ({} gefunden)", neu.len());
+    assert!(neu.len() >= 11, "jede Huelle in z hat eine Probe ({} gefunden)", neu.len());
     f.extend(neu);
 }
 
@@ -1776,4 +1952,41 @@ fn folge_proben(f: &mut Vec<Kernprobe>) {
     }
     assert!(neu.len() >= 2, "jeder Kern fuer eine Folge hat eine Probe ({} gefunden)", neu.len());
     f.extend(neu);
+}
+
+/// **Der Baustein der Tensor Cores** (`myl_mma_s8`, m16n8k32, int8 mal int8,
+/// Summen in int32): A 32 x 64 und B 64 x 16 mit den Grenzen von int8, gegen
+/// die ganzzahlige Matrixmultiplikation der CPU. Auf einer Karte ab sm_80 der
+/// Befehl, sonst und im Nachbau der Ersatz ueber Nachbarbahnen; beide muessen
+/// dieselbe Lage der Fragmente treffen.
+fn mma_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    let (m, n, k) = (32usize, 16usize, 64usize);
+    let mut a: Vec<i8> = (0..m * k).map(|_| z.naechste() as i8).collect();
+    let mut b: Vec<i8> = (0..k * n).map(|_| z.naechste() as i8).collect();
+    a[0] = i8::MIN;
+    a[1] = i8::MAX;
+    b[0] = i8::MIN;
+    b[1] = i8::MIN;
+    // Eine Zeile und eine Spalte ganz an der Grenze (groesste Summe).
+    for x in &mut a[k..2 * k] {
+        *x = i8::MIN;
+    }
+    for x in &mut b[k..2 * k] {
+        *x = i8::MIN;
+    }
+    let mut c = vec![0i32; m * n];
+    for r in 0..m {
+        for s in 0..n {
+            c[r * n + s] = (0..k).map(|i| i32::from(a[r * k + i]) * i32::from(b[s * k + i])).sum();
+        }
+    }
+    f.push(Kernprobe::eins(
+        "Tensor Cores m16n8k32".into(),
+        Allgemein::MmaProbe,
+        vec![b8(&a), b8(&b), vec![0u8; m * n * 4]],
+        vec![m as i32, n as i32, k as i32],
+        ((n / 8) as u32, (m / 16) as u32),
+        (32, 1),
+        vec![(2, b32(&c))],
+    ));
 }

@@ -496,10 +496,38 @@ pub(super) enum Allgemein {
     AchtungExp,
     AchtungPv,
     AchtungSumme,
+    AchtungPunkteZ,
+    AchtungExpZ,
+    AchtungPvZ,
+    AchtungSummeZ,
+    /// Der Kachelkern je Fall: int8, vier Bit, vier Bit als Paar.
+    StapelMm8,
+    StapelMm4,
+    StapelMm4p,
+    /// Die Aufmerksamkeit in Kacheln (`myl_kachel_*`).
+    KachelPunkte,
+    KachelExp,
+    KachelPv,
+    KachelSumme,
+    /// P mal V in Kacheln mit `dp4a` (hoechstens 14 Bit).
+    KachelPv4,
+    /// Probe des Bausteins der Tensor Cores (`myl_mma_s8`).
+    MmaProbe,
+    /// Die Punkte in Kacheln auf den Tensor Cores (`myl_tc_punkte`).
+    TcPunkte,
+    /// Die Wahrscheinlichkeiten in Kacheln und P mal V auf den Tensor Cores.
+    KachelNorm,
+    TcPv,
+    /// Die Matrizen des Stapels auf den Tensor Cores.
+    TcMm8,
+    TcMm4,
+    TcMm4p,
+    /// Die Abfragen zerlegt in die Hilfe (`myl_tc_q`).
+    TcQ,
 }
 
 impl Allgemein {
-    pub(super) const ALLE: [Allgemein; 38] = [
+    pub(super) const ALLE: [Allgemein; 58] = [
         Allgemein::Zustandsschritt,
         Allgemein::Rmsnorm,
         Allgemein::Residual,
@@ -538,6 +566,26 @@ impl Allgemein {
         Allgemein::AchtungExp,
         Allgemein::AchtungPv,
         Allgemein::AchtungSumme,
+        Allgemein::AchtungPunkteZ,
+        Allgemein::AchtungExpZ,
+        Allgemein::AchtungPvZ,
+        Allgemein::AchtungSummeZ,
+        Allgemein::StapelMm8,
+        Allgemein::StapelMm4,
+        Allgemein::StapelMm4p,
+        Allgemein::KachelPunkte,
+        Allgemein::KachelExp,
+        Allgemein::KachelPv,
+        Allgemein::KachelSumme,
+        Allgemein::KachelPv4,
+        Allgemein::MmaProbe,
+        Allgemein::TcPunkte,
+        Allgemein::KachelNorm,
+        Allgemein::TcPv,
+        Allgemein::TcMm8,
+        Allgemein::TcMm4,
+        Allgemein::TcMm4p,
+        Allgemein::TcQ,
     ];
 
     /// Der Name in `kerne.cu`.
@@ -581,6 +629,26 @@ impl Allgemein {
             Allgemein::AchtungExp => c"myl_achtung_exp",
             Allgemein::AchtungPv => c"myl_achtung_pv",
             Allgemein::AchtungSumme => c"myl_achtung_summe",
+            Allgemein::AchtungPunkteZ => c"myl_achtung_punkte_z",
+            Allgemein::AchtungExpZ => c"myl_achtung_exp_z",
+            Allgemein::AchtungPvZ => c"myl_achtung_pv_z",
+            Allgemein::AchtungSummeZ => c"myl_achtung_summe_z",
+            Allgemein::StapelMm8 => c"myl_mm_stapel8",
+            Allgemein::StapelMm4 => c"myl_mm_stapel4",
+            Allgemein::StapelMm4p => c"myl_mm_stapel4p",
+            Allgemein::KachelPunkte => c"myl_kachel_punkte",
+            Allgemein::KachelExp => c"myl_kachel_exp",
+            Allgemein::KachelPv => c"myl_kachel_pv",
+            Allgemein::KachelSumme => c"myl_kachel_summe",
+            Allgemein::KachelPv4 => c"myl_kachel_pv4",
+            Allgemein::MmaProbe => c"myl_mma_probe",
+            Allgemein::TcPunkte => c"myl_tc_punkte",
+            Allgemein::KachelNorm => c"myl_kachel_norm",
+            Allgemein::TcPv => c"myl_tc_pv",
+            Allgemein::TcMm8 => c"myl_tc_mm8",
+            Allgemein::TcMm4 => c"myl_tc_mm4",
+            Allgemein::TcMm4p => c"myl_tc_mm4p",
+            Allgemein::TcQ => c"myl_tc_q",
         }
     }
 
@@ -596,6 +664,10 @@ impl Allgemein {
             Allgemein::ResidualNorm => Allgemein::ResidualNormZ,
             Allgemein::ZustandAus => Allgemein::ZustandAusZ,
             Allgemein::AchtungVorbereiten => Allgemein::AchtungVorbereitenZ,
+            Allgemein::AchtungPunkte => Allgemein::AchtungPunkteZ,
+            Allgemein::AchtungExp => Allgemein::AchtungExpZ,
+            Allgemein::AchtungPv => Allgemein::AchtungPvZ,
+            Allgemein::AchtungSumme => Allgemein::AchtungSummeZ,
             _ => return None,
         })
     }

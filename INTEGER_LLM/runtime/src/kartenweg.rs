@@ -1190,7 +1190,13 @@ impl Kartenweg {
         if pos != n_cpu || pos + 1 >= m.cos_lut.len() / (m.drehbreite / 2).max(1) {
             return None;
         }
-        self.spiegel_bereit(m, cache, pos + 1, pos).ok()?;
+        if let Err(e) = self.spiegel_bereit(m, cache, pos + 1, pos) {
+            static GEMELDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !GEMELDET.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("⚠️ Kartenweg: der KV-Spiegel fuer {} Positionen passt nicht auf die Karte ({e}); dieser Speicher rechnet auf der CPU", pos + 1);
+            }
+            return None;
+        }
         let wege = self.wege(m, cache)?;
         let (aus, logits) = self.einreihen(m, hidden, pos, cache, &wege, kopf).unwrap_or_else(|e| panic!("Kartenweg, Position {pos}: {e}"));
         self.nachziehen(m, cache, &aus, pos);
@@ -1250,7 +1256,15 @@ impl Kartenweg {
             s.kap >= noetig && s.teile.len() == self.teile.len() && s.teile.iter().zip(&self.teile).all(|(a, b)| a.karte.gleich(&b.karte))
         });
         if !passt {
-            let kap = noetig.next_power_of_two().max(1024);
+            // ⚑ Erst den alten Spiegel freigeben, dann den neuen belegen, und
+            //   in Schritten von einem Viertel statt auf die naechste
+            //   Zweierpotenz (2026-12-14): Bei 65 536 Positionen verdoppelte
+            //   er sich sonst auf 2,6 GB neben den alten 1,3 GB; das Belegen
+            //   scheiterte, und ab da rechnete jeder Token auf der CPU
+            //   (1,4 statt 30 Token/s), ohne ein Wort.
+            cache.spiegel = None;
+            let grenze = m.cos_lut.len() / (m.drehbreite / 2).max(1);
+            let kap = (noetig + noetig / 4).max(1024).next_multiple_of(4096).min(grenze.max(noetig));
             let bytes = self.kv_je_teil * kap * d * 2;
             let mut teile = Vec::with_capacity(self.teile.len());
             for t in &self.teile {
@@ -1437,9 +1451,23 @@ impl Kartenweg {
         let fest = 16 * Self::stapel_bytes(4, 4 * STAPEL) + 16 * ausgerichtet(STAPEL * 64 * 8);
         let listen = t.karte.puffer(fest + Self::stapel_bytes(2 * e, STAPEL * k) + Self::stapel_bytes(e, STAPEL * k))?;
         let sammel = t.karte.puffer((STAPEL * self.aus_bytes).max(STAPEL * 4 * k))?;
-        let ablage = t.karte.puffer(ABLAGE_BYTES)?;
+        // Passen die Koepfe zu den Kacheln (`achtung_kachel_z`), braucht es den
+        // Puffer der Abschnittswerte nicht; sein Platz geht an die Ablage
+        // (mehr Token je Gruppe bei langem Kontext).
+        let koepfe = m.num_heads / self.teile.len();
+        let kacheln = koepfe_passen(koepfe, m.num_heads / m.num_kv_heads.max(1));
+        let ablage = t.karte.puffer(if kacheln { ABLAGE_BYTES + ACHTUNG_TEILE_BYTES } else { ABLAGE_BYTES })?;
+        let achtung_teile = t.karte.puffer(if kacheln { 256 } else { ACHTUNG_TEILE_BYTES })?;
+        let kachel_hilfe = t.karte.puffer(STAPEL * KACHEL_HILFE)?;
+        let mut anfang = vec![0u8; STAPEL * KACHEL_HILFE];
+        for teil in anfang.as_chunks_mut::<KACHEL_HILFE>().0 {
+            for h in 0..KACHEL_KOEPFE {
+                teil[4 * h..4 * h + 4].copy_from_slice(&i32::MIN.to_le_bytes());
+            }
+        }
+        kachel_hilfe.hoch(0, &anfang)?;
         let wirt = std::sync::Mutex::new(t.karte.wirtspuffer(listen.bytes()));
-        Ok(Stapelpuffer { arbeit, schritt, listen, sammel, ablage, wirt })
+        Ok(Stapelpuffer { arbeit, schritt, listen, sammel, ablage, achtung_teile, kachel_hilfe, wirt })
     }
 
     /// Bytes eines Stapelstarts: Tabelle, Listen, Eingaben, Ziele.
@@ -1560,6 +1588,17 @@ impl Kartenweg {
         };
         let zeile = adressen.len() + zahlen.len();
         let achtung = *kern == Wegkern::Aufmerksamkeit;
+        if achtung
+            && std::env::var("MYL_ACHTUNG_GETEILT").map_or(true, |v| v.trim() != "0")
+            && zahlen.get(1).is_some_and(|g| (1..=8).contains(g))
+            && zahlen.get(2).is_some_and(|d| (4..=256).contains(d) && d % 4 == 0)
+            && alle.iter().any(|s| matches!(s.get(j), Some(Eigen::Kern { zahlen: z, .. }) if z.get(3).is_some_and(|n| *n as usize >= ACHTUNG_GETEILT_AB)))
+        {
+            if zahlen.get(1).is_some_and(|g| koepfe_passen(gitter.0 as usize, *g as usize)) {
+                return self.achtung_kachel_z(t, p, bump, alle, j, je_ablage);
+            }
+            return self.achtung_geteilt_z(t, p, bump, alle, j, je_ablage);
+        }
         let folge = Wegkarte::hat_folge(*kern);
         let je_start = if achtung { (p.ablage.bytes() / je_ablage.max(1)).max(1) } else { alle.len() };
         if achtung && je_ablage > p.ablage.bytes() {
@@ -1627,6 +1666,163 @@ impl Kartenweg {
         p.listen.hoch(bump, roh)?;
         t.karte.ereignis_setzen(t.e_hoch, 0)?;
         t.karte.warte_auf(t.e_hoch, t.haupt)
+    }
+
+    /// **Die Aufmerksamkeit aller Token in Kacheln** (`myl_kachel_*` in
+    /// `kerne.cu`): je Token eine Zeile (q, Ablage, Hilfe, Ziel, n); eine
+    /// Fadengruppe laedt einen Abschnitt der Schluessel und Werte einmal und
+    /// rechnet ihn fuer vier Token und alle Abfragekoepfe ihres KV-Kopfs.
+    /// Groesstes, Summe und Wahrscheinlichkeit mal Wert ueber ganzzahlige
+    /// Atomics in die Hilfe des Tokens, also keine Puffer, die mit den
+    /// Abschnitten wachsen. Die Token in Gruppen, deren Ablagen passen.
+    fn achtung_kachel_z(&self, t: &Teil, p: &Stapelpuffer, bump: &mut usize, alle: &[Vec<Eigen>], j: usize, je_ablage: usize) -> Result<(), String> {
+        // Hinter der Ablage die zerlegten Wahrscheinlichkeiten (`ka_wb` in
+        // `kerne.cu`, je Wert zwei Byte).
+        let je_ablage = je_ablage / 4 * 6;
+        let mut zeilen: Vec<(Vec<u64>, Vec<i32>, u32)> = Vec::with_capacity(alle.len());
+        for s in alle {
+            let Some(Eigen::Kern { adressen, zahlen, gitter, .. }) = s.get(j) else {
+                return Err("die Token erzeugen verschiedene Schritte".into());
+            };
+            zeilen.push((adressen.clone(), zahlen.clone(), gitter.0));
+        }
+        let koepfe = zeilen[0].2 as usize;
+        let &[q_zeile, gruppe, d, _, kap, mult, punkt_schieb, laenge, lut_schieb, frac] = zeilen[0].1.as_slice() else {
+            return Err("Aufmerksamkeit: Zahlen passen nicht".into());
+        };
+        let kv = koepfe / gruppe.max(1) as usize;
+        let (k, v, lut) = (zeilen[0].0[1], zeilen[0].0[2], zeilen[0].0[3]);
+        if je_ablage > p.ablage.bytes() {
+            return Err("die Ablage eines Tokens passt nicht".into());
+        }
+        let je_start = (p.ablage.bytes() / je_ablage.max(1)).clamp(1, zeilen.len());
+        for (s, stueck) in zeilen.chunks(je_start).enumerate() {
+            let token = stueck.len();
+            let mut roh = Vec::with_capacity(token * KACHEL_ZEILE * 8);
+            let mut nmax = 0usize;
+            for (i, (a, z, _)) in stueck.iter().enumerate() {
+                let n = z[3] as usize;
+                nmax = nmax.max(n);
+                let hilfe = p.kachel_hilfe.adresse(((s * je_start + i) % STAPEL) * KACHEL_HILFE);
+                for w in [a[0], p.ablage.adresse(i * je_ablage), hilfe, a[5], n as u64] {
+                    roh.extend(w.to_le_bytes());
+                }
+            }
+            if *bump + roh.len() > p.listen.bytes() {
+                return Err("die Zeilen der Aufmerksamkeit passen nicht".into());
+            }
+            self.listen_hoch(t, p, *bump, &roh)?;
+            let z = p.listen.adresse(*bump);
+            *bump += ausgerichtet(roh.len());
+            let ganz = |v: usize| u32::try_from(v).map_err(|_| "Gitter zu gross".to_string());
+            let tt = token as i32;
+            // SAFETY: Die Zeilen liegen eben hochgeladen; q, Ziel und n wie beim
+            // Einzelstart je Token, Ablage und Hilfe eigene Bereiche der Puffer
+            // des Vorlaufs (die Hilfe im Anfangszustand, den `myl_kachel_summe`
+            // wiederherstellt); Schluessel, Werte und Tafel der Ebene.
+            unsafe {
+                // Die Punkte auf den Tensor Cores (`myl_tc_punkte`, 16 Token je
+                // Kachel), wo `d` durch 32 teilbar ist; sonst mit `dp4a`.
+                if d % 32 == 0 && tensorkerne() {
+                    t.karte.starten_3d_in(t.haupt, Wegkern::TcQ, &[z], &[d, q_zeile], (ganz(koepfe)?, 1, ganz(token)?), ((d as u32 / 4).next_power_of_two(), 1))?;
+                    t.karte.starten_3d_in(t.haupt, Wegkern::TcPunkte, &[z, k], &[tt, gruppe, d, kap, q_zeile, mult, punkt_schieb], (ganz(kv)?, ganz(nmax.div_ceil(32))?, ganz(token.div_ceil(16))?), (256, 1))?;
+                } else {
+                    t.karte.starten_3d_in(t.haupt, Wegkern::KachelPunkte, &[z, k], &[tt, gruppe, d, kap, q_zeile, mult, punkt_schieb], (ganz(kv)?, ganz(nmax.div_ceil(32))?, ganz(token.div_ceil(4))?), (256, 1))?;
+                }
+                t.karte.starten_3d_in(t.haupt, Wegkern::KachelExp, &[z, lut], &[kap, laenge, lut_schieb], (ganz(koepfe)?, ganz(nmax.div_ceil(1024))?, ganz(token)?), (256, 1))?;
+                if frac <= 14 && d % 64 == 0 && tensorkerne() {
+                    // Auf den Tensor Cores: erst die Wahrscheinlichkeiten
+                    // (`myl_kachel_norm`), dann P mal V (`myl_tc_pv`, 16 Token
+                    // mal 64 Dimensionen je Kachel).
+                    t.karte.starten_3d_in(t.haupt, Wegkern::KachelNorm, &[z], &[kap, frac], (ganz(koepfe)?, ganz(nmax.div_ceil(1024))?, ganz(token)?), (256, 1))?;
+                    t.karte.starten_3d_in(t.haupt, Wegkern::TcPv, &[z, v], &[tt, gruppe, d, kap], (ganz(kv)?, ganz(nmax.div_ceil(256))?, ganz(token.div_ceil(16) * (d as usize / 64))?), (256, 1))?;
+                } else {
+                    // Mit hoechstens 14 Bit je Wahrscheinlichkeit ueber `dp4a`
+                    // (`myl_kachel_pv4`, 512 Faeden), sonst wie bisher.
+                    let (kern_pv, faeden_pv) = if frac <= 14 { (Wegkern::KachelPv4, 512) } else { (Wegkern::KachelPv, 256) };
+                    t.karte.starten_3d_in(t.haupt, kern_pv, &[z, v], &[tt, gruppe, d, kap, frac], (ganz(kv)?, ganz(nmax.div_ceil(256))?, ganz(token.div_ceil(4))?), (faeden_pv, 1))?;
+                }
+                t.karte.starten_3d_in(t.haupt, Wegkern::KachelSumme, &[z], &[d, frac], (ganz(koepfe)?, 1, ganz(token)?), (256, 1))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// **Die Aufmerksamkeit aller Token geteilt** (`myl_achtung_*_z`): wie
+    /// [`Teil::achtung_geteilt`] beim Dekodieren, je Token eine Zeile, die
+    /// Token in Gruppen, deren Ablagen und Abschnittswerte in die Puffer
+    /// passen. Abschnitte zu [`ACHTUNG_ABSCHNITT`] Positionen; im Gitter so
+    /// viele, wie das laengste Token der Gruppe braucht.
+    fn achtung_geteilt_z(&self, t: &Teil, p: &Stapelpuffer, bump: &mut usize, alle: &[Vec<Eigen>], j: usize, je_ablage: usize) -> Result<(), String> {
+        let c = ACHTUNG_ABSCHNITT;
+        let mut zeilen: Vec<(Vec<u64>, Vec<i32>, u32)> = Vec::with_capacity(alle.len());
+        for s in alle {
+            let Some(Eigen::Kern { adressen, zahlen, gitter, .. }) = s.get(j) else {
+                return Err("die Token erzeugen verschiedene Schritte".into());
+            };
+            zeilen.push((adressen.clone(), zahlen.clone(), gitter.0));
+        }
+        let (koepfe, d, gruppe) = (zeilen[0].2 as usize, zeilen[0].1[2] as usize, zeilen[0].1[1] as usize);
+        let kv = koepfe / gruppe.max(1);
+        let je_teile = |n: usize| koepfe * n.div_ceil(c) * (8 + 8 * d);
+        let mut anfang = 0usize;
+        while anfang < zeilen.len() {
+            // So viele Token, wie in Ablage und Abschnittspuffer passen.
+            let (mut ende, mut teile_bytes) = (anfang, 0usize);
+            while ende < zeilen.len() {
+                let neu = je_teile(zeilen[ende].1[3] as usize);
+                if ende > anfang && ((ende - anfang + 1) * je_ablage > p.ablage.bytes() || teile_bytes + neu > p.achtung_teile.bytes()) {
+                    break;
+                }
+                teile_bytes += neu;
+                ende += 1;
+            }
+            if je_ablage > p.ablage.bytes() || je_teile(zeilen[anfang].1[3] as usize) > p.achtung_teile.bytes() {
+                return Err("die Aufmerksamkeit eines Tokens passt nicht in die Puffer".into());
+            }
+            let gruppe_t = &zeilen[anfang..ende];
+            let mut tafeln: [Vec<u64>; 4] = Default::default();
+            let mut versatz = 0usize;
+            let mut am_meisten = 1usize;
+            for (i, (a, z, _)) in gruppe_t.iter().enumerate() {
+                let &[q_zeile, gr, d32, n, kap, mult, punkt_schieb, laenge, lut_schieb, frac] = z.as_slice() else {
+                    return Err("Aufmerksamkeit: Zahlen passen nicht".into());
+                };
+                let abschnitte = (n as usize).div_ceil(c);
+                am_meisten = am_meisten.max(abschnitte);
+                let ablage = p.ablage.adresse(i * je_ablage);
+                let teile = p.achtung_teile.adresse(versatz);
+                versatz += je_teile(n as usize);
+                let (c32, ab32) = (c as i32, abschnitte as i32);
+                let w = |v: i32| i64::from(v) as u64;
+                tafeln[0].extend([a[0], a[1], ablage, teile].into_iter().chain([q_zeile, gr, d32, n, kap, mult, punkt_schieb, c32, ab32].map(w)));
+                tafeln[1].extend([ablage, teile, a[3]].into_iter().chain([n, kap, laenge, lut_schieb, c32, ab32].map(w)));
+                tafeln[2].extend([a[2], ablage, teile].into_iter().chain([gr, d32, n, kap, frac, c32, ab32].map(w)));
+                tafeln[3].extend([teile, a[5]].into_iter().chain([d32, ab32, frac].map(w)));
+            }
+            let token = ende - anfang;
+            let starts = [
+                (Wegkern::AchtungPunkte, (kv as u32, am_meisten as u32)),
+                (Wegkern::AchtungExp, (koepfe as u32, am_meisten as u32)),
+                (Wegkern::AchtungPv, (kv as u32, am_meisten as u32)),
+                (Wegkern::AchtungSumme, (koepfe as u32, 1)),
+            ];
+            for (tafel, (kern, gitter)) in tafeln.iter().zip(starts) {
+                let roh: Vec<u8> = tafel.iter().flat_map(|x| x.to_le_bytes()).collect();
+                if *bump + roh.len() > p.listen.bytes() {
+                    return Err("die Tabellen der Aufmerksamkeit passen nicht".into());
+                }
+                self.listen_hoch(t, p, *bump, &roh)?;
+                // SAFETY: je Zeile die Argumente eines Starts wie beim
+                // Dekodieren (`Teil::achtung_geteilt`), Ablage und
+                // Abschnittswerte je Token in eigenen Bereichen der Puffer des
+                // Vorlaufs; die Tafel liegt eben hochgeladen.
+                unsafe { t.karte.starten_z_in(t.haupt, kern, (p.listen.adresse(*bump), roh.len() / 8 / token), gitter, token, (256, 1))? };
+                *bump += ausgerichtet(roh.len());
+            }
+            anfang = ende;
+        }
+        Ok(())
     }
 
     /// Kopiert je Token `werte` int16 ab `quelle` (im Bereich des ersten
@@ -1717,12 +1913,48 @@ impl Kartenweg {
                     _ => false,
                 }
         });
-        let (kern, je) = if mm { (Wegkern::StapelMm, Wegkarte::MM_TOKEN) } else { (Wegkern::Stapel, JE_GRUPPE) };
+        // Je Fall ein eigener Kachelkern (weniger Register); gemischt der
+        // allgemeine.
+        // ⚑ Auf den Tensor Cores (`myl_tc_mm*`), wo die ganze Tabelle passt:
+        //   int8 mit ganzen Schritten zu 32 Spalten, vier Bit (auch als Paar)
+        //   mit ganzen Gruppen.
+        let tc = mm && tensorkerne();
+        let kern = if tc && auftraege.iter().all(|(v, _)| v.art & 0x7ff == 0 && v.spalten % 32 == 0) {
+            Wegkern::TcMm8
+        } else if tc && auftraege.iter().all(|(v, _)| v.art & 0xfff == 2) {
+            Wegkern::TcMm4
+        } else if tc && auftraege.iter().all(|(v, _)| v.art & 0xff == 2 && v.art & 0xc00 != 0) {
+            Wegkern::TcMm4p
+        } else if !mm {
+            Wegkern::Stapel
+        } else if auftraege.iter().all(|(v, _)| v.art & 0x7ff == 0) {
+            Wegkern::StapelMm8
+        } else if auftraege.iter().all(|(v, _)| v.art & 0xfff == 2) {
+            Wegkern::StapelMm4
+        } else if auftraege.iter().all(|(v, _)| v.art & 0xff == 2 && v.art & 0xc00 != 0) {
+            Wegkern::StapelMm4p
+        } else {
+            Wegkern::StapelMm
+        };
+        let tc = matches!(kern, Wegkern::TcMm8 | Wegkern::TcMm4 | Wegkern::TcMm4p);
+        let je = if tc {
+            Wegkarte::TC_TOKEN
+        } else if mm {
+            Wegkarte::MM_TOKEN
+        } else {
+            JE_GRUPPE
+        };
         let (mut block0, mut anfang) = (0usize, 0usize);
         for (nr, (a, liste)) in auftraege.iter().enumerate() {
             let mut v = *a;
             v.block0 = i32::try_from(block0).map_err(|_| "zu viele Fadengruppen".to_string())?;
-            block0 += if mm { Wegkarte::mm_bloecke(v.zeilen as usize, v.art) } else { Wegkarte::bloecke(v.zeilen as usize, v.art, v.spalten as usize) };
+            block0 += if tc {
+                Wegkarte::tc_bloecke(v.zeilen as usize, v.art)
+            } else if mm {
+                Wegkarte::mm_bloecke(v.zeilen as usize, v.art)
+            } else {
+                Wegkarte::bloecke(v.zeilen as usize, v.art, v.spalten as usize)
+            };
             v.schreiben(&mut roh[nr * Wegauftrag::BYTES..(nr + 1) * Wegauftrag::BYTES]);
             let a32 = i32::try_from(anfang).map_err(|_| "zu viele Token".to_string())?;
             let n32 = i32::try_from(liste.len()).map_err(|_| "zu viele Token".to_string())?;
@@ -1905,14 +2137,35 @@ enum Graphteil {
 
 /// Ab so vielen Positionen rechnet die Aufmerksamkeit beim Dekodieren geteilt.
 const ACHTUNG_GETEILT_AB: usize = 512;
-/// Positionen je Abschnitt der geteilten Aufmerksamkeit.
-const ACHTUNG_ABSCHNITT: usize = 128;
+/// Hoechstens so viele Positionen je Abschnitt der geteilten Aufmerksamkeit
+/// (`ACHTUNG_C` in `kerne.cu`).
+const ACHTUNG_ABSCHNITT: usize = 256;
 
 /// Token je Durchgang des gebuendelten Vorlaufs.
 const STAPEL: usize = 512;
 /// Bytes fuer die Ablagen der Aufmerksamkeit im Vorlauf (je Token Koepfe mal
 /// Platz mal vier).
 const ABLAGE_BYTES: usize = 64 << 20;
+/// Die Aufmerksamkeit in Kacheln: Werte je Zeile, hoechstens so viele Koepfe,
+/// Bytes der Hilfe je Token (`KA_*` in `kerne.cu`).
+const KACHEL_ZEILE: usize = 5;
+const KACHEL_KOEPFE: usize = 32;
+const KACHEL_HILFE: usize = 8 * KACHEL_KOEPFE + KACHEL_KOEPFE * 256 * 8 + KACHEL_KOEPFE * 128 * 4 + 8 * KACHEL_KOEPFE;
+
+/// Rechnen die Tensor Cores mit (Matrizen und Aufmerksamkeit im Vorlauf)?
+/// Abschalten mit `MYL_TENSORKERNE=0`; ohne die Befehle rechnet der Ersatz in
+/// `myl_mma_s8` dieselben Zahlen.
+fn tensorkerne() -> bool {
+    std::env::var("MYL_TENSORKERNE").map_or(true, |v| v.trim() != "0")
+}
+
+/// Passen Koepfe und Gruppe zu den Kacheln?
+fn koepfe_passen(koepfe: usize, gruppe: usize) -> bool {
+    koepfe <= KACHEL_KOEPFE && (1..=8).contains(&gruppe) && koepfe.is_multiple_of(gruppe)
+}
+
+/// Bytes fuer die Abschnittswerte der geteilten Aufmerksamkeit im Vorlauf.
+const ACHTUNG_TEILE_BYTES: usize = 128 << 20;
 /// Token je Fadengruppe im Sammelkern im Stapel.
 const JE_GRUPPE: usize = 8;
 
@@ -1931,6 +2184,11 @@ struct Stapelpuffer {
     sammel: Wegpuffer,
     /// Je Token eine Ablage der Aufmerksamkeit (`Kartenweg::kern_in_z`).
     ablage: Wegpuffer,
+    /// Je Token die Abschnittswerte der geteilten Aufmerksamkeit.
+    achtung_teile: Wegpuffer,
+    /// Je Token die Hilfe der Aufmerksamkeit in Kacheln (Anfangszustand:
+    /// Groesstes ganz unten, Summen null).
+    kachel_hilfe: Wegpuffer,
     /// Festgehaltener Spiegel von `listen` fuer das Hinauf im Strom (nicht
     /// bei jedem Treiber).
     wirt: std::sync::Mutex<Option<integer_llm_kernels::ressourcen::karten::Wirtspuffer>>,
@@ -1992,6 +2250,9 @@ impl Teil {
             // Fremdzugriff ist erlaubt (`Kartenweg::bauen`).
             Schritt::Kern { neben, kern: Wegkern::Aufmerksamkeit, adressen, zahlen, gitter, .. }
                 if zahlen.get(3).is_some_and(|n| *n as usize >= ACHTUNG_GETEILT_AB)
+                    // Grenzen der Kerne: hoechstens 8 Abfragekoepfe je KV-Kopf, 256 Werte je Kopf (durch vier teilbar).
+                    && zahlen.get(1).is_some_and(|g| (1..=8).contains(g))
+                    && zahlen.get(2).is_some_and(|d| (4..=256).contains(d) && d % 4 == 0)
                     && std::env::var("MYL_ACHTUNG_GETEILT").map_or(true, |v| v.trim() != "0") =>
             {
                 self.achtung_geteilt(strom(neben), adressen, zahlen, gitter.0)
@@ -2022,7 +2283,11 @@ impl Teil {
         let &[q_zeile, gruppe, d, n, kap, mult, punkt_schieb, laenge, lut_schieb, frac] = z else {
             return Err("Aufmerksamkeit: Zahlen passen nicht".into());
         };
-        let c = ACHTUNG_ABSCHNITT as i32;
+        // Abschnitte so, dass rund 160 Fadengruppen je KV-Kopf-Gitter laufen
+        // (zwei je Multiprozessor), zwischen 32 und `ACHTUNG_ABSCHNITT`
+        // Positionen.
+        let kv = koepfe as i32 / gruppe.max(1);
+        let c = ((n * kv + 159) / 160).clamp(32, ACHTUNG_ABSCHNITT as i32);
         let abschnitte = (n + c - 1) / c;
         let bytes = koepfe as usize * abschnitte as usize * (8 + 8 * d as usize);
         let mut teile = self.achtung_teile.lock().unwrap_or_else(|e| e.into_inner());
@@ -2036,9 +2301,14 @@ impl Teil {
         // SAFETY: die Adressen des Einzelstarts (wie in `ausfuehren`), dazu
         // `tp` mit Platz fuer alle Abschnitte (eben geprueft).
         unsafe {
-            self.karte.starten_in(strom, Wegkern::AchtungPunkte, &[*q, *k, *ablage, tp], &[q_zeile, gruppe, d, n, kap, mult, punkt_schieb, c], gitter, (256, 1))?;
-            self.karte.starten_in(strom, Wegkern::AchtungExp, &[*ablage, tp, *lut], &[n, kap, laenge, lut_schieb, c], gitter, (256, 1))?;
-            self.karte.starten_in(strom, Wegkern::AchtungPv, &[*v, *ablage, tp], &[gruppe, d, n, kap, frac, c], gitter, (256, 1))?;
+            let je_kv = (kv as u32, abschnitte as u32);
+            // Acht Faeden je Position, 32 Positionen je Durchgang; eine
+            // Zweierpotenz (`groesstes32` faltet als Baum; mit 224 Faeden war
+            // das Groesste falsch, gesehen bei 16 384 Positionen).
+            let faeden = 256u32;
+            self.karte.starten_in(strom, Wegkern::AchtungPunkte, &[*q, *k, *ablage, tp], &[q_zeile, gruppe, d, n, kap, mult, punkt_schieb, c, abschnitte], je_kv, (faeden, 1))?;
+            self.karte.starten_in(strom, Wegkern::AchtungExp, &[*ablage, tp, *lut], &[n, kap, laenge, lut_schieb, c, abschnitte], gitter, (256, 1))?;
+            self.karte.starten_in(strom, Wegkern::AchtungPv, &[*v, *ablage, tp], &[gruppe, d, n, kap, frac, c, abschnitte], je_kv, (256, 1))?;
             self.karte.starten_in(strom, Wegkern::AchtungSumme, &[tp, *aus], &[d, abschnitte, frac], (koepfe, 1), (256, 1))
         }
     }
