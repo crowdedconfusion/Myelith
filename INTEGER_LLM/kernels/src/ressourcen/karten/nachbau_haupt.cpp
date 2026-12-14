@@ -311,7 +311,7 @@ int main(int argc, char** argv) {
                     myl_kachel_punkte((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3], z[4], z[5], z[6]);
                     break;
                 case 46:
-                    myl_kachel_exp((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2]);
+                    myl_kachel_exp((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3]);
                     break;
                 case 47:
                     myl_kachel_pv((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3], z[4]);
@@ -323,13 +323,13 @@ int main(int argc, char** argv) {
                     myl_kachel_pv4((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3], z[4]);
                     break;
                 case 50:
-                    myl_mma_probe((const myl_i8*)p[0], (const myl_i8*)p[1], (myl_i32*)p[2], z[0], z[1], z[2]);
+                    myl_mma_probe((const myl_i8*)p[0], (const myl_i8*)p[1], (myl_i32*)p[2], z[0], z[1], z[2], z[3]);
                     break;
                 case 51:
                     myl_tc_punkte((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3], z[4], z[5], z[6]);
                     break;
                 case 52:
-                    myl_kachel_norm((const myl_u64*)p[0], z[0], z[1]);
+                    myl_kachel_norm((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3]);
                     break;
                 case 53:
                     myl_tc_pv((const myl_u64*)p[0], (const myl_i16*)p[1], z[0], z[1], z[2], z[3]);
@@ -348,6 +348,12 @@ int main(int argc, char** argv) {
                     break;
                 case 57:
                     myl_tc_q((const myl_u64*)p[0], z[0], z[1]);
+                    break;
+                case 58:
+                    myl_tc_x((const myl_u64*)p[0], (unsigned int*)p[1], z[0], z[1]);
+                    break;
+                case 59:
+                    myl_fenster_nachziehen((const myl_u64*)p[0], z[0], z[1]);
                     break;
                 default:
                     bekannt = false;

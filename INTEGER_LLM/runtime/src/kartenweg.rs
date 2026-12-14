@@ -1448,7 +1448,7 @@ impl Kartenweg {
         }
         // Dazu die Tabellen der Kerne in z: hoechstens 16 Starts je Ebene,
         // je Token eine Zeile von hoechstens 64 Werten.
-        let fest = 16 * Self::stapel_bytes(4, 4 * STAPEL) + 16 * ausgerichtet(STAPEL * 64 * 8);
+        let fest = 16 * Self::stapel_bytes(4, 4 * STAPEL) + 16 * ausgerichtet(STAPEL * 64 * 8) + 16 * ausgerichtet(STAPEL * 8 * 8);
         let listen = t.karte.puffer(fest + Self::stapel_bytes(2 * e, STAPEL * k) + Self::stapel_bytes(e, STAPEL * k))?;
         let sammel = t.karte.puffer((STAPEL * self.aus_bytes).max(STAPEL * 4 * k))?;
         // Passen die Koepfe zu den Kacheln (`achtung_kachel_z`), braucht es den
@@ -1459,6 +1459,7 @@ impl Kartenweg {
         let ablage = t.karte.puffer(if kacheln { ABLAGE_BYTES + ACHTUNG_TEILE_BYTES } else { ABLAGE_BYTES })?;
         let achtung_teile = t.karte.puffer(if kacheln { 256 } else { ACHTUNG_TEILE_BYTES })?;
         let kachel_hilfe = t.karte.puffer(STAPEL * KACHEL_HILFE)?;
+        let x_zerlegt = t.karte.puffer(X_ZERLEGT_BYTES)?;
         let mut anfang = vec![0u8; STAPEL * KACHEL_HILFE];
         for teil in anfang.as_chunks_mut::<KACHEL_HILFE>().0 {
             for h in 0..KACHEL_KOEPFE {
@@ -1467,7 +1468,7 @@ impl Kartenweg {
         }
         kachel_hilfe.hoch(0, &anfang)?;
         let wirt = std::sync::Mutex::new(t.karte.wirtspuffer(listen.bytes()));
-        Ok(Stapelpuffer { arbeit, schritt, listen, sammel, ablage, achtung_teile, kachel_hilfe, wirt })
+        Ok(Stapelpuffer { arbeit, schritt, listen, sammel, ablage, achtung_teile, kachel_hilfe, x_zerlegt, wirt })
     }
 
     /// Bytes eines Stapelstarts: Tabelle, Listen, Eingaben, Ziele.
@@ -1725,17 +1726,20 @@ impl Kartenweg {
                 // Kachel), wo `d` durch 32 teilbar ist; sonst mit `dp4a`.
                 if d % 32 == 0 && tensorkerne() {
                     t.karte.starten_3d_in(t.haupt, Wegkern::TcQ, &[z], &[d, q_zeile], (ganz(koepfe)?, 1, ganz(token)?), ((d as u32 / 4).next_power_of_two(), 1))?;
-                    t.karte.starten_3d_in(t.haupt, Wegkern::TcPunkte, &[z, k], &[tt, gruppe, d, kap, q_zeile, mult, punkt_schieb], (ganz(kv)?, ganz(nmax.div_ceil(32))?, ganz(token.div_ceil(16))?), (256, 1))?;
+                    t.karte.starten_3d_in(t.haupt, Wegkern::TcPunkte, &[z, k], &[tt, gruppe, d, kap, q_zeile, mult, punkt_schieb], (ganz(kv)?, ganz(nmax.div_ceil(TC_PUNKTE_POS))?, ganz(token.div_ceil(16))?), (256, 1))?;
                 } else {
                     t.karte.starten_3d_in(t.haupt, Wegkern::KachelPunkte, &[z, k], &[tt, gruppe, d, kap, q_zeile, mult, punkt_schieb], (ganz(kv)?, ganz(nmax.div_ceil(32))?, ganz(token.div_ceil(4))?), (256, 1))?;
                 }
-                t.karte.starten_3d_in(t.haupt, Wegkern::KachelExp, &[z, lut], &[kap, laenge, lut_schieb], (ganz(koepfe)?, ganz(nmax.div_ceil(1024))?, ganz(token)?), (256, 1))?;
-                if frac <= 14 && d % 64 == 0 && tensorkerne() {
+                // Mit den Tensor Cores schreibt der Exponentenkern nur die
+                // Summe; die Normierung bildet die Exponenten neu.
+                let tc_pv = frac <= 14 && d % 64 == 0 && tensorkerne();
+                t.karte.starten_3d_in(t.haupt, Wegkern::KachelExp, &[z, lut], &[kap, laenge, lut_schieb, i32::from(!tc_pv)], (ganz(koepfe)?, ganz(nmax.div_ceil(1024))?, ganz(token)?), (256, 1))?;
+                if tc_pv {
                     // Auf den Tensor Cores: erst die Wahrscheinlichkeiten
                     // (`myl_kachel_norm`), dann P mal V (`myl_tc_pv`, 16 Token
                     // mal 64 Dimensionen je Kachel).
-                    t.karte.starten_3d_in(t.haupt, Wegkern::KachelNorm, &[z], &[kap, frac], (ganz(koepfe)?, ganz(nmax.div_ceil(1024))?, ganz(token)?), (256, 1))?;
-                    t.karte.starten_3d_in(t.haupt, Wegkern::TcPv, &[z, v], &[tt, gruppe, d, kap], (ganz(kv)?, ganz(nmax.div_ceil(256))?, ganz(token.div_ceil(16) * (d as usize / 64))?), (256, 1))?;
+                    t.karte.starten_3d_in(t.haupt, Wegkern::KachelNorm, &[z, lut], &[kap, frac, laenge, lut_schieb], (ganz(koepfe)?, ganz(nmax.div_ceil(1024))?, ganz(token)?), (256, 1))?;
+                    t.karte.starten_3d_in(t.haupt, Wegkern::TcPv, &[z, v], &[tt, gruppe, d, kap], (ganz(kv)?, ganz(nmax.div_ceil(TC_PV))?, ganz(token.div_ceil(16) * (d as usize / 64))?), (256, 1))?;
                 } else {
                     // Mit hoechstens 14 Bit je Wahrscheinlichkeit ueber `dp4a`
                     // (`myl_kachel_pv4`, 512 Faeden), sonst wie bisher.
@@ -1937,6 +1941,71 @@ impl Kartenweg {
             Wegkern::StapelMm
         };
         let tc = matches!(kern, Wegkern::TcMm8 | Wegkern::TcMm4 | Wegkern::TcMm4p);
+        // Auf den Tensor Cores zeigen die Eingaben auf ihre zerlegten Woerter
+        // (`myl_tc_x`): je Spaltenzahl jede Eingabe einmal zerlegt.
+        let mut extra = 0usize;
+        let zerlegt: Vec<Stapelauftrag>;
+        let auftraege: &[Stapelauftrag] = if tc {
+            let mut gruppen: Vec<(i32, Vec<u64>, std::collections::HashMap<u64, usize>)> = Vec::new();
+            for (v, liste) in auftraege {
+                let gi = match gruppen.iter().position(|(s, _, _)| *s == v.spalten) {
+                    Some(i) => i,
+                    None => {
+                        gruppen.push((v.spalten, Vec::new(), std::collections::HashMap::new()));
+                        gruppen.len() - 1
+                    }
+                };
+                let (_, xs, nr) = &mut gruppen[gi];
+                for (x, _) in liste {
+                    nr.entry(*x).or_insert_with(|| {
+                        xs.push(*x);
+                        xs.len() - 1
+                    });
+                }
+            }
+            let mut basis = Vec::with_capacity(gruppen.len());
+            let mut versatz = 0usize;
+            for (spalten, xs, _) in &gruppen {
+                let je = *spalten as usize * 2;
+                if versatz + xs.len() * je > p.x_zerlegt.bytes() {
+                    return Err(format!("die zerlegten Eingaben passen nicht ({} Byte)", versatz + xs.len() * je));
+                }
+                let roh_liste: Vec<u8> = xs.iter().flat_map(|x| x.to_le_bytes()).collect();
+                let ort = *bump + bytes + extra;
+                if ort + roh_liste.len() > p.listen.bytes() {
+                    return Err("die Liste der Eingaben passt nicht".into());
+                }
+                self.listen_hoch(t, p, ort, &roh_liste)?;
+                extra += ausgerichtet(roh_liste.len());
+                // SAFETY: Die Liste liegt eben hochgeladen; jede Eingabe ist
+                // eine Zeile von `spalten` int16 eines Arbeitsbereichs, das
+                // Ziel fasst alle (eben geprueft).
+                unsafe {
+                    t.karte.starten_in(
+                        t.haupt,
+                        Wegkern::TcX,
+                        &[p.listen.adresse(ort), p.x_zerlegt.adresse(versatz)],
+                        &[*spalten, i32::from(kern != Wegkern::TcMm8)],
+                        ((*spalten as usize / 4).div_ceil(256) as u32, xs.len() as u32),
+                        (256, 1),
+                    )?;
+                }
+                basis.push(versatz);
+                versatz += xs.len() * je;
+            }
+            zerlegt = auftraege
+                .iter()
+                .map(|(v, liste)| {
+                    let gi = gruppen.iter().position(|(s, _, _)| *s == v.spalten).unwrap_or(0);
+                    let je = v.spalten as u64 * 2;
+                    let neu = liste.iter().map(|(x, z)| (p.x_zerlegt.adresse(basis[gi]) + gruppen[gi].2[x] as u64 * je, *z)).collect();
+                    (*v, neu)
+                })
+                .collect();
+            &zerlegt
+        } else {
+            auftraege
+        };
         let je = if tc {
             Wegkarte::TC_TOKEN
         } else if mm {
@@ -1974,7 +2043,7 @@ impl Kartenweg {
         // Tabelle des Dekodierens in den seinen, und die Gewichte sind die
         // Dauermatrizen dieses Wegs.
         unsafe { t.karte.stapel_in(t.haupt, kern, (a(0), a(o_l), a(o_x), a(o_a)), anzahl, block0, JE_GRUPPE, groesser.div_ceil(je))? };
-        *bump += bytes;
+        *bump += bytes + extra;
         Ok(())
     }
 
@@ -2152,6 +2221,14 @@ const KACHEL_ZEILE: usize = 5;
 const KACHEL_KOEPFE: usize = 32;
 const KACHEL_HILFE: usize = 8 * KACHEL_KOEPFE + KACHEL_KOEPFE * 256 * 8 + KACHEL_KOEPFE * 128 * 4 + 8 * KACHEL_KOEPFE;
 
+/// Positionen je Fadengruppe der Punkte auf den Tensor Cores (`TC_C *
+/// TC_PT` in `kerne.cu`).
+const TC_PUNKTE_POS: usize = 128;
+
+/// Positionen je Fadengruppe von P mal V auf den Tensor Cores (`TC_PV` in
+/// `kerne.cu`).
+const TC_PV: usize = 4096;
+
 /// Rechnen die Tensor Cores mit (Matrizen und Aufmerksamkeit im Vorlauf)?
 /// Abschalten mit `MYL_TENSORKERNE=0`; ohne die Befehle rechnet der Ersatz in
 /// `myl_mma_s8` dieselben Zahlen.
@@ -2163,6 +2240,11 @@ fn tensorkerne() -> bool {
 fn koepfe_passen(koepfe: usize, gruppe: usize) -> bool {
     koepfe <= KACHEL_KOEPFE && (1..=8).contains(&gruppe) && koepfe.is_multiple_of(gruppe)
 }
+
+/// Bytes fuer die zerlegten Eingaben der Tensor Cores (je Start; die
+/// Experten eines Stuecks: hoechstens 512 Token mal 8 Plaetze mal 512
+/// Spalten mal 2 Byte).
+const X_ZERLEGT_BYTES: usize = 16 << 20;
 
 /// Bytes fuer die Abschnittswerte der geteilten Aufmerksamkeit im Vorlauf.
 const ACHTUNG_TEILE_BYTES: usize = 128 << 20;
@@ -2186,6 +2268,8 @@ struct Stapelpuffer {
     ablage: Wegpuffer,
     /// Je Token die Abschnittswerte der geteilten Aufmerksamkeit.
     achtung_teile: Wegpuffer,
+    /// Die Eingaben der Tensor Cores, zerlegt (`myl_tc_x`).
+    x_zerlegt: Wegpuffer,
     /// Je Token die Hilfe der Aufmerksamkeit in Kacheln (Anfangszustand:
     /// Groesstes ganz unten, Summen null).
     kachel_hilfe: Wegpuffer,

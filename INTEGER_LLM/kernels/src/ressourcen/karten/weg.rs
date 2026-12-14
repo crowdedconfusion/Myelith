@@ -62,6 +62,7 @@ pub enum Wegkern {
     TcMm4,
     TcMm4p,
     TcQ,
+    TcX,
     /// Die Aufmerksamkeit ueber die Positionen geteilt (`myl_achtung_*`).
     AchtungPunkte,
     AchtungExp,
@@ -111,6 +112,7 @@ impl Wegkern {
             Wegkern::TcMm4 => A::TcMm4,
             Wegkern::TcMm4p => A::TcMm4p,
             Wegkern::TcQ => A::TcQ,
+            Wegkern::TcX => A::TcX,
             Wegkern::AchtungPunkte => A::AchtungPunkte,
             Wegkern::AchtungExp => A::AchtungExp,
             Wegkern::AchtungPv => A::AchtungPv,
@@ -366,7 +368,10 @@ impl Wegkarte {
         let token = i32::try_from(token).map_err(|_| "zu viele Token".to_string())?;
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
-        self.karte.starten_allgemein_in(strom, f, &[tafel], &[zeile, token], gitter, gruppe)
+        for (k, gitter, gruppe) in f.folge_starts(gitter, gruppe, token as u32) {
+            self.karte.starten_allgemein_in(strom, k, &[tafel], &[zeile, token], gitter, gruppe)?;
+        }
+        Ok(())
     }
 
     /// Hat `kern` einen Kern fuer eine Folge?

@@ -61,6 +61,23 @@ static inline unsigned int myl_holen(unsigned int v, int bahn) {
     return w;
 }
 
+// `myl_irgendein` fuer den ganzen Block statt den Warp: Tausch und der Ersatz
+// der Tensor Cores laufen hier ueber Schranken des Blocks, also muessen alle
+// Faeden gleich verzweigen (auf der Karte entscheidet jeder Warp).
+static int myl_irgendfeld[1024];
+static inline bool myl_irgendein(bool x) {
+    const unsigned int id = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+    const unsigned int faeden = blockDim.x * blockDim.y * blockDim.z;
+    myl_irgendfeld[id] = x ? 1 : 0;
+    __syncthreads();
+    bool r = false;
+    for (unsigned int i = 0; i < faeden; i++) {
+        r = r || myl_irgendfeld[i] != 0;
+    }
+    __syncthreads();
+    return r;
+}
+
 template <class F>
 static void myl_starten(MylDrei gitter, MylDrei gruppe, F kern) {
     gridDim = gitter;

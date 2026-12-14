@@ -524,10 +524,17 @@ pub(super) enum Allgemein {
     TcMm4p,
     /// Die Abfragen zerlegt in die Hilfe (`myl_tc_q`).
     TcQ,
+    /// Die Eingaben der Matrizen zerlegt (`myl_tc_x`).
+    TcX,
+    /// Das Fenster der Faltung nach einer Folge (`myl_fenster_nachziehen`).
+    FensterNachziehen,
 }
 
+/// Ein Start einer Folge: Kern, Gitter, Fadengruppe ([`Allgemein::folge_starts`]).
+pub(super) type Folgestart = (Allgemein, (u32, u32), (u32, u32));
+
 impl Allgemein {
-    pub(super) const ALLE: [Allgemein; 58] = [
+    pub(super) const ALLE: [Allgemein; 60] = [
         Allgemein::Zustandsschritt,
         Allgemein::Rmsnorm,
         Allgemein::Residual,
@@ -586,6 +593,8 @@ impl Allgemein {
         Allgemein::TcMm4,
         Allgemein::TcMm4p,
         Allgemein::TcQ,
+        Allgemein::TcX,
+        Allgemein::FensterNachziehen,
     ];
 
     /// Der Name in `kerne.cu`.
@@ -649,6 +658,8 @@ impl Allgemein {
             Allgemein::TcMm4 => c"myl_tc_mm4",
             Allgemein::TcMm4p => c"myl_tc_mm4p",
             Allgemein::TcQ => c"myl_tc_q",
+            Allgemein::TcX => c"myl_tc_x",
+            Allgemein::FensterNachziehen => c"myl_fenster_nachziehen",
         }
     }
 
@@ -679,6 +690,22 @@ impl Allgemein {
             Allgemein::ZustandVorbereiten => Allgemein::ZustandVorbereitenFolge,
             _ => return None,
         })
+    }
+
+    /// Die Starts einer Folge von `token` Token aus Gitter und Fadengruppe
+    /// des Einzelstarts (jeder mit den Argumenten Tafel, Zeile, Token):
+    /// der Zustandsschritt mit 4 statt 16 Warps je Block
+    /// (`ZS_FOLGE_WARPS` in `kerne.cu`), also viermal so vielen Bloecken;
+    /// die Vorbereitung alle Token zugleich (`blockIdx.y`), danach das
+    /// Fenster der Faltung.
+    pub(super) fn folge_starts(self, gitter: (u32, u32), gruppe: (u32, u32), token: u32) -> Vec<Folgestart> {
+        match (self, gruppe) {
+            (Allgemein::ZustandSpaltenFolge, (32, 16)) => vec![(self, (gitter.0, gitter.1 * 4), (32, 4))],
+            (Allgemein::ZustandVorbereitenFolge, _) => {
+                vec![(self, (gitter.0, token.max(1)), gruppe), (Allgemein::FensterNachziehen, (gitter.0, 1), gruppe)]
+            }
+            _ => vec![(self, gitter, gruppe)],
+        }
     }
 
     pub(super) fn nummer(self) -> usize {

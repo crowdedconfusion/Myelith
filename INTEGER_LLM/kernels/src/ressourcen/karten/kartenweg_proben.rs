@@ -944,7 +944,9 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 Kernschritt {
                     kern: Allgemein::KachelExp,
                     adressen: vec![0, 3],
-                    zahlen: vec![kap as i32, lut.len() as i32, i32::from(lut_schieb)],
+                    // Mit den Tensor Cores nur die Summe (die Normierung
+                    // bildet die Exponenten neu).
+                    zahlen: vec![kap as i32, lut.len() as i32, i32::from(lut_schieb), i32::from(!tc)],
                     gitter: (koepfe as u32, 1),
                     gruppe: (256, 1),
                     z: 2,
@@ -952,8 +954,8 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 if tc {
                     Kernschritt {
                         kern: Allgemein::KachelNorm,
-                        adressen: vec![0],
-                        zahlen: vec![kap as i32, i32::from(frac)],
+                        adressen: vec![0, 3],
+                        zahlen: vec![kap as i32, i32::from(frac), lut.len() as i32, i32::from(lut_schieb)],
                         gitter: (koepfe as u32, 1),
                         gruppe: (256, 1),
                         z: 2,
@@ -1755,6 +1757,7 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
         let tc = matches!(kern, Allgemein::TcMm8 | Allgemein::TcMm4 | Allgemein::TcMm4p);
         let mm = tc || matches!(kern, Allgemein::StapelMm | Allgemein::StapelMm8 | Allgemein::StapelMm4 | Allgemein::StapelMm4p);
         let mut puffer = puffer.clone();
+        let mut vorher: Vec<Kernschritt> = Vec::new();
         let mut roh = vec![0u8; welche.len() * bb];
         let mut listen = Vec::new();
         let mut adressen = vec![(21, 0, 22, 0)];
@@ -1790,8 +1793,34 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 adressen.push((0, nr * bb + 32, z, 0));
             }
             listen.extend([platz as i32, f.token as i32]);
+            // Auf den Tensor Cores zeigen die Eingaben auf ihre zerlegten
+            // Woerter: je Auftrag eine Liste und ein Zwischenpuffer, davor ein
+            // Start von `myl_tc_x`.
+            let zerlegt = if tc && f.token > 0 {
+                let liste = puffer.len();
+                puffer.push(vec![0u8; f.token * 8]);
+                let zwischen = puffer.len();
+                puffer.push(vec![0u8; f.token * f.spalten * 2]);
+                for t in 0..f.token {
+                    adressen.push((liste, 8 * t, f.ein, (t * f.spalten * 2) as u64));
+                }
+                vorher.push(Kernschritt {
+                    kern: Allgemein::TcX,
+                    adressen: vec![liste, zwischen],
+                    zahlen: vec![f.spalten as i32, i32::from(f.art & 0xff == 2)],
+                    gitter: ((f.spalten / 4).div_ceil(256) as u32, f.token as u32),
+                    gruppe: (256, 1),
+                    z: 1,
+                });
+                Some(zwischen)
+            } else {
+                None
+            };
             for t in 0..f.token {
-                adressen.push((2, 8 * platz, f.ein, (t * f.spalten * 2) as u64));
+                match zerlegt {
+                    Some(z) => adressen.push((2, 8 * platz, z, (t * f.spalten * 2) as u64)),
+                    None => adressen.push((2, 8 * platz, f.ein, (t * f.spalten * 2) as u64)),
+                }
                 adressen.push((3, 8 * platz, f.ziel, (t * f.zeilen * 2) as u64));
                 platz += 1;
             }
@@ -1805,7 +1834,7 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
         f.push(Kernprobe {
             name: name.into(),
             puffer,
-            schritte: vec![Kernschritt {
+            schritte: vorher.into_iter().chain([Kernschritt {
                 kern,
                 adressen: vec![0, 1, 2, 3],
                 zahlen: if mm {
@@ -1831,7 +1860,7 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                     (32, super::treiber::SAMMEL_Y)
                 },
                 z: 1,
-            }],
+            }]).collect(),
             erwartet,
             adressen,
         });
@@ -1933,14 +1962,11 @@ fn folge_proben(f: &mut Vec<Kernprobe>) {
                 danach.push(Kernschritt { kern: s.kern, adressen: a, zahlen: s.zahlen.clone(), gitter: s.gitter, gruppe: s.gruppe, z: s.z });
             }
         }
-        let mut schritte = vec![Kernschritt {
-            kern,
-            adressen: vec![0],
-            zahlen: vec![zeile as i32, nr as i32],
-            gitter: eigene[0].gitter,
-            gruppe: eigene[0].gruppe,
-            z: 1,
-        }];
+        let mut schritte: Vec<Kernschritt> = kern
+            .folge_starts(eigene[0].gitter, eigene[0].gruppe, nr as u32)
+            .into_iter()
+            .map(|(kern, gitter, gruppe)| Kernschritt { kern, adressen: vec![0], zahlen: vec![zeile as i32, nr as i32], gitter, gruppe, z: 1 })
+            .collect();
         schritte.extend(danach);
         neu.push(Kernprobe {
             name: format!("{} (in Folge)", p.name),
@@ -1974,19 +2000,25 @@ fn mma_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
     for x in &mut b[k..2 * k] {
         *x = i8::MIN;
     }
-    let mut c = vec![0i32; m * n];
-    for r in 0..m {
-        for s in 0..n {
-            c[r * n + s] = (0..k).map(|i| i32::from(a[r * k + i]) * i32::from(b[s * k + i])).sum();
+    // Alle vier Arten (`myl_mma_vz`): Bit 0 die Bytes von A ohne Vorzeichen,
+    // Bit 1 die von B; dieselben Bytes, anders gelesen (i8::MIN als 128).
+    for art in 0..4i32 {
+        let wa = |x: i8| if art & 1 != 0 { i32::from(x as u8) } else { i32::from(x) };
+        let wb = |x: i8| if art & 2 != 0 { i32::from(x as u8) } else { i32::from(x) };
+        let mut c = vec![0i32; m * n];
+        for r in 0..m {
+            for s in 0..n {
+                c[r * n + s] = (0..k).map(|i| wa(a[r * k + i]) * wb(b[s * k + i])).sum();
+            }
         }
+        f.push(Kernprobe::eins(
+            format!("Tensor Cores m16n8k32 (Art {art})"),
+            Allgemein::MmaProbe,
+            vec![b8(&a), b8(&b), vec![0u8; m * n * 4]],
+            vec![m as i32, n as i32, k as i32, art],
+            ((n / 8) as u32, (m / 16) as u32),
+            (32, 1),
+            vec![(2, b32(&c))],
+        ));
     }
-    f.push(Kernprobe::eins(
-        "Tensor Cores m16n8k32".into(),
-        Allgemein::MmaProbe,
-        vec![b8(&a), b8(&b), vec![0u8; m * n * 4]],
-        vec![m as i32, n as i32, k as i32],
-        ((n / 8) as u32, (m / 16) as u32),
-        (32, 1),
-        vec![(2, b32(&c))],
-    ));
 }
