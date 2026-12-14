@@ -306,7 +306,7 @@ int main(int argc, char** argv) {
                 block0 += (tz + sammel_zeilen(ta, ts) - 1) / sammel_zeilen(ta, ts);
             }
             MylDrei raster{(unsigned)block0, 1, 1};
-            MylDrei gruppe{MV_BAHNEN, MV_GRUPPE_Y, 1};
+            MylDrei gruppe{MV_BAHNEN, SAMMEL_Y, 1};
             myl_starten(raster, gruppe, [&] { myl_mv_sammel(tabelle.data(), anzahl, block0); });
             for (int i = 0; i < anzahl; i++) {
                 fwrite(aus_t[i].data(), sizeof(myl_i16), aus_t[i].size(), aus);

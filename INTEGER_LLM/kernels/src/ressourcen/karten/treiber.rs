@@ -62,14 +62,16 @@ pub(super) fn sammel_zeilen(art: i32, spalten: usize) -> usize {
     } else {
         8
     };
-    sammel_je(worte) * MV_ZEILEN * (32 / bahnen)
+    sammel_je(art, worte) * SAMMEL_Y as usize * (32 / bahnen)
 }
 
 /// Zeilen je Warp im Sammelkern nacheinander: lange Zeilen eine (mehr
 /// Fadengruppen, mehr Ladevorgaenge zugleich), kurze zwei. Dieselbe Regel
 /// steht in `kerne.cu` (`sammel_je`).
-fn sammel_je(worte: usize) -> usize {
-    if worte >= 512 {
+fn sammel_je(art: i32, worte: usize) -> usize {
+    // Lange Zeilen eine Zeile je Warp, sonst und bei einem Paar (Merkbit
+    // 0x400) zwei (`sammel_je` in `kerne.cu`).
+    if art & 0x400 == 0 && worte >= 512 {
         1
     } else {
         2
@@ -77,6 +79,8 @@ fn sammel_je(worte: usize) -> usize {
 }
 const MV_BAHNEN: u32 = 32;
 const MV_GRUPPE_Y: u32 = 8;
+/// Warps je Fadengruppe des Sammelkerns (wie `SAMMEL_Y` in `kerne.cu`).
+pub(super) const SAMMEL_Y: u32 = 4;
 
 /// Wer die Karte gebaut hat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +147,9 @@ struct Cuda {
     fremdzugriff: Option<unsafe extern "C" fn(*mut c_void, c_uint) -> Ergebnis>,
     strom_wartet: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, c_uint) -> Ergebnis>,
     strom_anlegen: Option<unsafe extern "C" fn(*mut *mut c_void, c_uint) -> Ergebnis>,
+    /// Festgehaltener Speicher des Wirts (schnelleres Herunterladen).
+    wirt_belegen: Option<unsafe extern "C" fn(*mut *mut c_void, usize) -> Ergebnis>,
+    wirt_freigeben: Option<unsafe extern "C" fn(*mut c_void) -> Ergebnis>,
     rtc: Rtc,
 }
 
@@ -302,6 +309,8 @@ fn cuda_laden() -> Result<Cuda, String> {
         fremdzugriff: vielleicht!(t, "cuCtxEnablePeerAccess"),
         strom_wartet: vielleicht!(t, "cuStreamWaitEvent"),
         strom_anlegen: vielleicht!(t, "cuStreamCreate"),
+        wirt_belegen: vielleicht!(t, "cuMemAllocHost_v2"),
+        wirt_freigeben: vielleicht!(t, "cuMemFreeHost"),
         rtc: Rtc {
             anlegen: hole!(r, "nvrtcCreateProgram"),
             uebersetzen: hole!(r, "nvrtcCompileProgram"),
@@ -570,6 +579,9 @@ pub(super) struct Karte {
     sammel: usize,
     /// Zwei nicht blockierende Stroeme (`Karte::strom`).
     stroeme: std::sync::OnceLock<[usize; 2]>,
+    /// Festgehaltener Zwischenpuffer im Wirt: Adresse und Groesse
+    /// (`Karte::runter_ueber_puffer`); lebt so lange wie der Prozess.
+    zwischen: std::sync::Mutex<(usize, usize)>,
     /// Die Griffe der Kerne aus [`Allgemein::ALLE`], in dieser Reihenfolge.
     allgemein: Vec<usize>,
     /// ⚑ **Ein Aufruf zur Zeit je Karte.** Haelt die Puffer.
@@ -682,6 +694,46 @@ impl Karte {
     }
 
     /// Kopiert von der Adresse `quelle` auf der Karte nach `ziel`.
+    /// **Laedt `n` Byte ab `quelle` herunter und gibt sie `f`** (2026-12-14):
+    /// ueber einen festgehaltenen Zwischenpuffer (`cuMemAllocHost`), den die
+    /// Karte per DMA direkt beschreibt; aus gewoehnlichem Speicher war das
+    /// Herunterladen der Logits rund doppelt so langsam. Ohne die Funktion
+    /// im Treiber (oder bei AMD, oder nachgebildet) wie `runter`. Der
+    /// Aufrufer hat die Karte aktiviert und haelt ihre Sperre.
+    pub(super) fn runter_ueber_puffer<R>(&self, quelle: Zeiger, n: usize, f: impl FnOnce(&[u8]) -> R) -> Result<R, String> {
+        let gepinnt = match self.api {
+            Schnittstelle::Cuda(c) if n > 0 => c.wirt_belegen.zip(c.wirt_freigeben),
+            _ => None,
+        };
+        let Some((belegen, freigeben)) = gepinnt else {
+            let mut v = vec![0u8; n];
+            self.runter(&mut v, quelle)?;
+            return Ok(f(&v));
+        };
+        let mut z = self.zwischen.lock().unwrap_or_else(|e| e.into_inner());
+        if z.1 < n {
+            if z.0 != 0 {
+                // SAFETY: eben noch unser Puffer, niemand liest ihn mehr.
+                unsafe { freigeben(z.0 as *mut c_void) };
+                *z = (0, 0);
+            }
+            let mut p: *mut c_void = std::ptr::null_mut();
+            // SAFETY: Zeiger auf eine lokale Variable; der Treiber belegt.
+            if unsafe { belegen(&mut p, n) } != 0 || p.is_null() {
+                drop(z);
+                let mut v = vec![0u8; n];
+                self.runter(&mut v, quelle)?;
+                return Ok(f(&v));
+            }
+            *z = (p as usize, n);
+        }
+        // SAFETY: `z.0` ist ein festgehaltener Puffer von mindestens `n` Byte,
+        // nur unter dieser Sperre benutzt.
+        let puffer = unsafe { std::slice::from_raw_parts_mut(z.0 as *mut u8, n) };
+        self.runter(puffer, quelle)?;
+        Ok(f(puffer))
+    }
+
     pub fn runter(&self, ziel: &mut [u8], quelle: Zeiger) -> Result<(), String> {
         if ziel.is_empty() {
             return Ok(());
@@ -931,11 +983,11 @@ impl Karte {
         let e = unsafe {
             match self.api {
                 Schnittstelle::Cuda(c) => (c.starten)(
-                    f, gitter, 1, 1, MV_BAHNEN, MV_GRUPPE_Y as c_uint, 1, 0,
+                    f, gitter, 1, 1, MV_BAHNEN, SAMMEL_Y as c_uint, 1, 0,
                     strom as *mut c_void, argumente.as_mut_ptr(), std::ptr::null_mut(),
                 ),
                 Schnittstelle::Hip(h) => (h.starten)(
-                    f, gitter, 1, 1, MV_BAHNEN, MV_GRUPPE_Y as c_uint, 1, 0,
+                    f, gitter, 1, 1, MV_BAHNEN, SAMMEL_Y as c_uint, 1, 0,
                     strom as *mut c_void, argumente.as_mut_ptr(), std::ptr::null_mut(),
                 ),
                 Schnittstelle::Nachbau => 0,
@@ -1162,6 +1214,7 @@ fn karte_aufbauen(
         mv,
         sammel,
         stroeme: std::sync::OnceLock::new(),
+        zwischen: std::sync::Mutex::new((0, 0)),
         allgemein,
         sperre: Mutex::new(Vorrat::default()),
         teile: AtomicUsize::new(0),
@@ -1191,6 +1244,7 @@ pub(super) fn nachbaukarten(anzahl: usize, h: Hersteller) -> Vec<Karte> {
             mv: [0; 3],
             sammel: 0,
             stroeme: std::sync::OnceLock::new(),
+            zwischen: std::sync::Mutex::new((0, 0)),
             allgemein: Vec::new(),
             sperre: Mutex::new(Vorrat::default()),
             teile: AtomicUsize::new(0),

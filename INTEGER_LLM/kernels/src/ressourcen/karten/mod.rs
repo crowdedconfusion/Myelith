@@ -890,7 +890,18 @@ struct Kopfstueck {
     /// In 12 Bit gepackt ([`kopf12_packen`]): `w` haelt die Mantissen, das
     /// hier die Halbbytes aus Vorzeichen und Exponent.
     se: Option<treiber::Zeiger>,
+    /// Je Teil des Kopfs im Weg ein Ereignis ([`KOPF_TEILE`]); leer, wenn
+    /// der Kopf in einem Stueck laeuft.
+    ereignisse: Vec<usize>,
 }
+
+/// ⚑ **Der Kopf im Weg in Teilen** (2026-12-14): Der Kopf (rund 1 ms, rund
+/// 1 MB Logits) startet in so vielen Teilen nacheinander, jeder setzt sein
+/// Ereignis; die Logits eines Teils kommen herunter, waehrend die Karte die
+/// naechsten rechnet. Vorher lagen rund 80 us Kopieren und 40 us Wandeln
+/// hinter dem ganzen Kopf.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+const KOPF_TEILE: usize = 4;
 
 /// **Packt einen int16-Kopf in 12 Bit** (2026-12-13), wenn jeder Wert genau
 /// `+-m * 2^e` mit `m < 256` und `e < 8` ist (hoechstens 8 signifikante
@@ -1020,7 +1031,7 @@ impl Kopfkarte {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 impl Kopfkarte {
     /// **Der Kopf im Strom des Kartenwegs** (2026-12-13): jedes Stueck
     /// rechnet aus der Eingabe, die auf seiner Karte schon liegt (`x`: je
@@ -1042,16 +1053,80 @@ impl Kopfkarte {
             let k = s.karte;
             let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
             k.aktivieren()?;
-            kopfstueck_rechnen(s, strom, adresse, self.spalten, zusatz)?;
+            match (s.se, s.ereignisse.len() == KOPF_TEILE) {
+                (Some(se), true) => {
+                    let n = s.bis - s.von;
+                    for (t, &e) in s.ereignisse.iter().enumerate() {
+                        let (a, b) = (n * t / KOPF_TEILE, n * (t + 1) / KOPF_TEILE);
+                        let a64 = a as u64;
+                        let sp = self.spalten as u64;
+                        k.starten_allgemein_in(
+                            strom,
+                            treiber::Allgemein::Kopf12,
+                            &[s.w + a64 * sp, se + a64 * (sp / 2), adresse, s.a + a64, s.o + 4 * a64],
+                            &[
+                                i32::try_from(b - a).map_err(|e| e.to_string())?,
+                                i32::try_from(self.spalten).map_err(|e| e.to_string())?,
+                                zusatz,
+                            ],
+                            ((b - a).div_ceil(8) as u32, 1),
+                            (32, 8),
+                        )?;
+                        k.ereignis_setzen(e, strom)?;
+                    }
+                }
+                _ => kopfstueck_rechnen(s, strom, adresse, self.spalten, zusatz)?,
+            }
         }
         Ok(())
     }
 
     /// Wartet auf jede Karte des Kopfs und holt die Logits ab.
     pub fn weg_abholen(&self) -> Result<Vec<i32>, String> {
-        let mut aus = vec![0i32; self.zeilen];
+        // ⚑ Das Ziel vorher beschreiben (2026-12-14): Die Seiten eines
+        //   frischen Vektors von rund 1 MB fallen beim ersten Schreiben an
+        //   (gemessen rund 40 us); hier, solange der Kopf noch rechnet.
+        //   Danach ueber den festgehaltenen Puffer.
+        //   Absichtlich nicht `vec![0; n]`: das holt genullte Seiten, ohne
+        //   sie anzufassen, und die Fehler fielen wieder hinter den Kopf.
+        #[allow(clippy::slow_vector_initialization)]
+        let mut aus: Vec<i32> = {
+            let mut v = Vec::with_capacity(self.zeilen);
+            v.resize(self.zeilen, 0);
+            v
+        };
+        let mut o = 0usize;
         for s in &self.stuecke {
-            kopfstueck_abholen(s, &mut aus[s.von..s.bis])?;
+            let k = s.karte;
+            let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            k.aktivieren()?;
+            let n = s.bis - s.von;
+            let ziel = aus.get_mut(o..o + n).ok_or("Kopf: Stuecke laenger als die Zeilen")?;
+            // In Teilen: der alte Standardstrom wartet auf das Ereignis des
+            // Teils, die Kopie darin auch; sonst auf die ganze Karte.
+            let teile: Vec<(usize, usize, Option<usize>)> = if s.se.is_some() && s.ereignisse.len() == KOPF_TEILE {
+                s.ereignisse.iter().enumerate().map(|(t, &e)| (n * t / KOPF_TEILE, n * (t + 1) / KOPF_TEILE, Some(e))).collect()
+            } else {
+                k.warten()?;
+                vec![(0, n, None)]
+            };
+            for (a, b, e) in teile {
+                if let Some(e) = e {
+                    k.warte_auf(e, 0)?;
+                }
+                let stueck = &mut ziel[a..b];
+                k.runter_ueber_puffer(s.o + 4 * a as u64, (b - a) * 4, |q| {
+                    for (z, w) in stueck.iter_mut().zip(q.as_chunks::<4>().0) {
+                        *z = i32::from_le_bytes(*w);
+                    }
+                })?;
+            }
+            o += n;
+            k.teile.fetch_add(1, Ordering::Relaxed);
+            k.zeilen.fetch_add(n, Ordering::Relaxed);
+        }
+        if o != self.zeilen {
+            return Err(format!("Kopf: {o} von {} Zeilen abgeholt", self.zeilen));
         }
         GERECHNET.fetch_add(1, Ordering::Relaxed);
         Ok(aus)
@@ -1066,6 +1141,9 @@ impl Drop for Kopfkarte {
             if s.karte.aktivieren().is_ok() {
                 for z in [s.w, s.x, s.a, s.o].into_iter().chain(s.se) {
                     s.karte.freigeben(z);
+                }
+                for &e in &s.ereignisse {
+                    s.karte.ereignis_freigeben(e);
                 }
             }
         }
@@ -1111,7 +1189,25 @@ fn kopfstueck(
         Ok(([belegt[0], belegt[1], belegt[2], belegt[3]], se))
     })();
     match ergebnis {
-        Ok(([pw, px, pa, po], se)) => Ok(Kopfstueck { karte: k, von, bis, w: pw, x: px, a: pa, o: po, se }),
+        Ok(([pw, px, pa, po], se)) => {
+            // Ereignisse nur fuer den gepackten Kopf (der Weg teilt nur ihn);
+            // scheitert eines, laeuft der Kopf in einem Stueck.
+            let mut ereignisse = Vec::with_capacity(KOPF_TEILE);
+            if se.is_some() {
+                for _ in 0..KOPF_TEILE {
+                    match k.ereignis_anlegen() {
+                        Ok(e) => ereignisse.push(e),
+                        Err(_) => {
+                            for e in ereignisse.drain(..) {
+                                k.ereignis_freigeben(e);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(Kopfstueck { karte: k, von, bis, w: pw, x: px, a: pa, o: po, se, ereignisse })
+        }
         Err(e) => {
             for z in belegt {
                 k.freigeben(z);

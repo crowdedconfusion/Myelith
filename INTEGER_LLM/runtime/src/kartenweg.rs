@@ -369,6 +369,10 @@ struct Teil {
     e_z: usize,
     e_n2: usize,
     e_g: usize,
+    /// Alles Hochgeladene ist auf der Karte (im alten Standardstrom gesetzt).
+    e_hoch: usize,
+    /// Die Ebenen sind durch (im Hauptstrom vor dem Kopf gesetzt).
+    e_ebenen: usize,
 }
 
 /// Was ein Token abholt: je Karte ihr Ausgabebereich, dazu die Logits,
@@ -410,7 +414,7 @@ impl Drop for Kartenweg {
         for t in &self.teile {
             // Erst warten, dann sind die Ereignisse in keinem Strom mehr.
             let _ = t.karte.warten();
-            for e in [t.ereignis, t.e_n1, t.e_z, t.e_n2, t.e_g] {
+            for e in [t.ereignis, t.e_n1, t.e_z, t.e_n2, t.e_g, t.e_hoch, t.e_ebenen] {
                 t.karte.ereignis_freigeben(e);
             }
         }
@@ -603,6 +607,8 @@ impl Kartenweg {
                 e_z: karte.ereignis_anlegen()?,
                 e_n2: karte.ereignis_anlegen()?,
                 e_g: karte.ereignis_anlegen()?,
+                e_hoch: karte.ereignis_anlegen()?,
+                e_ebenen: karte.ereignis_anlegen()?,
             });
         }
 
@@ -614,7 +620,7 @@ impl Kartenweg {
             let out_frac: &[u8] = if i + 1 < m.layers.len() { &m.layers[i + 1].scales.residual_in_frac } else { &m.final_residual_frac };
             for (c, teil) in teile.iter_mut().enumerate() {
                 let peer = fremde[(c + 1) % p];
-                let lage = Lage { karte: teil.karte, w: teil.arbeit, peer, c, p, platz_a, platz_g };
+                let lage = Lage { karte: teil.karte, silu_lut: teil.tafeln.silu, w: teil.arbeit, peer, c, p, platz_a, platz_g };
                 let mut probe = Ablage::neu(0);
                 let mut leer = Vec::new();
                 Self::ebene(m, &lage, l, out_frac, &mut probe, &mut leer, false).ok_or_else(|| format!("Ebene {i} passt nicht zum Kartenweg"))?;
@@ -934,18 +940,52 @@ impl Kartenweg {
             ],
             a,
         );
+        // ⚑ Paar aus gate und up (2026-12-14): Die Gruppen des gate rechnen
+        //   beide Zeilen und gleich das SiLU-Produkt (`sammel_gruppe`); der
+        //   eigene Start der SiLU entfaellt. Nur vier Bit mit vorbereiteten
+        //   Eingaben (Gruppen ganz, hoechstens 256 Woerter).
+        let paar = moe.experts.iter().all(|e| Self::art(&e.gate_proj) == 2 && Self::art(&e.up_proj) == 2)
+            && hs.is_multiple_of(integer_llm_kernels::vierbit::GRUPPE)
+            && hs / 8 <= 256;
         let mut vorlagen = Vec::with_capacity(3 * moe.experts.len());
         for e in &moe.experts {
-            vorlagen.push(Self::zeilenauftrag(a, lage, matrizen, echt, &e.gate_proj, &ganz(&e.gate_proj), act, &|_| sc.gate_frac)?);
-            vorlagen.push(Self::zeilenauftrag(a, lage, matrizen, echt, &e.up_proj, &ganz(&e.up_proj), act, &|_| sc.up_frac)?);
+            let mut g = Self::zeilenauftrag(a, lage, matrizen, echt, &e.gate_proj, &ganz(&e.gate_proj), act, &|_| sc.gate_frac)?;
+            let mut u = Self::zeilenauftrag(a, lage, matrizen, echt, &e.up_proj, &ganz(&e.up_proj), act, &|_| sc.up_frac)?;
+            if paar {
+                g.art |= 0x400;
+                u.art |= 0x800;
+            }
+            vorlagen.push(g);
+            vorlagen.push(u);
             vorlagen.push(Self::zeilenauftrag(a, lage, matrizen, echt, &e.down_proj, &ganz(&e.down_proj), sc.down_in_frac, &|z| acc_mlp[z])?);
         }
         let vorlagen_a = a.auftraege(&vorlagen);
         let (z2, h2) = (zw as u64 * 2, hs as u64 * 2);
+        // Die Werte der SiLU fuer ein Paar: Adresse der Tafel, dann
+        // lut_laenge, silu_ein, versatz, silu_aus, gate_frac, up_frac, down_in.
+        let mut silu_werte = lage.silu_lut.to_le_bytes().to_vec();
+        for v in [
+            m.silu_lut.len() as i32,
+            i32::from(cfg.silu_in_frac),
+            i32::from(cfg.silu_lut_offset),
+            i32::from(cfg.silu_out_frac),
+            i32::from(sc.gate_frac),
+            i32::from(sc.up_frac),
+            i32::from(sc.down_in_frac),
+        ] {
+            silu_werte.extend(v.to_le_bytes());
+        }
+        let silu_werte = a.bytes(&silu_werte);
         let mut r1 = Vec::new();
         for j in 0..k_c as u64 {
-            r1.push((vorlagen[0], w.n2, w.gg + j * z2));
-            r1.push((vorlagen[1], w.n2, w.gu + j * z2));
+            if paar {
+                // gate schreibt gleich das SiLU-Produkt dorthin, wo r2 liest.
+                r1.push((vorlagen[0], w.n2, w.hh + j * z2));
+                r1.push((vorlagen[1], w.n2, silu_werte));
+            } else {
+                r1.push((vorlagen[0], w.n2, w.gg + j * z2));
+                r1.push((vorlagen[1], w.n2, w.gu + j * z2));
+            }
         }
         let r1 = tabelle(r1, a);
         let mut r2 = Vec::new();
@@ -987,7 +1027,7 @@ impl Kartenweg {
             silu_sk: a.i32s(&sk),
             experten: moe.experts.len(),
             k,
-            silu_n: k_c * zw,
+            silu_n: if paar { 0 } else { k_c * zw },
             abschnitt,
             router_frac: moe.router_frac,
             tor_frac: ge.tor_frac,
@@ -1140,6 +1180,16 @@ impl Kartenweg {
         let hoch: Vec<u8> = hidden.iter().flat_map(|x| x.to_le_bytes()).collect();
         for t in &self.teile {
             t.arbeit_puffer.hoch((t.arbeit.h - t.arbeit_puffer.adresse(0)) as usize, &hoch)?;
+            // ⛔️ **Erst auf das Hochgeladene warten** (2026-12-13, ein Wettlauf):
+            //   Verborgener Zustand, KV-Spiegel und Faltungsfenster gehen im
+            //   alten Standardstrom hinauf; aus gewoehnlichem Arbeitsspeicher
+            //   kehrt die Kopie zurueck, bevor sie auf der Karte ist. Die
+            //   Stroeme des Wegs sind nicht blockierend und warten nicht
+            //   darauf; ein Kern las so gelegentlich alte Werte (einmal ein
+            //   anderer Abdruck unter dem Profiler). Der Nebenstrom wartet
+            //   ohnehin auf den Hauptstrom.
+            t.karte.ereignis_setzen(t.e_hoch, 0)?;
+            t.karte.warte_auf(t.e_hoch, t.haupt)?;
         }
         let mut wege_iter = wege.iter();
         for (nr, l) in m.layers.iter().enumerate() {
@@ -1156,6 +1206,13 @@ impl Kartenweg {
                 t.abschluss(m, nr, self.teile.len())?;
             }
         }
+        // ⚑ **Abholen, waehrend der Kopf rechnet** (2026-12-14): Der alte
+        //   Standardstrom wartet nur auf die Ebenen; der verborgene Zustand
+        //   kommt herunter, solange der Kopf (rund 1 ms) noch laeuft. Vorher
+        //   wartete alles auf die ganze Karte, auch auf den Kopf.
+        for t in &self.teile {
+            t.karte.ereignis_setzen(t.e_ebenen, t.haupt)?;
+        }
         // Der Kopf aus der Schlussnorm jeder Karte (beide rechnen dieselbe).
         let mit_kopf = match kopf {
             Some((k, zusatz)) => {
@@ -1166,8 +1223,14 @@ impl Kartenweg {
         };
         let mut alle = Vec::with_capacity(self.teile.len());
         for t in &self.teile {
-            // Die Stroeme warten nicht auf den Standardstrom des Kopierens.
-            t.karte.warten()?;
+            // Die Stroeme warten nicht auf den Standardstrom des Kopierens;
+            // er wartet auf die Ebenen (der Nebenstrom ist im Hauptstrom
+            // eingeholt, bevor die Schlussnorm rechnet).
+            if mit_kopf.is_some() {
+                t.karte.warte_auf(t.e_ebenen, 0)?;
+            } else {
+                t.karte.warten()?;
+            }
         }
         for t in &self.teile {
             let mut roh = vec![0u8; self.aus_bytes];
@@ -1204,6 +1267,8 @@ impl Kartenweg {
 /// Nummer und Zahl der Karten, Plaetze im Ausgabebereich.
 struct Lage {
     karte: Wegkarte,
+    /// Adresse der SiLU-Tafel auf dieser Karte.
+    silu_lut: u64,
     w: Arbeit,
     peer: Arbeit,
     c: usize,
@@ -1522,7 +1587,8 @@ impl Teil {
                         i32::from(cfg.prob_frac_bits),
                     ],
                     (koepfe as u32, 1),
-                    (FAEDEN, 1),
+                    // Die Summe ueber die Positionen in Teilen (`myl_aufmerksamkeit`).
+                    (1024, 1),
                 )?;
                 let mut au = w.ao;
                 if at.attn_out_frac != at.v_frac {
@@ -1599,23 +1665,27 @@ impl Teil {
                 teile as i32,
             ],
             (1, 1),
-            (FAEDEN, 1),
+            // Der Rang in vier Teilen je Logit (`router_rumpf`).
+            (1024, 1),
         )?;
         self.sammel(g.r1)?;
-        self.k(
-            Wegkern::SiluProdukt,
-            &[w.gg, w.gu, g.silu_sk, self.tafeln.silu, w.hh],
-            &[
-                g.silu_n as i32,
-                g.abschnitt as i32,
-                m.silu_lut.len() as i32,
-                i32::from(cfg.silu_in_frac),
-                i32::from(cfg.silu_lut_offset),
-                i32::from(cfg.silu_out_frac),
-            ],
-            gruppen(g.silu_n),
-            (FAEDEN, 1),
-        )?;
+        // Mit einem Paar rechnet r1 die SiLU schon mit (`silu_n` null).
+        if g.silu_n > 0 {
+            self.k(
+                Wegkern::SiluProdukt,
+                &[w.gg, w.gu, g.silu_sk, self.tafeln.silu, w.hh],
+                &[
+                    g.silu_n as i32,
+                    g.abschnitt as i32,
+                    m.silu_lut.len() as i32,
+                    i32::from(cfg.silu_in_frac),
+                    i32::from(cfg.silu_lut_offset),
+                    i32::from(cfg.silu_out_frac),
+                ],
+                gruppen(g.silu_n),
+                (FAEDEN, 1),
+            )?;
+        }
         self.sammel(g.r2)?;
         // Der Anteil dieser Karte am Gemisch, hier und bei der anderen
         // (allein mischt der Abschluss selbst).

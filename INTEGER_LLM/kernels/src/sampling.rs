@@ -6,12 +6,19 @@ use crate::prng::splitmix64;
 
 /// Argmax ueber Integer-Logits.
 pub fn argmax_int(values: &[i32]) -> usize {
+    // ⚑ In Abschnitten (2026-12-14): das Groesste eines Abschnitts ohne
+    // Sprung (der Uebersetzer rechnet es in Vektoren), die Stelle nur, wenn
+    // der Abschnitt das bisher Groesste uebertrifft; dann die erste Stelle
+    // darin. Dasselbe Ergebnis wie der Lauf Wert fuer Wert (bei Gleichstand
+    // die kleinste Stelle), bei 248 320 Logits rund 50 statt ... us.
+    const ABSCHNITT: usize = 2048;
     let mut best_i = 0;
     let mut best_v = values[0];
-    for i in 1..values.len() {
-        if values[i] > best_v {
-            best_v = values[i];
-            best_i = i;
+    for (a, teil) in values.chunks(ABSCHNITT).enumerate() {
+        let m = teil.iter().copied().fold(i32::MIN, i32::max);
+        if m > best_v || a == 0 && m == best_v {
+            best_v = m;
+            best_i = a * ABSCHNITT + teil.iter().position(|&v| v == m).unwrap_or(0);
         }
     }
     best_i
@@ -249,6 +256,44 @@ mod tests_alt {
     fn test_argmax() {
         let logits = vec![1, 9, 3];
         assert_eq!(argmax_int(&logits), 1);
+    }
+
+    /// Abschnitte gegen den Lauf Wert fuer Wert: Gleichstaende ueber
+    /// Abschnittsgrenzen, das Groesste vorn, hinten, ueberall gleich.
+    #[test]
+    fn argmax_in_abschnitten_wie_einzeln() {
+        let einzeln = |v: &[i32]| {
+            let mut b = 0;
+            for i in 1..v.len() {
+                if v[i] > v[b] {
+                    b = i;
+                }
+            }
+            b
+        };
+        let mut zustand = 0x9e37_79b9_7f4a_7c15u64;
+        for laenge in [1usize, 2, 2047, 2048, 2049, 5000, 248_320] {
+            for wurf in 0..6 {
+                let mut v: Vec<i32> = (0..laenge)
+                    .map(|_| {
+                        zustand = zustand.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        ((zustand >> 33) as i32) % 50
+                    })
+                    .collect();
+                match wurf {
+                    1 => v.iter_mut().for_each(|x| *x = 7),
+                    2 => v[laenge - 1] = i32::MAX,
+                    3 => v[0] = i32::MAX,
+                    4 => v.iter_mut().for_each(|x| *x = i32::MIN),
+                    5 if laenge > 2049 => {
+                        v[2047] = 99;
+                        v[2048] = 99;
+                    }
+                    _ => {}
+                }
+                assert_eq!(argmax_int(&v), einzeln(&v), "laenge {laenge}, wurf {wurf}");
+            }
+        }
     }
 
     #[test]

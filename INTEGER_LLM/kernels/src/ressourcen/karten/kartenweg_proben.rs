@@ -117,7 +117,118 @@ pub(super) fn kernproben() -> Vec<Kernprobe> {
     mischen_teil_proben(&mut z, &mut f);
     sammel_teilsummen_proben(&mut z, &mut f);
     kopf12_proben(&mut z, &mut f);
+    sammel_paar_proben(&mut z, &mut f);
     f
+}
+
+/// Ein Paar aus gate und up im Sammelkern (Merkbits 0x400 und 0x800): vier
+/// Bit, beide auf derselben Eingabe, Abstaende mit Rechts- und Linksschieben,
+/// dazu `silu_produkt`; Erwartung ueber `vierbit::zeile_skalar`, das
+/// Umskalieren der CPU und `mlp::silu_element`. 45 Zeilen fuellen die letzte
+/// Gruppe nicht.
+fn sammel_paar_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use super::Sammelauftrag;
+    use crate::fixed_point::{clamp_i16_from_i64, rshift_round_i64};
+    let (zeilen, spalten) = (45usize, 256usize);
+    let matrix = |z: &mut Zufall| {
+        let mut w: Vec<i8> = Vec::with_capacity(zeilen * spalten);
+        for _ in 0..zeilen * spalten / crate::vierbit::GRUPPE {
+            let schritt = z.bereich(1, 7);
+            let versatz = z.bereich(-120, 127 - 15 * schritt);
+            w.extend((0..crate::vierbit::GRUPPE).map(|_| (versatz + schritt * z.bereich(0, 15)) as i8));
+        }
+        crate::vierbit::packen(&w, spalten).expect("packen")
+    };
+    let (gate, up) = (matrix(z), matrix(z));
+    let mut x = werte(z, spalten, 32767);
+    x[0] = i16::MIN;
+    x[1] = i16::MAX;
+    let abst = |z: &mut Zufall| -> Vec<i8> { (0..zeilen).map(|_| z.bereich(-3, 20) as i8).collect() };
+    let (ag, au) = (abst(z), abst(z));
+    let lut = tafel(z, 4096);
+    let (silu_ein, versatz, silu_aus) = (8u8, 2048i16, 12u8);
+    let (g_out, u_out, d_in) = (10u8, 11u8, 9u8);
+    let umsk = |w: i64, a: i8| -> i16 {
+        let v = if a < 0 { ((w as u64) << (-(a as i32))) as i64 } else { rshift_round_i64(w, a as u8) };
+        clamp_i16_from_i64(v)
+    };
+    let g4 = spalten / crate::vierbit::GRUPPE * crate::vierbit::GITTER_JE_GRUPPE;
+    let zeile = |m: &crate::vierbit::Gepackt, r: usize| {
+        crate::vierbit::zeile_skalar(&m.codes[r * spalten / 2..(r + 1) * spalten / 2], &m.gitter[r * g4..(r + 1) * g4], &x)
+    };
+    let soll: Vec<i16> = (0..zeilen)
+        .map(|r| {
+            let g = umsk(zeile(&gate, r), ag[r]);
+            let u = umsk(zeile(&up, r), au[r]);
+            crate::mlp::silu_element(g, u, &lut, g_out, u_out, d_in, silu_ein, versatz, silu_aus)
+        })
+        .collect();
+    let gesamt = super::Wegkarte::bloecke(zeilen, 2 | 0x400, spalten);
+    let eintrag = |art: i32, block0: usize| Sammelauftrag {
+        w: 0,
+        hilf: 0,
+        x: 0,
+        abstaende: 0,
+        aus: 0,
+        zeilen: zeilen as i32,
+        spalten: spalten as i32,
+        art,
+        block0: block0 as i32,
+    };
+    let tabelle = [eintrag(2 | 0x400, 0), eintrag(2 | 0x800, gesamt)];
+    let bb = Sammelauftrag::BYTES;
+    let mut roh = vec![0u8; 2 * bb];
+    for (a, ziel) in tabelle.iter().zip(roh.as_chunks_mut::<{ Sammelauftrag::BYTES }>().0) {
+        a.schreiben(ziel);
+    }
+    // Die Werte der SiLU: Adresse der Tafel (eingetragen), dann sieben int32.
+    let mut werte_silu = vec![0u8; 8];
+    werte_silu.extend(b32(&[
+        lut.len() as i32,
+        i32::from(silu_ein),
+        i32::from(versatz),
+        i32::from(silu_aus),
+        i32::from(g_out),
+        i32::from(u_out),
+        i32::from(d_in),
+    ]));
+    f.push(Kernprobe {
+        name: "Sammelkern mit Paar aus gate und up".into(),
+        puffer: vec![
+            roh,
+            gate.codes.clone(),
+            gate.gitter.clone(),
+            up.codes.clone(),
+            up.gitter.clone(),
+            b16(&x),
+            b8(&ag),
+            b8(&au),
+            vec![0u8; zeilen * 2],
+            werte_silu,
+            b16(&lut),
+        ],
+        schritte: vec![Kernschritt {
+            kern: Allgemein::Sammel,
+            adressen: vec![0],
+            zahlen: vec![2, gesamt as i32],
+            gitter: (gesamt as u32, 1),
+            gruppe: (32, super::treiber::SAMMEL_Y),
+        }],
+        erwartet: vec![(8, b16(&soll))],
+        adressen: vec![
+            (0, 0, 1, 0),
+            (0, 8, 2, 0),
+            (0, 16, 5, 0),
+            (0, 24, 6, 0),
+            (0, 32, 8, 0),
+            (0, bb, 3, 0),
+            (0, bb + 8, 4, 0),
+            (0, bb + 16, 5, 0),
+            (0, bb + 24, 7, 0),
+            (0, bb + 32, 9, 0),
+            (9, 0, 10, 0),
+        ],
+    });
 }
 
 /// Der Kopf in 12 Bit: Werte +-m * 2^e mit allen Exponenten und den Grenzen
@@ -500,7 +611,16 @@ fn router_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
         }
         b
     };
-    for (normieren, teil, teile) in [(true, 0usize, 1usize), (false, 0, 1), (true, 1, 2)] {
+    // Mit 256 Faeden der Rang in einem Faden je Logit, mit 512 und 1024 in
+    // zwei und vier Teilen.
+    for (normieren, teil, teile, faeden) in [
+        (true, 0usize, 1usize, 256u32),
+        (false, 0, 1, 256),
+        (true, 1, 2, 256),
+        (true, 0, 1, 1024),
+        (false, 0, 1, 512),
+        (true, 1, 2, 1024),
+    ] {
         let r = crate::moe::route_top_k(&logits.iter().map(|&l| i32::from(l)).collect::<Vec<_>>(), k, &lut, schieb, frac, normieren);
         let (mut r1, mut r2) = (runde(2 * k, 50_000), runde(k, 60_000));
         let (v1, v2) = (roh(&r1), roh(&r2));
@@ -521,7 +641,7 @@ fn router_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
         }
         let experten: Vec<i32> = r.experten.iter().map(|&e| i32::from(e)).collect();
         f.push(Kernprobe::eins(
-            format!("Router, normiert {normieren}, Anteil {teil} von {teile}"),
+            format!("Router, normiert {normieren}, Anteil {teil} von {teile}, {faeden} Faeden"),
             Allgemein::Router,
             vec![b16(&logits), b16(&lut), vec![0u8; k * 4], vec![0u8; k * 4], roh(&vorlagen), v1, v2],
             vec![
@@ -535,7 +655,7 @@ fn router_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 teile as i32,
             ],
             (1, 1),
-            (256, 1),
+            (faeden, 1),
             vec![(2, b32(&experten)), (3, b32(&r.gewichte)), (5, roh(&r1)), (6, roh(&r2))],
         ));
     }
@@ -655,8 +775,11 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
         );
         soll[h * d..(h + 1) * d].copy_from_slice(&a);
     }
+    // 64 Faeden: ein Faden je Dimension; 256 und 1024: vier und sechzehn
+    // Teile der Positionen.
+    for faeden in [64u32, 256, 1024] {
     f.push(Kernprobe::eins(
-            "Aufmerksamkeit".into(),
+            format!("Aufmerksamkeit, {faeden} Faeden"),
             Allgemein::Aufmerksamkeit,
             vec![b16(&q), b16(&k), b16(&v), b16(&lut), vec![0u8; koepfe * kap * 4], vec![0u8; koepfe * d * 2]],
             vec![
@@ -672,9 +795,10 @@ fn aufmerksamkeit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             i32::from(frac),
         ],
             (koepfe as u32, 1),
-            (256, 1),
+            (faeden, 1),
             vec![(5, b16(&soll))],
         ));
+    }
 }
 
 /// Residual und Norm in einem Start: ohne und mit Gemisch davor, mit und
@@ -1215,7 +1339,7 @@ fn sammel_teilsummen_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             adressen: vec![0],
             zahlen: vec![2, gesamt as i32],
             gitter: (gesamt as u32, 1),
-            gruppe: (32, 8),
+            gruppe: (32, super::treiber::SAMMEL_Y),
         }],
         erwartet: vec![(3, i64b(&soll8)), (4, i64b(&soll8)), (8, i64b(&soll4)), (9, i64b(&soll4))],
         adressen: vec![

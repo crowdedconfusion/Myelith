@@ -227,7 +227,13 @@ impl Wegkarte {
     }
 
     /// Fadengruppen eines Auftrags im Sammelkern.
+    ///
+    /// Das up eines Paars (Merkbit 0x800) hat keine eigenen Gruppen; die des
+    /// gate davor rechnen es mit (`sammel_gruppe` in `kerne.cu`).
     pub fn bloecke(zeilen: usize, art: i32, spalten: usize) -> usize {
+        if art & 0x800 != 0 {
+            return 0;
+        }
         zeilen.div_ceil(treiber::sammel_zeilen(art, spalten))
     }
 }
