@@ -2940,6 +2940,8 @@ pub fn build_model(
     let model = IntegerModel {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         kartenweg: Default::default(),
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        stromweg: Default::default(),
         vierstrom,
         zustandstor_sigmoid: dims.zustandstor == "sigmoid",
         zustandsmasse,
@@ -2981,6 +2983,7 @@ pub fn build_model(
         activation_scales: scales,
         config,
         vorladen: std::sync::atomic::AtomicUsize::new(0),
+        gebrauch: std::sync::OnceLock::new(),
     };
 
     Ok(model)

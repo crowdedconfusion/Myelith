@@ -461,7 +461,15 @@ def _bauen(argv):
     # Betrag (und bei intN einen Versatz), also 16 / G Bit mehr je Gewicht.
     G = int(opt["--gruppe"])
     ziel.mkdir(parents=True, exist_ok=True)
+    # ⚑ Marken fertiger Ebenen neben dem Behaelter (2026-12-15): Ein
+    #   abgebrochener Bau rechnet nur die Ebenen ohne Marke neu. Jede Ebene
+    #   rechnet fuer sich, also aendert das keine Zahl.
+    marken = ziel.parent / f"{ziel.name}.ebenen"
+    marken.mkdir(parents=True, exist_ok=True)
     for e in ebenen:
+        if (marken / f"{e}.fertig").exists():
+            print(f"[bauen] Ebene {e}: schon fertig (Marke)", flush=True)
+            continue
         t0 = time.time()
         x = lies(mit / f"x_{e}.bin", "<i2", (n, hid)).astype(np.float32)
         wahl = lies(mit / f"wahl_{e}.bin", "<u2", (n, top))
@@ -509,6 +517,7 @@ def _bauen(argv):
                     os.replace(tmp, ziel / m["file"])
         nach = f", h nachgerechnet mit Rest {rest:.5f}" if n0 else ""
         print(f"[bauen] Ebene {e}: {len(experten)} Experten, {geklemmt} Werte geklemmt{nach}, {time.time() - t0:.0f} s", flush=True)
+        (marken / f"{e}.fertig").write_text(f"{geklemmt}\n")
     print("Fertig")
 
 

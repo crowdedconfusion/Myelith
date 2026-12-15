@@ -336,16 +336,16 @@
     },
     {
       "name": "pypdf",
-      "zweck": "Trainingskorpus aus PDF (Rad liegt unter TRAINING/korpus/raeder)",
+      "zweck": "Trainingskorpus aus PDF (Rad liegt unter TRAINING/material/raeder)",
       "lizenz": "BSD-3-Clause",
-      "anforderung": "TRAINING/korpus/requirements.txt",
+      "anforderung": "TRAINING/material/requirements.txt",
       "weg": "mitgeliefert"
     },
     {
       "name": "typing_extensions",
-      "zweck": "Abhaengigkeit von pypdf (Rad liegt unter TRAINING/korpus/raeder)",
+      "zweck": "Abhaengigkeit von pypdf (Rad liegt unter TRAINING/material/raeder)",
       "lizenz": "PSF-2.0",
-      "anforderung": "TRAINING/korpus/requirements.txt",
+      "anforderung": "TRAINING/material/requirements.txt",
       "weg": "mitgeliefert"
     }
   ],

@@ -142,6 +142,8 @@ struct Cuda {
     ereignis_anlegen: Option<unsafe extern "C" fn(*mut *mut c_void, c_uint) -> Ergebnis>,
     ereignis_setzen: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> Ergebnis>,
     ereignis_loeschen: Option<unsafe extern "C" fn(*mut c_void) -> Ergebnis>,
+    /// Der Wirt wartet auf ein Ereignis (Stromweg, 2026-12-15).
+    ereignis_abwarten: Option<unsafe extern "C" fn(*mut c_void) -> Ergebnis>,
     /// Zwei Karten: Zugriff auf den Speicher der anderen und Warten auf ein
     /// Ereignis einer anderen Karte im eigenen Strom.
     fremdzugriff: Option<unsafe extern "C" fn(*mut c_void, c_uint) -> Ergebnis>,
@@ -315,6 +317,7 @@ fn cuda_laden() -> Result<Cuda, String> {
         ereignis_anlegen: vielleicht!(t, "cuEventCreate"),
         ereignis_setzen: vielleicht!(t, "cuEventRecord"),
         ereignis_loeschen: vielleicht!(t, "cuEventDestroy_v2"),
+        ereignis_abwarten: vielleicht!(t, "cuEventSynchronize"),
         fremdzugriff: vielleicht!(t, "cuCtxEnablePeerAccess"),
         strom_wartet: vielleicht!(t, "cuStreamWaitEvent"),
         strom_anlegen: vielleicht!(t, "cuStreamCreate"),
@@ -528,13 +531,20 @@ pub(super) enum Allgemein {
     TcX,
     /// Das Fenster der Faltung nach einer Folge (`myl_fenster_nachziehen`).
     FensterNachziehen,
+    /// Die Bauart mit vier Stroemen (Stromweg): SiLU im Torblock, das Mischen
+    /// ueber die Stroeme, das Einspeisen (`myl_strom_*`).
+    StromSilu,
+    StromTor,
+    StromEinspeisen,
+    /// Der Ausgang der Zustandsschicht mit Sigmoid-Tor (`myl_zustand_aus_sig`).
+    ZustandAusSig,
 }
 
 /// Ein Start einer Folge: Kern, Gitter, Fadengruppe ([`Allgemein::folge_starts`]).
 pub(super) type Folgestart = (Allgemein, (u32, u32), (u32, u32));
 
 impl Allgemein {
-    pub(super) const ALLE: [Allgemein; 60] = [
+    pub(super) const ALLE: [Allgemein; 64] = [
         Allgemein::Zustandsschritt,
         Allgemein::Rmsnorm,
         Allgemein::Residual,
@@ -595,6 +605,10 @@ impl Allgemein {
         Allgemein::TcQ,
         Allgemein::TcX,
         Allgemein::FensterNachziehen,
+        Allgemein::StromSilu,
+        Allgemein::StromTor,
+        Allgemein::StromEinspeisen,
+        Allgemein::ZustandAusSig,
     ];
 
     /// Der Name in `kerne.cu`.
@@ -660,6 +674,10 @@ impl Allgemein {
             Allgemein::TcQ => c"myl_tc_q",
             Allgemein::TcX => c"myl_tc_x",
             Allgemein::FensterNachziehen => c"myl_fenster_nachziehen",
+            Allgemein::StromSilu => c"myl_strom_silu",
+            Allgemein::StromTor => c"myl_strom_tor",
+            Allgemein::StromEinspeisen => c"myl_strom_einspeisen",
+            Allgemein::ZustandAusSig => c"myl_zustand_aus_sig",
         }
     }
 
@@ -807,6 +825,26 @@ impl Karte {
 
     pub fn darf_rechnen(&self) -> bool {
         super::hersteller_an(self.hersteller) && super::karte_an(&self.pci) && !self.ausgefallen.load(Ordering::Relaxed)
+    }
+
+    /// **Freier und ganzer Speicher jetzt** (`speicher` ist der Stand bei
+    /// der Erkennung). Gelingt die Abfrage nicht (etwa im Nachbau), der
+    /// Stand bei der Erkennung.
+    pub fn speicher_jetzt(&self) -> (usize, usize) {
+        let _sperre = self.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        if self.aktivieren().is_err() {
+            return self.speicher;
+        }
+        let (mut frei, mut ganz) = (0usize, 0usize);
+        // SAFETY: lokale Zielvariablen; die Karte ist eben gesetzt.
+        let e = unsafe {
+            match self.api {
+                Schnittstelle::Cuda(c) => (c.speicher)(&mut frei, &mut ganz),
+                Schnittstelle::Hip(h) => (h.speicher)(&mut frei, &mut ganz),
+                Schnittstelle::Nachbau => 1,
+            }
+        };
+        if e == 0 { (frei, ganz) } else { self.speicher }
     }
 
     /// **Setzt die Karte fuer diesen Faden.** Vor jedem Aufruf, denn CUDA
@@ -1375,6 +1413,16 @@ impl Karte {
         let setzen = c.ereignis_setzen.ok_or("ohne Ereignisse")?;
         // SAFETY: `e` stammt aus `ereignis_anlegen`; der Strom aus `strom` oder null.
         self.api.pruefen("Ereignis setzen", unsafe { setzen(e as *mut c_void, strom as *mut c_void) })
+    }
+
+    /// **Der Wirt wartet, bis `e` erreicht ist** (nicht die ganze Karte).
+    pub(super) fn ereignis_abwarten(&self, e: usize) -> Result<(), String> {
+        let Schnittstelle::Cuda(c) = self.api else {
+            return Err("nur CUDA".into());
+        };
+        let f = c.ereignis_abwarten.ok_or("ohne cuEventSynchronize")?;
+        // SAFETY: `e` stammt aus `ereignis_anlegen`.
+        self.api.pruefen("Ereignis abwarten", unsafe { f(e as *mut c_void) })
     }
 
     /// **Der Strom dieser Karte wartet auf `e`** (ein Ereignis, auch einer

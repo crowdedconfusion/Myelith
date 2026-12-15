@@ -181,6 +181,13 @@ HOT_PATH = [
     REPO / "runtime" / "src" / "vierstrom_modell.rs",
     REPO / "runtime" / "src" / "kv_cache.rs",
     REPO / "runtime" / "src" / "kartenweg.rs",
+    # ⚑ Der Stromweg (2026-12-15): ein Token der Bauart mit vier Stroemen
+    # auf den Karten, Experten hybrid. Und der Ressourcenverteiler, der
+    # plant, wo eine Matrix rechnet. Beide sagen, wo gerechnet wird; ihre
+    # Meldungen (GiB, ms, Prozent) formatieren ganze Zahlen
+    # (`verteilung::dezimal`).
+    REPO / "runtime" / "src" / "stromweg.rs",
+    REPO / "runtime" / "src" / "verteilung.rs",
     REPO / "runtime" / "src" / "generate.rs",
     REPO / "runtime" / "src" / "lib.rs",
     REPO / "runtime" / "src" / "main.rs",

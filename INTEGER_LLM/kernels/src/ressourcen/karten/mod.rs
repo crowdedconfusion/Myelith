@@ -80,7 +80,7 @@ mod treiber;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 mod weg;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
-pub use weg::{Wegauftrag, Wegkarte, Wegkern, Wegpuffer, Weggraph, Wirtspuffer};
+pub use weg::{Steckbrief, Wegauftrag, Wegkarte, Wegkern, Wegpuffer, Weggraph, Wirtspuffer};
 pub mod verteiler;
 
 #[cfg(all(test, any(feature = "cuda", feature = "rocm")))]
@@ -1312,6 +1312,87 @@ enum Dauerart {
     Vierbit { codes: treiber::Zeiger, gitter: treiber::Zeiger },
 }
 
+/// **Das Teillager der Dauermatrizen** (2026-12-15): Die Karte gibt Bloecke
+/// zu [`LAGER_BLOCK`], darin liegen die Matrizen dicht hintereinander (auf
+/// [`LAGER_AUSRICHTUNG`] ausgerichtet, wie `cuMemAlloc` es auch tut).
+///
+/// ⚑ **Warum**: Jede Matrix belegte bisher eigene Bloecke beim Treiber, eine
+/// Matrix in vier Bit zwei (Codes und Gitter). Ein grosses Gemisch hat
+/// zehntausende kleine Matrizen, und was der Treiber je Block aufrundet und
+/// verwaltet, fehlte dem Plan: Die Karten liefen trotz Reserve ueber, und
+/// Matrizen und Kopf blieben auf der CPU.
+///
+/// Matrizen ueber einem Viertel Block, und jede, fuer die kein neuer Block
+/// mehr frei ist, belegen wie bisher selbst (dann genau so viel wie noetig).
+/// Ein Block geht zurueck, wenn seine letzte Matrix geht; frei Gewordenes
+/// davor wird nicht wieder vergeben (Dauermatrizen leben so lange wie ihr
+/// Modell). An keiner Zahl der Rechnung aendert es etwas.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub const LAGER_BLOCK: usize = 64 << 20;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub const LAGER_AUSRICHTUNG: usize = 256;
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+struct Lagerblock {
+    karte: usize,
+    anfang: treiber::Zeiger,
+    belegt: usize,
+    lebend: usize,
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+static LAGER: std::sync::Mutex<Vec<Lagerblock>> = std::sync::Mutex::new(Vec::new());
+
+/// Die Stelle der Karte `k` im Verbund.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn karten_index(k: &treiber::Karte) -> usize {
+    verbund().karten.iter().position(|c| std::ptr::eq(c, k)).unwrap_or(0)
+}
+
+/// Belegt `bytes` fuer eine Dauermatrix aus dem Teillager der Karte `k`.
+/// Der Aufrufer haelt die Sperre der Karte und hat sie aktiviert.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn lager_belegen(k: &treiber::Karte, bytes: usize) -> Result<treiber::Zeiger, String> {
+    let n = bytes.max(1).div_ceil(LAGER_AUSRICHTUNG) * LAGER_AUSRICHTUNG;
+    if n > LAGER_BLOCK / 4 {
+        return k.belegen(bytes.max(2));
+    }
+    let index = karten_index(k);
+    let mut lager = LAGER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(b) = lager.iter_mut().find(|b| b.karte == index && LAGER_BLOCK - b.belegt >= n) {
+        let z = b.anfang + b.belegt as u64;
+        b.belegt += n;
+        b.lebend += 1;
+        return Ok(z);
+    }
+    match k.belegen(LAGER_BLOCK) {
+        Ok(anfang) => {
+            lager.push(Lagerblock { karte: index, anfang, belegt: n, lebend: 1 });
+            Ok(anfang)
+        }
+        // Nahe am Rand der Karte: genau so viel, wie die Matrix braucht.
+        Err(_) => k.belegen(bytes.max(2)),
+    }
+}
+
+/// Gibt `z` zurueck: aus einem Block des Teillagers (der Block geht mit
+/// seiner letzten Matrix) oder, wenn selbst belegt, an den Treiber.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn lager_freigeben(k: &treiber::Karte, z: treiber::Zeiger) {
+    let index = karten_index(k);
+    let mut lager = LAGER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = lager.iter().position(|b| b.karte == index && z >= b.anfang && z < b.anfang + LAGER_BLOCK as u64) {
+        lager[i].lebend -= 1;
+        if lager[i].lebend == 0 {
+            let b = lager.swap_remove(i);
+            k.freigeben(b.anfang);
+        }
+        return;
+    }
+    drop(lager);
+    k.freigeben(z);
+}
+
 /// Dauerhaft belegte Bytes je Karte, damit die naechste Matrix auf die
 /// Karte mit dem wenigsten geht.
 #[cfg(any(feature = "cuda", feature = "rocm"))]
@@ -1394,7 +1475,7 @@ impl Dauermatrix {
             let reserviert = neu;
             let mut belegt: Vec<treiber::Zeiger> = Vec::new();
             let mut neu = |daten: &[u8]| -> Result<treiber::Zeiger, String> {
-                let z = k.belegen(daten.len())?;
+                let z = lager_belegen(k, daten.len())?;
                 belegt.push(z);
                 k.hoch(z, daten)?;
                 Ok(z)
@@ -1415,7 +1496,7 @@ impl Dauermatrix {
                 }
                 Err(e) => {
                     for z in belegt {
-                        k.freigeben(z);
+                        lager_freigeben(k, z);
                     }
                     zurueck(reserviert);
                     Some(Err(format!("{}: {e}", k.name)))
@@ -1433,7 +1514,7 @@ impl Dauermatrix {
         k.aktivieren()?;
         let mut belegt: Vec<treiber::Zeiger> = Vec::new();
         let mut neu = |daten: &[u8]| -> Result<treiber::Zeiger, String> {
-            let z = k.belegen(daten.len().max(2))?;
+            let z = lager_belegen(k, daten.len())?;
             belegt.push(z);
             k.hoch(z, daten)?;
             Ok(z)
@@ -1458,7 +1539,7 @@ impl Dauermatrix {
             }
             Err(e) => {
                 for z in belegt {
-                    k.freigeben(z);
+                    lager_freigeben(k, z);
                 }
                 Err(format!("{}: {e}", k.name))
             }
@@ -1481,14 +1562,14 @@ impl Drop for Dauermatrix {
         let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
         if k.aktivieren().is_ok() {
             match self.art {
-                Dauerart::Int8 { w } => k.freigeben(w),
+                Dauerart::Int8 { w } => lager_freigeben(k, w),
                 Dauerart::Ternaer { muster, betraege } => {
-                    k.freigeben(muster);
-                    k.freigeben(betraege);
+                    lager_freigeben(k, muster);
+                    lager_freigeben(k, betraege);
                 }
                 Dauerart::Vierbit { codes, gitter } => {
-                    k.freigeben(codes);
-                    k.freigeben(gitter);
+                    lager_freigeben(k, codes);
+                    lager_freigeben(k, gitter);
                 }
             }
         }
@@ -2059,6 +2140,40 @@ impl Drop for Zustandskarte {
 #[cfg(test)]
 mod proben {
     use super::*;
+
+    /// ⚑ **Das Teillager trennt die Matrizen und gibt Bloecke zurueck**: drei
+    /// Matrizen dicht in einem Block rechnen dieselben Zahlen wie vorher,
+    /// auch nachdem eine gegangen und eine neue an ihre Stelle gekommen ist;
+    /// mit der letzten geht der Block. Ohne Karte gibt es nichts zu pruefen.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    #[test]
+    fn das_teillager_trennt_und_gibt_zurueck() {
+        let Some(karte) = Wegkarte::alle().into_iter().next() else { return };
+        let (zeilen, spalten) = (64usize, 256usize);
+        let gewicht = |saat: i32| -> Vec<i8> {
+            (0..(zeilen * spalten) as i32).map(|i| ((i * 37 + saat * 101) % 255 - 127) as i8).collect()
+        };
+        let x: Vec<i16> = (0..spalten as i32).map(|i| ((i * 13) % 401 - 200) as i16).collect();
+        let rechne = |m: &Dauermatrix| -> Vec<Vec<i16>> {
+            dauer_rechnen(&[Dauerauftrag { matrix: m, x: &x, abstaende: vec![8; zeilen] }]).expect("rechnen")
+        };
+        let index = karten_index(karte.karte);
+        let bloecke = || LAGER.lock().unwrap().iter().filter(|b| b.karte == index).count();
+        let vorher = bloecke();
+        let (wa, wb, wc) = (gewicht(1), gewicht(2), gewicht(3));
+        let a = Dauermatrix::anlegen_auf(Gewichte::Int8(&wa), zeilen, spalten, &karte).expect("a");
+        let b = Dauermatrix::anlegen_auf(Gewichte::Int8(&wb), zeilen, spalten, &karte).expect("b");
+        let c = Dauermatrix::anlegen_auf(Gewichte::Int8(&wc), zeilen, spalten, &karte).expect("c");
+        let (ra, rb, rc) = (rechne(&a), rechne(&b), rechne(&c));
+        assert_ne!(ra, rb, "verschiedene Gewichte, verschiedene Summen");
+        drop(a);
+        let a2 = Dauermatrix::anlegen_auf(Gewichte::Int8(&wa), zeilen, spalten, &karte).expect("a2");
+        assert_eq!(rechne(&a2), ra);
+        assert_eq!(rechne(&b), rb);
+        assert_eq!(rechne(&c), rc);
+        drop((a2, b, c));
+        assert_eq!(bloecke(), vorher, "mit der letzten Matrix geht ihr Block");
+    }
 
     /// ⚑ **Die Auswahl versteht beide Formen.**
     #[test]

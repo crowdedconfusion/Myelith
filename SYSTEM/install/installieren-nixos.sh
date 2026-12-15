@@ -6,6 +6,7 @@
 #   sh installieren-nixos.sh --aktualisieren holt erst neuen Stand, baut dann
 #   sh installieren-nixos.sh --pruefen       sagt nur, was fehlt, und baut nicht
 #   sh installieren-nixos.sh --in-der-shell  ueberspringt `nix develop`, weil man schon drin ist
+#   sh installieren-nixos.sh --ohne-karten   baut ohne CUDA/ROCm, auch wenn eine Karte da ist
 #
 # ⚑ **Es ruft sich selbst in `nix develop` noch einmal auf.** Der Bau
 # braucht WebKitGTK und den halben GTK-Stapel, und auf NixOS liegt
@@ -34,11 +35,13 @@ WURZEL=$(pwd)
 AKTUALISIEREN=nein
 NUR_PRUEFEN=nein
 IN_DER_SHELL=nein
+OHNE_KARTEN=nein
 for a in "$@"; do
   case "$a" in
     --aktualisieren) AKTUALISIEREN=ja ;;
     --pruefen)       NUR_PRUEFEN=ja ;;
     --in-der-shell)  IN_DER_SHELL=ja ;;
+    --ohne-karten)   OHNE_KARTEN=ja ;;
     -h|--hilfe|--help)
       sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
@@ -200,6 +203,13 @@ if [ -z "$PROGRAMME" ]; then
   exit 1
 fi
 
+# ⚑ Karten erkennen (`karten-merkmale.sh`): mit einer Karte von NVIDIA oder
+# AMD baut jede Kiste, die es kann, mit `cuda` bzw. `rocm`.
+. "$WURZEL/SYSTEM/install/karten-merkmale.sh"
+KARTEN=""
+[ "$OHNE_KARTEN" = ja ] || karten_erkennen
+echo "── Karten: ${KARTEN:-keine erkannt oder abgeschaltet, alles auf der CPU}"
+
 # 📌 **Eine Schleife in dieser Shell und nicht hinter einer Roehre**,
 # damit ein fehlgeschlagener Bau dieses Skript wirklich beendet.
 echo "── bauen, das dauert beim ersten Mal einige Minuten"
@@ -210,8 +220,10 @@ for zeile in $PROGRAMME; do
   IFS=$ALTES_IFS
   # shellcheck disable=SC2086
   set -- $zeile
-  echo "   $2"
-  ( cd "$WURZEL/$1" && cargo build --release --quiet --locked $CARGO_NETZ )
+  merkmale=$(kiste_merkmale "$WURZEL/$1")
+  echo "   $2${merkmale:+ ($merkmale)}"
+  # shellcheck disable=SC2086
+  ( cd "$WURZEL/$1" && cargo build --release --quiet --locked $CARGO_NETZ $merkmale )
   IFS='
 '
 done

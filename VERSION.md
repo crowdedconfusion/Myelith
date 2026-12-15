@@ -1,4 +1,4 @@
-0.21.0
+0.22.0
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,14 +12,19 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.21.0 (2026-12-14)
+## 0.22.0 (2026-12-15)
 
-- **Lange Texte werden auf einer Karte von NVIDIA noch einmal deutlich
-  schneller verarbeitet.** Beim 35B-Gemisch in vier Bit: 16 000 Token in
-  12 statt 18 Sekunden, 64 000 in 67 statt 100 Sekunden, 128 000 in rund
-  3 statt 5 Minuten. Bit für Bit dasselbe wie auf der CPU.
-- **Die Zustandsschicht rechnet ihre Schritte geschickter verteilt** und
-  nutzt alle Rechenblöcke der Karte zugleich; die Vorbereitung läuft für
-  alle Token auf einmal.
-- **Ältere Karten, AMD und die CPU rechnen weiterhin dieselben Zahlen**,
-  nur ohne die neuen Befehle der Tensor Cores.
+- **Die Installation erkennt Rechenkarten.** Mit einer Karte von NVIDIA
+  oder AMD baut sie unter Linux und NixOS die Programme gleich mit `cuda`
+  bzw. `rocm`; vorher rechneten installierte Programme auch auf einer
+  Maschine mit Karten nur auf der CPU. Ohne Karte, ohne Treiber oder ohne
+  bestandene Selbstprüfung rechnet alles wie bisher auf der CPU, Bit für
+  Bit dasselbe. `--ohne-karten` schaltet die Erkennung ab.
+- **Große Gemische mit vier Strömen rechnen ganz auf den Karten.** Jede
+  Karte hält einen Teil der Ebenen und so viele Experten, wie Platz ist,
+  die häufigen zuerst; die übrigen rechnet die CPU nebenher, und
+  Experten, die im Gespräch oft gebraucht werden, rücken im Betrieb auf
+  die Karte. Bit für Bit dasselbe wie auf der CPU.
+- **Passt ein Modell nicht ganz auf die Karten, verteilt Myelith es nach
+  Plan**: die meistgebrauchten Matrizen zuerst, nach dem Profil dieser
+  Maschine.

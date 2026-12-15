@@ -124,7 +124,64 @@ pub(super) fn kernproben() -> Vec<Kernprobe> {
     z_proben(&mut f);
     folge_proben(&mut f);
     mma_proben(&mut z, &mut f);
+    strom_proben(&mut z, &mut f);
+    zustand_spalten_proben_art(&mut z, &mut f, true);
+    rmsnorm_breit_proben(&mut z, &mut f);
     f
+}
+
+/// **Die Norm mit vielen Faeden** (der schnelle Weg `rmsnorm_schnell`, bis
+/// acht Werte je Faden): vier Zeilen zu 2560 wie die Norm je Strom der Bauart
+/// mit vier Stroemen, mit 512 und 1024 Faeden, Skalen je Kanal weit gestreut,
+/// eine Zeile mit kleinen Werten (eps gibt den Ausschlag) und eine Nullzeile.
+fn rmsnorm_breit_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::rmsnorm::rmsnorm_i16_mit_eps;
+    let lut = tafel(z, 1024);
+    let (lut_ein, lut_aus) = (14u8, 13u8);
+    let (zeilen, n) = (4usize, 2560usize);
+    let inv_n = crate::rmsnorm::inv_n_q20(n);
+    for (faeden, skalen, eps) in [(512u32, (8i64, 14i64), 1_099_511i64), (1024, (8, 14), 1_099_511), (1024, (0, 30), 1_099_511), (1024, (8, 14), 0)] {
+        let mut x = werte(z, zeilen * n, 30000);
+        for v in &mut x[n..2 * n] {
+            *v %= 7;
+        }
+        for v in &mut x[3 * n..4 * n] {
+            *v = 0;
+        }
+        let xs: Vec<i32> = (0..zeilen * n).map(|_| z.bereich(skalen.0, skalen.1) as i32).collect();
+        let gamma: Vec<i8> = (0..zeilen * n).map(|_| z.naechste() as i8).collect();
+        let gs: Vec<u8> = (0..zeilen * n).map(|_| z.bereich(0, 7) as u8).collect();
+        let aus_frac = 12u8;
+        let mut aus = vec![0i16; zeilen * n];
+        for r in 0..zeilen {
+            let b = r * n..(r + 1) * n;
+            let sr: Vec<u8> = xs[b.clone()].iter().map(|&v| v as u8).collect();
+            let y = rmsnorm_i16_mit_eps(&x[b.clone()], &sr, &gamma[b.clone()], &gs[b.clone()], &lut, lut_ein, lut_aus, inv_n, aus_frac, eps);
+            aus[b].copy_from_slice(&y);
+        }
+        f.push(Kernprobe::eins(
+            format!("RMSNorm je Strom, {faeden} Faeden, Skalen {}..{}, eps {eps}", skalen.0, skalen.1),
+            Allgemein::Rmsnorm,
+            vec![b16(&x), b32(&xs), b8(&gamma), gs, b16(&lut), vec![0u8; zeilen * n * 2]],
+            vec![
+                n as i32,
+                n as i32,
+                n as i32,
+                1,
+                n as i32,
+                n as i32,
+                lut.len() as i32,
+                i32::from(lut_ein),
+                i32::from(lut_aus),
+                inv_n as i32,
+                eps as i32,
+                i32::from(aus_frac),
+            ],
+            (zeilen as u32, 1),
+            (faeden, 1),
+            vec![(5, b16(&aus))],
+        ));
+    }
 }
 
 /// Ein Paar aus gate und up im Sammelkern (Merkbits 0x400 und 0x800): vier
@@ -406,6 +463,79 @@ fn silu_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             (256, 1),
             vec![(4, b16(&aus))],
         ));
+}
+
+/// **Die Kerne der vier Stroeme** (Stromweg): SiLU im Torblock, das Mischen
+/// ueber die Stroeme und das Einspeisen, gegen `vierstrom` und
+/// `integer_math::silu_zerlegt`; 4 Stroeme zu 300 (die letzte Fadengruppe
+/// nicht voll), Werte mit Nullen und Extremen, Skalen je Kanal verschieden.
+fn strom_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::fixed_point::clamp_i16_from_i64;
+    use crate::vierstrom::{einspeisen, einspeisung_faktoren, tor_mischen, Sigmoidtafel};
+    let (h, stroeme) = (300usize, 4usize);
+    let n = h * stroeme;
+    let lut = tafel(z, 4096);
+    let (versatz, sig_ein, sig_aus) = (2048i16, 8u8, 15u8);
+    let sig = Sigmoidtafel { lut: &lut, versatz, ein_frac: sig_ein, aus_frac: sig_aus };
+
+    let d = werte(z, n, 32767);
+    let (ein_frac, aus_frac) = (13u8, 12u8);
+    let aus: Vec<i16> = d
+        .iter()
+        .map(|&v| clamp_i16_from_i64(crate::integer_math::silu_zerlegt(i64::from(v), ein_frac, &lut, versatz, sig_ein, sig_aus, aus_frac)))
+        .collect();
+    f.push(Kernprobe::eins(
+        "Vier Stroeme: SiLU im Torblock".into(),
+        Allgemein::StromSilu,
+        vec![b16(&d), b16(&lut), vec![0u8; n * 2]],
+        vec![n as i32, i32::from(ein_frac), lut.len() as i32, i32::from(versatz), i32::from(sig_ein), i32::from(sig_aus), i32::from(aus_frac)],
+        (n.div_ceil(256) as u32, 1),
+        (256, 1),
+        vec![(2, b16(&aus))],
+    ));
+
+    let u = werte(z, n, 32767);
+    let xn = werte(z, n, 32767);
+    let (u_frac, summe_frac, tor_aus) = (12u8, 28u8, 12u8);
+    let ein = tor_mischen(&u, u_frac, &xn, h, &sig, summe_frac, tor_aus);
+    f.push(Kernprobe::eins(
+        "Vier Stroeme: Mischen ueber die Stroeme".into(),
+        Allgemein::StromTor,
+        vec![b16(&u), b16(&xn), b16(&lut), vec![0u8; h * 2]],
+        vec![
+            h as i32,
+            stroeme as i32,
+            i32::from(u_frac),
+            lut.len() as i32,
+            i32::from(versatz),
+            i32::from(sig_ein),
+            i32::from(sig_aus),
+            i32::from(summe_frac),
+            i32::from(tor_aus),
+        ],
+        (h.div_ceil(256) as u32, 1),
+        (256, 1),
+        vec![(3, b16(&ein))],
+    ));
+
+    let x = werte(z, n, 32767);
+    let x_fracs: Vec<u8> = (0..n).map(|_| z.bereich(8, 14) as u8).collect();
+    let t_roh = werte(z, stroeme, 32767);
+    let a = werte(z, h, 32767);
+    let a_fracs: Vec<u8> = (0..h).map(|_| z.bereich(8, 13) as u8).collect();
+    let ziel: Vec<u8> = (0..n).map(|_| z.bereich(8, 14) as u8).collect();
+    let t_roh_frac = 11u8;
+    let t = einspeisung_faktoren(&t_roh, t_roh_frac, &sig);
+    let neu = einspeisen(&x, &x_fracs, &t, sig_aus - 1, &a, &a_fracs, &ziel);
+    f.push(Kernprobe::eins(
+        "Vier Stroeme: Einspeisen".into(),
+        Allgemein::StromEinspeisen,
+        vec![b16(&x), x_fracs, b16(&t_roh), b16(&a), a_fracs, ziel, b16(&lut), vec![0u8; n * 2]],
+        vec![h as i32, stroeme as i32, i32::from(t_roh_frac), lut.len() as i32, i32::from(versatz), i32::from(sig_ein), i32::from(sig_aus)],
+        (n.div_ceil(256) as u32, 1),
+        (256, 1),
+        vec![(7, b16(&neu))],
+    ));
 }
 
 /// Das Tor: vier Koepfe zu 100, das Tor verschraenkt hinter der Abfrage.
@@ -1132,6 +1262,13 @@ fn residual_norm_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
 /// nacheinander, je Token beide Kerne; gegen `schritte_fenster`, die getorte
 /// Norm und `silu_produkt` der CPU, dazu der Zustand am Ende.
 fn zustand_spalten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    zustand_spalten_proben_art(z, f, false);
+}
+
+/// Wie oben; mit `sigmoid` der Ausgang mit Sigmoid-Tor (`myl_zustand_aus_sig`,
+/// gegen `torfaktor(z) * normiert` mit einer Rundung, wie die Laufzeit es bei
+/// `zustandstor_sigmoid` rechnet).
+fn zustand_spalten_proben_art(z: &mut Zufall, f: &mut Vec<Kernprobe>, sigmoid: bool) {
     use crate::zustandsschicht as zk;
     let zf = super::pruefung::zustandsfall();
     let (koepfe, sd, wd) = (zf.koepfe, zf.sd, zf.wd);
@@ -1176,7 +1313,7 @@ fn zustand_spalten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             z: 1,
         });
         schritte.push(Kernschritt {
-            kern: Allgemein::ZustandAus,
+            kern: if sigmoid { Allgemein::ZustandAusSig } else { Allgemein::ZustandAus },
             adressen: vec![1, basis + 5, 2, 3, 4, 5, 6, basis + 6, 7],
             zahlen: vec![
                 wd as i32,
@@ -1209,6 +1346,13 @@ fn zustand_spalten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 zwischen,
                 eps,
             );
+            if sigmoid {
+                getort.extend(tore[t][h * wd..(h + 1) * wd].iter().zip(&normiert).map(|(&g, &n)| {
+                    let fk = crate::integer_math::torfaktor(g, z_frac, &silu, silu_versatz, silu_ein, silu_aus);
+                    crate::fixed_point::clamp_i16_from_i64(crate::fixed_point::rescale_i64(i64::from(n) * fk, zwischen + silu_aus, norm_aus))
+                }));
+                continue;
+            }
             getort.extend(crate::mlp::silu_produkt(
                 &tore[t][h * wd..(h + 1) * wd],
                 &normiert,
@@ -1225,7 +1369,7 @@ fn zustand_spalten_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
     }
     ziele.push((0, ende.iter().flat_map(|s| s.werte().iter().flat_map(|w| w.to_le_bytes())).collect()));
     f.push(Kernprobe {
-        name: "Zustand in Spaltenbloecken und Ausgang".into(),
+        name: if sigmoid { "Zustand in Spaltenbloecken, Ausgang mit Sigmoid-Tor".into() } else { "Zustand in Spaltenbloecken und Ausgang".into() },
         puffer,
         schritte,
         erwartet: ziele,

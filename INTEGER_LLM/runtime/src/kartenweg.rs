@@ -40,54 +40,54 @@ use integer_llm_kernels::ressourcen::karten::{Dauermatrix, Gewichte, Wegauftrag,
 use crate::kv_cache::KVCache;
 use crate::model::{Feedforward, IntegerModel, Mischer, QTensor};
 
-const AUSRICHTUNG: usize = 256;
-const FAEDEN: u32 = 256;
+pub(crate) const AUSRICHTUNG: usize = 256;
+pub(crate) const FAEDEN: u32 = 256;
 
 /// **Ein Kartenweg besitzt die Matrizen**: Solange das gilt, legt
 /// `QTensor::auf_karte` keine eigenen an.
 pub static KARTENWEG_AKTIV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn ausgerichtet(n: usize) -> usize {
+pub(crate) fn ausgerichtet(n: usize) -> usize {
     n.div_ceil(AUSRICHTUNG) * AUSRICHTUNG
 }
 
-fn gruppen(n: usize) -> (u32, u32) {
+pub(crate) fn gruppen(n: usize) -> (u32, u32) {
     (n.div_ceil(FAEDEN as usize) as u32, 1)
 }
 
 /// **Eine Ablage**: Abschnitte hintereinander, je ausgerichtet; Adressen sind
 /// `basis + Versatz`. Gebaut wird zweimal, erst mit Basis null fuer die
 /// Groesse, dann mit der Adresse des Puffers.
-struct Ablage {
-    roh: Vec<u8>,
+pub(crate) struct Ablage {
+    pub(crate) roh: Vec<u8>,
     basis: u64,
 }
 
 impl Ablage {
-    fn neu(basis: u64) -> Self {
+    pub(crate) fn neu(basis: u64) -> Self {
         Ablage { roh: Vec::new(), basis }
     }
-    fn platz(&mut self, n: usize) -> u64 {
+    pub(crate) fn platz(&mut self, n: usize) -> u64 {
         let anfang = self.roh.len();
         self.roh.resize(anfang + ausgerichtet(n.max(1)), 0);
         self.basis + anfang as u64
     }
-    fn bytes(&mut self, b: &[u8]) -> u64 {
+    pub(crate) fn bytes(&mut self, b: &[u8]) -> u64 {
         let a = self.platz(b.len());
         let v = (a - self.basis) as usize;
         self.roh[v..v + b.len()].copy_from_slice(b);
         a
     }
-    fn i16s(&mut self, v: &[i16]) -> u64 {
+    pub(crate) fn i16s(&mut self, v: &[i16]) -> u64 {
         self.bytes(&v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())
     }
-    fn i32s(&mut self, v: &[i32]) -> u64 {
+    pub(crate) fn i32s(&mut self, v: &[i32]) -> u64 {
         self.bytes(&v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())
     }
-    fn i8s(&mut self, v: &[i8]) -> u64 {
+    pub(crate) fn i8s(&mut self, v: &[i8]) -> u64 {
         self.bytes(&v.iter().map(|&x| x as u8).collect::<Vec<u8>>())
     }
-    fn auftraege(&mut self, v: &[Wegauftrag]) -> u64 {
+    pub(crate) fn auftraege(&mut self, v: &[Wegauftrag]) -> u64 {
         let mut b = vec![0u8; v.len() * Wegauftrag::BYTES];
         for (a, ziel) in v.iter().zip(b.as_chunks_mut::<{ Wegauftrag::BYTES }>().0) {
             a.schreiben(ziel);
@@ -97,7 +97,7 @@ impl Ablage {
 }
 
 /// Ein zugeschnittenes Stueck einer Matrix im Arbeitsspeicher.
-enum Stueck {
+pub(crate) enum Stueck {
     Int8(Vec<i8>),
     Vierbit(Vec<u8>, Vec<u8>),
     Ternaer(Vec<u8>, Vec<i16>),
@@ -114,7 +114,7 @@ impl Stueck {
 }
 
 /// **Die Zeilenbereiche `bereiche` einer Matrix**, hintereinander.
-fn zeilen_von(t: &QTensor, bereiche: &[(usize, usize)]) -> Option<Stueck> {
+pub(crate) fn zeilen_von(t: &QTensor, bereiche: &[(usize, usize)]) -> Option<Stueck> {
     use integer_llm_kernels::linear::Gewichtsmatrix;
     if t.drehung.is_some() {
         return None;
@@ -167,7 +167,7 @@ fn spalten_von(t: &QTensor, s0: usize, n: usize) -> Option<Stueck> {
 }
 
 /// Die Abstaende von Zeilen je `w_shift + act - aus`, in int8.
-fn abstaende(shifts: &[u8], act: u8, aus: &dyn Fn(usize) -> u8) -> Option<Vec<i8>> {
+pub(crate) fn abstaende(shifts: &[u8], act: u8, aus: &dyn Fn(usize) -> u8) -> Option<Vec<i8>> {
     shifts
         .iter()
         .enumerate()
@@ -179,15 +179,15 @@ fn abstaende(shifts: &[u8], act: u8, aus: &dyn Fn(usize) -> u8) -> Option<Vec<i8
 /// Auftraege und Fadengruppen, dazu die Eintraege selbst (der gebuendelte
 /// Vorlauf baut aus ihnen seine Stapeltabellen).
 #[derive(Clone)]
-struct Tafel {
-    adresse: u64,
-    anzahl: usize,
-    bloecke: usize,
-    eintraege: Vec<Wegauftrag>,
+pub(crate) struct Tafel {
+    pub(crate) adresse: u64,
+    pub(crate) anzahl: usize,
+    pub(crate) bloecke: usize,
+    pub(crate) eintraege: Vec<Wegauftrag>,
 }
 
 /// Legt eine Tabelle an: x und aus je Eintrag, block0 fortlaufend.
-fn tabelle(eintraege: Vec<(Wegauftrag, u64, u64)>, a: &mut Ablage) -> Tafel {
+pub(crate) fn tabelle(eintraege: Vec<(Wegauftrag, u64, u64)>, a: &mut Ablage) -> Tafel {
     let mut block0 = 0usize;
     let liste: Vec<Wegauftrag> = eintraege
         .into_iter()
@@ -766,7 +766,7 @@ impl Kartenweg {
     /// Auftrags mit ihren Abstaenden in der Ablage. Beim ersten Durchgang
     /// (`echt` falsch) nur die Ablage, ohne Karte.
     #[allow(clippy::too_many_arguments)]
-    fn auftrag(
+    pub(crate) fn auftrag(
         a: &mut Ablage,
         karte: Wegkarte,
         matrizen: &mut Vec<Dauermatrix>,
@@ -795,7 +795,7 @@ impl Kartenweg {
     }
 
     /// Die Art einer Matrix im Sammelkern (0 int8, 1 ternaer, 2 vier Bit).
-    fn art(t: &QTensor) -> i32 {
+    pub(crate) fn art(t: &QTensor) -> i32 {
         use integer_llm_kernels::linear::Gewichtsmatrix;
         match t.matrix() {
             Gewichtsmatrix::Int8(_) => 0,

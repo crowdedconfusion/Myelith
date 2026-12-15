@@ -1,6 +1,6 @@
 [package]
 name = "myl-oberflaeche"
-version = "0.95.4"
+version = "0.96.0"
 edition = "2021"
 rust-version = "1.99"
 description = "Die grafische Oberflaeche des Clients auf Tauri: ein Gespraechsfenster, das dieselben Funktionen ruft wie die Kommandozeile."
@@ -50,6 +50,11 @@ tauri-plugin-dialog = "2"
 default = ["x11"]
 # Das Fenster auch unter X11 (Linux); ohne nur Wayland.
 x11 = ["tauri/x11"]
+# Rechenkarten (NVIDIA, AMD) ueber `myl-client`; das Installationsskript
+# schaltet sie zu, wenn es eine Karte erkennt. Ohne Karte zur Laufzeit
+# rechnet die CPU, bitgleich.
+cuda = ["myl-client/cuda"]
+rocm = ["myl-client/rocm"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

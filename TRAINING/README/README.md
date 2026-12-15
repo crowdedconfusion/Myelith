@@ -1,6 +1,6 @@
 # TRAINING: das Netzmodell fortschreiben (`myl-train`)
 
-> **Version:** 0.4.9 (`myl-train` 0.3.3)
+> **Version:** 0.4.10 (`myl-train` 0.3.3)
 > **Datum:** 2026-12-09
 > **Status:** Gebaut sind Datenprovenienz (Merkle-verankerte Korpora,
 > Beweise je Segment, Zuweisung über VRF), der Wachstumsoperator mit
@@ -94,6 +94,10 @@ von dieser Komponente kommt:
 Entsteht mit der Implementierung.
 
 ## Changelog
+
+### v0.4.10 (2026-12-15): `korpus/` heißt jetzt `material/`
+
+- **`TRAINING/korpus/` umbenannt in `TRAINING/material/`** (Wunsch des Projektinhabers): Der Ordner enthält keinen Korpus, sondern die Buchkette, die aus einem Buch Material macht (Lern- und Haltezeilen oder eine Wissensmappe); der alte Name ließ einen Datensatz erwarten. Nachgezogen in den Aufrufzeilen der Werkzeuge, in `BENCHMARKS/Training/README.md` und in den Compliance-Unterlagen (`fremdkomponenten.json`, `NOTICES.md`, Trainingsdaten, GPAI-Dokumentation, je deutsch und englisch). Die Einträge darunter nennen den Ordner mit seinem damaligen Namen. Geprüft: Selbsttests der drei Werkzeuge, `notices.py --pruefe`, `lizenztexte.py --pruefe`.
 
 ### v0.4.9 (2026-12-09): `serde` 1.0.230 (`myl-train` 0.3.3)
 

@@ -415,6 +415,73 @@ pub fn blockmittel(schluessel: &[&[i16]]) -> Vec<i16> {
         .collect()
 }
 
+// ============================================================================
+// 6. Torblock und Einspeisen, elementweise
+// ============================================================================
+//
+// ⚑ **Eine Quelle fuer CPU und Karte** (2026-12-15): Die Laufzeit rechnet den
+// Torblock und das Einspeisen ueber diese Funktionen, und die Proben der Kerne
+// `myl_strom_*` (`ressourcen/karten/kerne.cu`) messen an denselben.
+
+/// Die Sigmoid-Tafel des Modells mit ihren Skalen.
+#[derive(Clone, Copy, Debug)]
+pub struct Sigmoidtafel<'a> {
+    pub lut: &'a [i16],
+    pub versatz: i16,
+    pub ein_frac: u8,
+    pub aus_frac: u8,
+}
+
+/// **Das Mischen ueber die Stroeme im Torblock**: je Kanal `j` die Summe
+/// `sum_s sigmoid(u[s,j]) * xn[s,j]` in i64, einmal von `summe_frac` auf
+/// `aus_frac` gerundet. `u` auf `u_frac`, beide `S * h` lang.
+pub fn tor_mischen(u: &[i16], u_frac: u8, xn: &[i16], h: usize, sig: &Sigmoidtafel<'_>, summe_frac: u8, aus_frac: u8) -> Vec<i16> {
+    assert_eq!(u.len(), xn.len(), "Tor mischen: Breiten verschieden");
+    let stroeme = xn.len() / h.max(1);
+    (0..h)
+        .map(|j| {
+            let mut summe = 0i64;
+            for s in 0..stroeme {
+                let c = s * h + j;
+                let g = crate::integer_math::torfaktor(u[c], u_frac, sig.lut, sig.versatz, sig.ein_frac, sig.aus_frac);
+                summe += g * i64::from(xn[c]);
+            }
+            clamp_i16_from_i64(rescale_i64(summe, summe_frac, aus_frac))
+        })
+        .collect()
+}
+
+/// **Die Faktoren der Einspeisung**: je Strom `sigmoid(roh)`, gelesen als
+/// `2 * sigmoid` auf `sig.aus_frac - 1`. `roh` auf `roh_frac`.
+pub fn einspeisung_faktoren(roh: &[i16], roh_frac: u8, sig: &Sigmoidtafel<'_>) -> Vec<i64> {
+    roh.iter()
+        .map(|&v| {
+            let dom = crate::fixed_point::rescale(i32::from(v), roh_frac, sig.ein_frac);
+            crate::integer_math::sigmoid_nachschlagen(dom, sig.lut, sig.versatz, sig.ein_frac, sig.aus_frac)
+        })
+        .collect()
+}
+
+/// **`X[s] + t[s] * aus`, in alle Stroeme**, mit einer Rundung je Kanal: Beide
+/// Summanden exakt auf die feinste der beteiligten Skalen gehoben (nur
+/// Linksshifts), addiert und einmal auf `ziel` gebracht (Fund 31). `t` auf
+/// `t_frac`, `aus` (Breite `h`) je Kanal auf `aus_fracs`.
+pub fn einspeisen(x: &[i16], x_fracs: &[u8], t: &[i64], t_frac: u8, aus: &[i16], aus_fracs: &[u8], ziel: &[u8]) -> Vec<i16> {
+    let h = aus.len();
+    let mut neu = Vec::with_capacity(x.len());
+    for (s, &ts) in t.iter().enumerate() {
+        for j in 0..h {
+            let c = s * h + j;
+            let a_frac = t_frac + aus_fracs[j];
+            let f = x_fracs[c].max(a_frac).max(ziel[c]);
+            let a = i64::from(x[c]) << (f - x_fracs[c]);
+            let b = (ts * i64::from(aus[j])) << (f - a_frac);
+            neu.push(clamp_i16_from_i64(rescale_i64(a + b, f, ziel[c])));
+        }
+    }
+    neu
+}
+
 #[cfg(test)]
 mod proben {
     use super::*;

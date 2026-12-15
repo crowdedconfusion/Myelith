@@ -28,10 +28,10 @@
 
 use super::*;
 use integer_llm_kernels::fixed_point::{clamp_i16_from_i64, rescale, rescale_i64, rshift_round_i64};
-use integer_llm_kernels::integer_math::{sigmoid_nachschlagen, silu_zerlegt, torfaktor};
+use integer_llm_kernels::integer_math::{sigmoid_nachschlagen, silu_zerlegt};
 use integer_llm_kernels::rmsnorm::{inv_n_q20, rmsnorm_i16_mit_eps};
 use integer_llm_kernels::rope::rotate_half_split_i16;
-use integer_llm_kernels::vierstrom::{blockauswahl, blockmittel, blockwertung, vorzeichenwurzel, Abstandsfaltung, Ngrammmasse};
+use integer_llm_kernels::vierstrom::{blockauswahl, blockmittel, blockwertung, einspeisung_faktoren, tor_mischen, vorzeichenwurzel, Abstandsfaltung, Ngrammmasse};
 
 /// **Ein Torblock**: Norm je Strom, Mischen ueber die Stroeme, und (vor
 /// Mischer und Gemisch) die Faktoren, mit denen der Ausgang zurueckfliesst.
@@ -191,9 +191,9 @@ impl IntegerModel {
 
     /// **Ein Torblock**: der gemischte Eingang auf `aus_frac`, und die Faktoren
     /// je Strom auf `sigmoid_aus_frac - 1` (der Wert ist `2 * sigmoid`).
-    pub(super) fn torblock(&self, tb: &Torblock, x: &[i16]) -> (Vec<i16>, Option<Vec<i64>>) {
+    pub(crate) fn torblock(&self, tb: &Torblock, x: &[i16]) -> (Vec<i16>, Option<Vec<i64>>) {
         let vs = self.vierstrom_teile();
-        let (h, s_n, ls) = (self.hidden_size, vs.stroeme, vs.log2_stroeme());
+        let (h, ls) = (self.hidden_size, vs.log2_stroeme());
         let xn = self.norm_je_strom(x, &tb.ein_fracs, &tb.norm, tb.norm_frac);
 
         // `silu(ab(xn) / S)`: die Teilung ist eine Skala, kein Rechenschritt.
@@ -214,26 +214,13 @@ impl IntegerModel {
         let u = projektion_fuer_alle(&[&s_val], &tb.auf, tb.auf_ein_frac, tb.auf_frac).pop().expect("eine Eingabe");
 
         // Mittel ueber die Stroeme von `sigmoid(u) * xn`, in i64.
-        let mut ein = Vec::with_capacity(h);
-        for j in 0..h {
-            let mut summe = 0i64;
-            for s in 0..s_n {
-                let c = s * h + j;
-                let g = torfaktor(u[c], tb.auf_frac, &self.sigmoid_lut, self.sigmoid_versatz, self.sigmoid_ein_frac, self.sigmoid_aus_frac);
-                summe += g * i64::from(xn[c]);
-            }
-            ein.push(clamp_i16_from_i64(rescale_i64(summe, self.sigmoid_aus_frac + tb.norm_frac + ls, tb.aus_frac)));
-        }
+        let sig = self.sigmoidtafel();
+        let ein = tor_mischen(&u, tb.auf_frac, &xn, h, &sig, self.sigmoid_aus_frac + tb.norm_frac + ls, tb.aus_frac);
 
+        // `2 * sigmoid`: derselbe Tabellenwert, eine Stelle groeber gelesen.
         let faktoren = tb.einspeisung.as_ref().map(|einsp| {
             let roh = projektion_fuer_alle(&[&xn], einsp, tb.norm_frac, tb.einspeisung_frac).pop().expect("eine Eingabe");
-            roh.iter()
-                .map(|&v| {
-                    let dom = rescale(i32::from(v), tb.einspeisung_frac + ls, self.sigmoid_ein_frac);
-                    // `2 * sigmoid`: derselbe Tabellenwert, eine Stelle groeber gelesen.
-                    sigmoid_nachschlagen(dom, &self.sigmoid_lut, self.sigmoid_versatz, self.sigmoid_ein_frac, self.sigmoid_aus_frac)
-                })
-                .collect()
+            einspeisung_faktoren(&roh, tb.einspeisung_frac + ls, &sig)
         });
         (ein, faktoren)
     }
@@ -243,27 +230,26 @@ impl IntegerModel {
     /// ⚑ Beide Summanden werden exakt auf die feinste der beteiligten Skalen
     /// gehoben (nur Linksshifts), addiert und **einmal** auf die Zielskala
     /// gebracht (Fund 31: nie einzeln klemmen, dann addieren).
-    pub(super) fn einspeisen(&self, x: &[i16], x_fracs: &[u8], t: &[i64], aus: &[i16], aus_fracs: &[u8], ziel: &[u8]) -> Vec<i16> {
+    pub(crate) fn einspeisen(&self, x: &[i16], x_fracs: &[u8], t: &[i64], aus: &[i16], aus_fracs: &[u8], ziel: &[u8]) -> Vec<i16> {
         let vs = self.vierstrom_teile();
-        let h = self.hidden_size;
-        let t_frac = self.sigmoid_aus_frac - 1;
-        let mut neu = Vec::with_capacity(x.len());
-        for s in 0..vs.stroeme {
-            for j in 0..h {
-                let c = s * h + j;
-                let a_frac = t_frac + aus_fracs[j];
-                let f = x_fracs[c].max(a_frac).max(ziel[c]);
-                let a = i64::from(x[c]) << (f - x_fracs[c]);
-                let b = (t[s] * i64::from(aus[j])) << (f - a_frac);
-                neu.push(clamp_i16_from_i64(rescale_i64(a + b, f, ziel[c])));
-            }
+        assert_eq!(t.len(), vs.stroeme, "Einspeisen: ein Faktor je Strom");
+        assert_eq!(aus.len(), self.hidden_size, "Einspeisen: Ausgang der Breite H");
+        integer_llm_kernels::vierstrom::einspeisen(x, x_fracs, t, self.sigmoid_aus_frac - 1, aus, aus_fracs, ziel)
+    }
+
+    /// Die Sigmoid-Tafel des Modells mit ihren Skalen.
+    pub(crate) fn sigmoidtafel(&self) -> integer_llm_kernels::vierstrom::Sigmoidtafel<'_> {
+        integer_llm_kernels::vierstrom::Sigmoidtafel {
+            lut: &self.sigmoid_lut,
+            versatz: self.sigmoid_versatz,
+            ein_frac: self.sigmoid_ein_frac,
+            aus_frac: self.sigmoid_aus_frac,
         }
-        neu
     }
 
     /// **Der Beitrag der N-Gramm-Einbettung, schon addiert**: `X + gv +
     /// silu(faltung(norm(gv)))`, auf der Skala des folgenden Torblocks.
-    fn ngramm_addieren(&self, ne: &Ngrammeinbettung, ebene: usize, x: &[i16], token: usize, cache: &mut KVCache, ziel: &[u8]) -> Vec<i16> {
+    pub(crate) fn ngramm_addieren(&self, ne: &Ngrammeinbettung, ebene: usize, x: &[i16], token: usize, cache: &mut KVCache, ziel: &[u8]) -> Vec<i16> {
         let vs = self.vierstrom_teile();
         let (h, s_n) = (self.hidden_size, vs.stroeme);
         let breite = s_n * h;
@@ -346,21 +332,12 @@ impl IntegerModel {
         let mut aus_fracs = vec![ba.q_frac; nq];
         aus_fracs.extend(std::iter::repeat_n(ba.k_frac, d));
         let qk = projektion_pc_fuer_alle(&[ein], &ba.qk, ein_frac, &aus_fracs).pop().expect("eine Eingabe");
-        cache.index_schreiben(ebene, pos, &qk[nq..]);
+        self.blockindex_fortschreiben(ba, ebene, &qk[nq..], pos, cache);
 
         let half = self.drehbreite / 2;
         let inv_n = inv_n_q20(d);
         let n = pos + 1;
         let voll = n / r;
-        if voll > cache.index_bloecke(ebene) {
-            let b = voll - 1;
-            let roh: Vec<&[i16]> = (b * r..(b + 1) * r).map(|p| cache.index_roh(ebene, p)).collect();
-            let mittel = blockmittel(&roh);
-            let normiert = rmsnorm_i16_mit_eps(&mittel, &vec![ba.k_frac; d], &ba.k_norm.data, &ba.k_norm.shifts, &self.rsqrt_lut, cfg.rsqrt_input_shift, cfg.rsqrt_output_frac, inv_n, ba.k_norm_frac, self.norm_eps_q40);
-            let start = b * r;
-            let gedreht = rotate_half_split_i16(&normiert, &self.cos_lut[start * half..(start + 1) * half], &self.sin_lut[start * half..(start + 1) * half], cfg.rope_frac_bits);
-            cache.index_block_schreiben(ebene, b, &gedreht);
-        }
         if voll <= ba.bloecke {
             return None;
         }
@@ -379,6 +356,28 @@ impl IntegerModel {
             eprintln!("{{\"auswahl\":{positionen:?},\"pos\":{pos},\"ebene\":{ebene}}}");
         }
         Some(positionen)
+    }
+
+    /// **Der Index der Blockauswahl, fortgeschrieben**: der rohe Schluessel
+    /// `k` dieser Position (auf `k_frac`) in den Speicher und, wenn damit ein
+    /// Block voll wird, dessen verdichteter Schluessel. Auch dann, wenn noch
+    /// nicht ausgewaehlt wird (der Index muss von Anfang an stehen).
+    pub(crate) fn blockindex_fortschreiben(&self, ba: &Blockauswahl, ebene: usize, k: &[i16], pos: usize, cache: &mut KVCache) {
+        let cfg = &self.config;
+        let (d, r) = (ba.kopf_dim, ba.verdichtung);
+        cache.index_schreiben(ebene, pos, k);
+        let half = self.drehbreite / 2;
+        let inv_n = inv_n_q20(d);
+        let voll = (pos + 1) / r;
+        if voll > cache.index_bloecke(ebene) {
+            let b = voll - 1;
+            let roh: Vec<&[i16]> = (b * r..(b + 1) * r).map(|p| cache.index_roh(ebene, p)).collect();
+            let mittel = blockmittel(&roh);
+            let normiert = rmsnorm_i16_mit_eps(&mittel, &vec![ba.k_frac; d], &ba.k_norm.data, &ba.k_norm.shifts, &self.rsqrt_lut, cfg.rsqrt_input_shift, cfg.rsqrt_output_frac, inv_n, ba.k_norm_frac, self.norm_eps_q40);
+            let start = b * r;
+            let gedreht = rotate_half_split_i16(&normiert, &self.cos_lut[start * half..(start + 1) * half], &self.sin_lut[start * half..(start + 1) * half], cfg.rope_frac_bits);
+            cache.index_block_schreiben(ebene, b, &gedreht);
+        }
     }
 
     /// **Der Mischer einer Ebene dieser Bauart**: Achtsamkeit (mit
@@ -480,6 +479,26 @@ impl IntegerModel {
     /// **Ein Token durch alle Ebenen und den Schlussblock**: der gemischte
     /// Eingang des Kopfes, auf `final_norm_frac`.
     pub(super) fn vierstrom_durch(&self, token: usize, pos: usize, cache: &mut KVCache) -> Vec<i16> {
+        // ⚑ **Zuerst der Stromweg** (12.104 R7): der ganze Token auf den
+        //   Karten. Geht er nicht, verteilt der Ressourcenverteiler die
+        //   Matrizen (Matrixweg); laesst er einen Token aus (ab der Laenge der
+        //   Blockauswahl), rechnet dieser auf der CPU.
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            match self.stromweg.get_or_init(|| crate::stromweg::Stromweg::bauen(self)) {
+                Some(weg) => {
+                    if let Some(ein) = weg.token(self, token, pos, cache) {
+                        return ein;
+                    }
+                }
+                None => {
+                    self.kartenweg.get_or_init(|| {
+                        crate::verteilung::verteilen(self);
+                        None
+                    });
+                }
+            }
+        }
         self.vierstrom_durch_mit(token, pos, cache, None)
     }
 

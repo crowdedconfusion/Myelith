@@ -53,10 +53,10 @@ dort ausgeschlossen; das Werkzeug wird versioniert, der Buchtext nie.
 Aufruf:
 
 ```text
-python3 TRAINING/korpus/buchkorpus.py <datei-oder-ordner> ... --name <kennung>
+python3 TRAINING/material/buchkorpus.py <datei-oder-ordner> ... --name <kennung>
        [--halte-anteil 0.1] [--zeilen-token 256] [--mindest-token 12]
        [--tokenizer <artefaktordner>] [--mit-code] [--ausgabe <ordner>]
-python3 TRAINING/korpus/buchkorpus.py --selbsttest
+python3 TRAINING/material/buchkorpus.py --selbsttest
 ```
 """
 

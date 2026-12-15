@@ -68,6 +68,11 @@ pub enum Wegkern {
     AchtungExp,
     AchtungPv,
     AchtungSumme,
+    /// Die Bauart mit vier Stroemen (`myl_strom_*`, `myl_zustand_aus_sig`).
+    StromSilu,
+    StromTor,
+    StromEinspeisen,
+    ZustandAusSig,
 }
 
 impl Wegkern {
@@ -117,6 +122,10 @@ impl Wegkern {
             Wegkern::AchtungExp => A::AchtungExp,
             Wegkern::AchtungPv => A::AchtungPv,
             Wegkern::AchtungSumme => A::AchtungSumme,
+            Wegkern::StromSilu => A::StromSilu,
+            Wegkern::StromTor => A::StromTor,
+            Wegkern::StromEinspeisen => A::StromEinspeisen,
+            Wegkern::ZustandAusSig => A::ZustandAusSig,
         }
     }
 }
@@ -125,6 +134,20 @@ impl Wegkern {
 #[derive(Clone, Copy)]
 pub struct Wegkarte {
     pub(super) karte: &'static treiber::Karte,
+}
+
+/// Der Steckbrief einer Karte ([`Wegkarte::steckbrief`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Steckbrief {
+    pub nummer: i32,
+    pub name: String,
+    pub pci: String,
+    pub architektur: String,
+    /// Speicher der Karte in Byte: ganz (beim Oeffnen gemessen) und frei
+    /// (jetzt gemessen; ⚠️ nimmt die Sperre der Karte, also nicht unter ihr
+    /// aufrufen).
+    pub speicher_ganz: usize,
+    pub speicher_frei: usize,
 }
 
 impl std::fmt::Debug for Wegkarte {
@@ -212,6 +235,13 @@ impl Wegkarte {
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.ereignis_anlegen()
+    }
+
+    /// Der Wirt wartet, bis `e` erreicht ist (nicht die ganze Karte).
+    pub fn ereignis_abwarten(&self, e: usize) -> Result<(), String> {
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        self.karte.ereignis_abwarten(e)
     }
 
     /// Setzt das Ereignis `e` (dieser Karte) in den Strom `strom` (0: der
@@ -407,6 +437,19 @@ impl Wegkarte {
     /// Hat `kern` eine Huelle in z?
     pub fn hat_z(kern: Wegkern) -> bool {
         kern.allgemein().z().is_some()
+    }
+
+    /// **Was die Karte ist** (Ressourcenverteiler, 2026-12-14): Nummer,
+    /// Name, PCI-Adresse, Architektur, Speicher ganz und frei beim Oeffnen.
+    pub fn steckbrief(&self) -> Steckbrief {
+        Steckbrief {
+            nummer: self.karte.nummer,
+            name: self.karte.name.clone(),
+            pci: self.karte.pci.clone(),
+            architektur: self.karte.architektur.clone(),
+            speicher_ganz: self.karte.speicher.1,
+            speicher_frei: self.karte.speicher_jetzt().0,
+        }
     }
 
     /// Alle Karten, die rechnen duerfen.
@@ -629,5 +672,32 @@ impl super::Dauermatrix {
     /// Die Karte, auf der die Matrix liegt.
     pub fn wegkarte(&self) -> Wegkarte {
         Wegkarte { karte: self.karte }
+    }
+
+    /// **Legt andere Gewichte derselben Form in diesen Platz** (Tausch der
+    /// Experten im Betrieb): dieselbe Art, dieselben Masse und Byte, sonst ein
+    /// Fehler und nichts geschrieben. Wartet, bis die Kopie auf der Karte
+    /// ist.
+    ///
+    /// ⚠️ Der Aufrufer verbuergt, dass gerade kein Kern diesen Platz liest.
+    pub fn ueberschreiben(&self, w: super::Gewichte<'_>, zeilen: usize, spalten: usize) -> Result<(), String> {
+        if zeilen != self.zeilen || spalten != self.spalten {
+            return Err(format!("{zeilen} x {spalten} passt nicht in {} x {}", self.zeilen, self.spalten));
+        }
+        let teile: Vec<(super::treiber::Zeiger, &[u8])> = match (&self.art, w) {
+            (super::Dauerart::Int8 { w: z }, super::Gewichte::Int8(g)) => vec![(*z, super::bytes_i8(g))],
+            (super::Dauerart::Vierbit { codes, gitter }, super::Gewichte::Vierbit { codes: c, gitter: g }) => vec![(*codes, c), (*gitter, g)],
+            _ => return Err("die Art der Gewichte passt nicht zum Platz".into()),
+        };
+        let bytes: usize = teile.iter().map(|(_, d)| d.len()).sum();
+        if bytes != self.bytes {
+            return Err(format!("{bytes} Byte passen nicht in {}", self.bytes));
+        }
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        for (z, d) in teile {
+            self.karte.hoch(z, d)?;
+        }
+        Ok(())
     }
 }

@@ -33,8 +33,8 @@ arbeiten. Zwei Dinge machen sie besser, und beide sind freiwillig:
 | `tokenizers` | Token **zählen** statt schätzen | Es wird geschätzt, und der Bericht sagt es |
 
 ```bash
-sh TRAINING/korpus/einrichten.sh        # legt .venv an, ohne Netz
-python3 TRAINING/korpus/umgebung.py     # sagt, was hier geht
+sh TRAINING/material/einrichten.sh        # legt .venv an, ohne Netz
+python3 TRAINING/material/umgebung.py     # sagt, was hier geht
 ```
 
 ⛔️ **Das Einrichten läuft ohne Netz**, und das ist der Sinn: Die Räder
@@ -210,9 +210,9 @@ gegengeprobt**, also einmal absichtlich gebrochen worden, um zu sehen,
 dass die Prüfung anschlägt.
 
 ```bash
-python3 TRAINING/korpus/buch_zu_md.py --selbsttest
-python3 TRAINING/korpus/buchkorpus.py --selbsttest
-python3 TRAINING/korpus/md_zu_mappe.py --selbsttest
+python3 TRAINING/material/buch_zu_md.py --selbsttest
+python3 TRAINING/material/buchkorpus.py --selbsttest
+python3 TRAINING/material/md_zu_mappe.py --selbsttest
 ```
 
 ⚠️ **Was herauskommt, wird nicht versioniert.** `datasets/` schließt sich

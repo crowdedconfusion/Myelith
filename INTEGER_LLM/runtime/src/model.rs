@@ -509,6 +509,12 @@ impl QTensor {
         if crate::kartenweg::KARTENWEG_AKTIV.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
+        // ⚑ Lebt der Stromweg, gehoeren ihm die Karten: keine neue Ablage,
+        //   eine schon gelegte (die N-Gramm-Einbettung) bleibt.
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        if crate::stromweg::STROMWEG_AKTIV.load(std::sync::atomic::Ordering::Relaxed) && self.karte.0.get().is_none() {
+            return None;
+        }
         let aus_der_datei = match &*self.data {
             Gewichtsdaten::Abbild(_) => true,
             Gewichtsdaten::Ternaer(t) => matches!(t.muster, Gewichtsdaten::Abbild(_)),
@@ -538,6 +544,47 @@ impl QTensor {
             })
             .as_ref()?;
         gebunden.upgrade().is_some_and(|d| std::sync::Arc::ptr_eq(&d, &self.data)).then_some(matrix)
+    }
+
+    /// **Legt fest, wo diese Matrix rechnet** (Ressourcenverteiler, 12.104,
+    /// 2026-12-14): `Some(karte)` dauerhaft auf diese Karte, `None` auf der
+    /// CPU. Wirkt nur vor dem ersten Gebrauch (danach bleibt es, wie es ist)
+    /// und nur fuer Gewichte, die auch `auf_karte` legen wuerde. Rueckgabe:
+    /// liegt sie jetzt auf einer Karte?
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub fn ort_festlegen(&self, ziel: Option<&integer_llm_kernels::ressourcen::karten::Wegkarte>) -> bool {
+        use integer_llm_kernels::ressourcen::karten::{Dauermatrix, Gewichte};
+        if self.shape.len() != 2 || crate::kartenweg::KARTENWEG_AKTIV.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let aus_der_datei = match &*self.data {
+            Gewichtsdaten::Abbild(_) => true,
+            Gewichtsdaten::Ternaer(t) => matches!(t.muster, Gewichtsdaten::Abbild(_)),
+            Gewichtsdaten::Vierbit(v) => matches!(v.codes, Gewichtsdaten::Abbild(_)),
+            Gewichtsdaten::Speicher(_) | Gewichtsdaten::Fehlt => false,
+        };
+        if !aus_der_datei {
+            return false;
+        }
+        self.karte
+            .0
+            .get_or_init(|| {
+                let karte = ziel?;
+                let (zeilen, spalten) = (self.shape[0], self.shape[1]);
+                let w = match self.matrix() {
+                    integer_llm_kernels::linear::Gewichtsmatrix::Int8(w) => Gewichte::Int8(w),
+                    integer_llm_kernels::linear::Gewichtsmatrix::Ternaer(t) => Gewichte::Ternaer { muster: t.muster(), betraege: t.betraege() },
+                    integer_llm_kernels::linear::Gewichtsmatrix::Vierbit(v) => Gewichte::Vierbit { codes: v.codes(), gitter: v.gitter() },
+                };
+                match Dauermatrix::anlegen_auf(w, zeilen, spalten, karte) {
+                    Ok(m) => Some((std::sync::Arc::downgrade(&self.data), m)),
+                    Err(e) => {
+                        eprintln!("⚠️ Verteiler: eine Matrix ({zeilen} x {spalten}) bleibt auf der CPU: {e}");
+                        None
+                    }
+                }
+            })
+            .is_some()
     }
 
     /// Aus Bytes im Heap. Für Tests und für kleine Tensoren.
@@ -921,6 +968,13 @@ impl IntegerModel {
         self.vorladen.store(breite, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// **Gibt vor, wie oft jeder Experte gebraucht wird** (siehe
+    /// [`IntegerModel::gebrauch`]), einmal und vor dem ersten Gebrauch; danach
+    /// ist der Plan gemacht. Rueckgabe: ob die Vorgabe angenommen wurde.
+    pub fn gebrauch_vorgeben(&self, zaehler: Vec<Vec<u32>>) -> bool {
+        self.gebrauch.set(zaehler).is_ok()
+    }
+
     /// **Die Wahl aller Gemischebenen seit dem letzten Abholen**, als
     /// `(Ebene, Zaehler je Experte)`, und dabei auf null; dichte Ebenen
     /// fehlen.
@@ -1298,6 +1352,12 @@ pub struct IntegerModel {
     /// jedes Modell. ⚠️ Gemessen ohne verlaesslichen Gewinn, deshalb setzt
     /// es heute nur eine Messung ([`IntegerModel::vorladen_setzen`]).
     pub vorladen: std::sync::atomic::AtomicUsize,
+    /// **Wie oft jeder Experte gebraucht wird**, als Zaehlung je Ebene
+    /// (`[layer_idx][experte]`), vorgegeben aus dem Expertenprofil dieser
+    /// Maschine ([`IntegerModel::gebrauch_vorgeben`]). Der Ressourcenverteiler
+    /// legt danach die haeufigen Experten zuerst auf die Karten. Leer heisst:
+    /// alle gleich haeufig. An keiner Zahl der Rechnung aendert es etwas.
+    pub gebrauch: std::sync::OnceLock<Vec<Vec<u32>>>,
     /// **Die Masse und Tabellen der rekurrenten Ebenen**, oder `None`
     /// bei einem Modell ohne solche.
     pub zustandsmasse: Option<Zustandsmasse>,
@@ -1334,6 +1394,10 @@ pub struct IntegerModel {
     /// `None`, wenn das Modell ihn nicht gehen kann.
     #[cfg(any(feature = "cuda", feature = "rocm"))]
     pub kartenweg: std::sync::OnceLock<Option<crate::kartenweg::Kartenweg>>,
+    /// **Der Stromweg** (Bauart mit vier Stroemen auf den Karten, 12.104 R7),
+    /// einmal beim ersten Token gebaut; `None`, wenn er nicht geht.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub stromweg: std::sync::OnceLock<Option<crate::stromweg::Stromweg>>,
     pub vierstrom: Option<Box<vierstrom::Vierstrom>>,
 }
 
@@ -1499,7 +1563,7 @@ impl IntegerModel {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         let auf_der_karte = self
             .kartenweg
-            .get_or_init(|| crate::kartenweg::Kartenweg::bauen(self))
+            .get_or_init(|| self.weg_oder_plan())
             .as_ref()
             .and_then(|weg| weg.token(self, &self.embed_token(token_id), pos, cache, self.wegkopf()));
         #[cfg(not(any(feature = "cuda", feature = "rocm")))]
@@ -1876,7 +1940,7 @@ impl IntegerModel {
         let mut zustaende: Vec<Vec<i16>> = Vec::with_capacity(token_ids.len());
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         if nach_ebene.is_none() && std::env::var("MYL_KARTENWEG_VORLAUF").map_or(true, |v| v.trim() != "0") {
-            if let Some(weg) = self.kartenweg.get_or_init(|| crate::kartenweg::Kartenweg::bauen(self)).as_ref() {
+            if let Some(weg) = self.kartenweg.get_or_init(|| self.weg_oder_plan()).as_ref() {
                 let eingebettet: Vec<Vec<i16>> = token_ids.iter().map(|&t| self.embed_token(t)).collect();
                 if let Some(z) = weg.vorlauf(self, &eingebettet, pos_start, cache) {
                     return z;
@@ -2396,6 +2460,107 @@ impl IntegerModel {
     /// 2026-12-13), statt jede erst bei ihrem ersten Gebrauch. Sonst laedt
     /// ein Experte mitten im Decode hoch, wenn er das erste Mal gewaehlt wird.
     /// Rueckgabe: `(auf einer Karte, alle)`. Ohne Karte geschieht nichts.
+    ///
+    /// **Alle Gewichtsmatrizen mit ihrem Bedarf** fuer den Ressourcenverteiler
+    /// (`verteilung.rs`): Bytes, Gebrauch je Token als Bruch, Gruppe (die drei
+    /// Matrizen eines Experten liegen zusammen). Die Tabelle der
+    /// N-Gramm-Einbettung fehlt: Sie wird nachgeschlagen, nicht multipliziert.
+    pub fn matrizen_bedarf(&self) -> Vec<(&QTensor, crate::verteilung::Bedarf)> {
+        use crate::verteilung::{Bedarf, Rolle};
+        let mut aus: Vec<(&QTensor, Bedarf)> = Vec::new();
+        let mut gruppe = 0usize;
+        fn dazu<'a>(aus: &mut Vec<(&'a QTensor, Bedarf)>, t: &'a QTensor, ebene: usize, rolle: Rolle, gruppe: usize, z: u64, n: u64) {
+            aus.push((t, Bedarf { ebene, rolle, gruppe, bytes: t.data.bytes() as u64, zaehler: z, nenner: n }));
+        }
+        for (i, l) in self.layers.iter().enumerate() {
+            gruppe += 1;
+            match &l.mischer {
+                Mischer::Achtsamkeit(a) => {
+                    for t in [&a.q_proj, &a.k_proj, &a.v_proj, &a.o_proj] {
+                        dazu(&mut aus, t, i, Rolle::Achtsamkeit, gruppe, 1, 1);
+                    }
+                }
+                Mischer::Zustand(z) => {
+                    for t in [&z.in_proj_qkv, &z.in_proj_z, &z.in_proj_b, &z.in_proj_a, &z.out_proj] {
+                        dazu(&mut aus, t, i, Rolle::Zustand, gruppe, 1, 1);
+                    }
+                }
+            }
+            match &l.ffn {
+                Feedforward::Dense(m) => {
+                    gruppe += 1;
+                    for t in [&m.gate_proj, &m.up_proj, &m.down_proj] {
+                        dazu(&mut aus, t, i, Rolle::Dicht, gruppe, 1, 1);
+                    }
+                }
+                Feedforward::Moe(moe) => {
+                    gruppe += 1;
+                    dazu(&mut aus, &moe.router, i, Rolle::Router, gruppe, 1, 1);
+                    if let Some(g) = &moe.geteilter_experte {
+                        gruppe += 1;
+                        for t in [&g.mlp.gate_proj, &g.mlp.up_proj, &g.mlp.down_proj] {
+                            dazu(&mut aus, t, i, Rolle::GeteilterExperte, gruppe, 1, 1);
+                        }
+                    }
+                    // ⚑ Gebrauch je Token: `(c + 1) * top_k / (S + n)` mit
+                    //   der Zaehlung `c` des Experten aus dem Profil und `S`
+                    //   ihrer Summe. Die Eins glaettet: Kein Experte faellt
+                    //   auf null, und ohne Profil (alle `c` null) ist es
+                    //   genau `top_k / n`, alle gleich.
+                    let n = moe.experts.len() as u64;
+                    let zaehlung = self
+                        .gebrauch
+                        .get()
+                        .and_then(|g| g.get(l.layer_idx))
+                        .filter(|z| z.len() == moe.experts.len());
+                    let summe: u64 = zaehlung.map_or(0, |z| z.iter().map(|&c| u64::from(c)).sum());
+                    for (k, e) in moe.experts.iter().enumerate() {
+                        gruppe += 1;
+                        let c = zaehlung.map_or(0, |z| u64::from(z[k]));
+                        for t in [&e.gate_proj, &e.up_proj, &e.down_proj] {
+                            dazu(&mut aus, t, i, Rolle::Experte, gruppe, (c + 1) * moe.top_k as u64, (summe + n).max(1));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(v) = &self.vierstrom {
+            for (i, e) in v.ebenen.iter().enumerate() {
+                gruppe += 1;
+                let mut kleine: Vec<&QTensor> = vec![&e.vor_mischer.ab, &e.vor_mischer.auf, &e.vor_gemisch.ab, &e.vor_gemisch.auf];
+                kleine.extend(e.vor_mischer.einspeisung.iter().chain(e.vor_gemisch.einspeisung.iter()));
+                if let Some(n) = &e.ngramm {
+                    kleine.extend([&n.schluessel, &n.wert]);
+                }
+                if let Some(b) = &e.blockauswahl {
+                    kleine.push(&b.qk);
+                }
+                for t in kleine {
+                    dazu(&mut aus, t, i, Rolle::Strom, gruppe, 1, 1);
+                }
+            }
+        }
+        aus
+    }
+
+    /// Bytes, die der Kopf in int16 auf der ersten Karte belegt (sein Platz
+    /// gehoert nicht dem Verteiler).
+    pub fn kopf_bytes_auf_karte(&self) -> u64 {
+        self.lm_head_int16.as_ref().map_or(0, |k| k.shape.iter().product::<usize>() as u64 * 2)
+    }
+
+    /// **Der Kartenweg, oder sonst der Plan** (12.104): Entsteht kein
+    /// Kartenweg, verteilt der Ressourcenverteiler die Matrizen, einmal je
+    /// Modell und vor dem ersten Gebrauch.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    fn weg_oder_plan(&self) -> Option<crate::kartenweg::Kartenweg> {
+        let weg = crate::kartenweg::Kartenweg::bauen(self);
+        if weg.is_none() {
+            crate::verteilung::verteilen(self);
+        }
+        weg
+    }
+
     pub fn alle_auf_karten(&self) -> (usize, usize) {
         let mut matrizen: Vec<&QTensor> = Vec::new();
         for l in &self.layers {
@@ -2439,7 +2604,7 @@ impl IntegerModel {
     pub fn kartenweg_bereit(&self) -> bool {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
-            self.kartenweg.get_or_init(|| crate::kartenweg::Kartenweg::bauen(self)).is_some()
+            self.kartenweg.get_or_init(|| self.weg_oder_plan()).is_some()
         }
         #[cfg(not(any(feature = "cuda", feature = "rocm")))]
         {

@@ -47,7 +47,15 @@ Gewichte, dafür sind sie zu gross. Wie eines dazukommt, steht unter
 | `--in-der-shell` (nur Nix) | | nicht in `nix develop` wechseln, sondern die vorhandene Werkzeugkette nehmen |
 | `--ohne-fenster` (nur Linux) | | alles bauen ausser dem Fenster |
 | `--nix` (nur Linux) | | die Nix-Umgebung nehmen, auch ausserhalb von NixOS |
+| `--ohne-karten` (nur Linux) | | ohne CUDA und ROCm bauen, auch wenn eine Karte da ist |
 | | `-Ziel <ordner>` | anderer Zielordner als `%LOCALAPPDATA%\Programs\Myelith` |
+
+⚑ **Rechenkarten (Linux):** Erkennt das Skript eine Karte von NVIDIA
+(`nvidia-smi`) oder AMD (`/dev/kfd` und `rocminfo`), baut es jedes
+Programm, das es kann, mit `cuda` bzw. `rocm`. Den Treiber und den
+Übersetzer der Kerne lädt das Programm erst zur Laufzeit; fehlen sie oder
+besteht die Karte ihre Selbstprüfung nicht, rechnet es auf der CPU, Bit für
+Bit dasselbe.
 
 `--ohne-netz` (macOS) gibt es noch, es ist aber **nicht mehr nötig**:
 Liegt der Vorrat im Klon, baut das Skript von sich aus ohne Netz.

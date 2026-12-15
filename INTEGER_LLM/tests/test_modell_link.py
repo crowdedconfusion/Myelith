@@ -52,6 +52,43 @@ SCHLECHT = [
 ]
 
 
+def wiederaufnahme_pruefen() -> int:
+    """Ein abgebrochener Bau setzt nur ueber seinem eigenen, kalibrierten und
+    nirgends eingetragenen int8 fort (`modell_bauen.wiederaufnahme`)."""
+    import json
+    import os
+    import tempfile
+    from pathlib import Path
+    fehler = 0
+    alt = (mb.ARTEFAKTE, mb.KATALOG_LOKAL)
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
+        mb.ARTEFAKTE = Path(d) / "artifacts"
+        mb.KATALOG_LOKAL = Path(d) / "KATALOG.lokal.json"
+        try:
+            (mb.ARTEFAKTE / "probe-1b-int8").mkdir(parents=True)
+            faelle = [("ohne theta_v", False)]
+            ergebnis = [mb.wiederaufnahme("probe-1b-int4", "probe-1b-int8", True)]
+            (mb.ARTEFAKTE / "probe-1b-int8" / "theta_v.json").write_text("{}")
+            faelle.append(("kalibriert, Ziel fehlt", True))
+            ergebnis.append(mb.wiederaufnahme("probe-1b-int4", "probe-1b-int8", True))
+            (mb.ARTEFAKTE / "probe-1b-int4").mkdir()
+            faelle.append(("Ziel schon da", False))
+            ergebnis.append(mb.wiederaufnahme("probe-1b-int4", "probe-1b-int8", True))
+            mb.KATALOG_LOKAL.write_text(json.dumps({"probe-1b-int8": {}}))
+            faelle.append(("int8 eingetragen, ohne vier Bit", False))
+            ergebnis.append(mb.wiederaufnahme("probe-1b-int8", "probe-1b-int8", False))
+            (mb.ARTEFAKTE / "probe-1b-int4").rmdir()
+            faelle.append(("int8 eingetragen, vier Bit fehlt", True))
+            ergebnis.append(mb.wiederaufnahme("probe-1b-int4", "probe-1b-int8", True))
+        finally:
+            mb.ARTEFAKTE, mb.KATALOG_LOKAL = alt
+    for (fall, soll), ist in zip(faelle, ergebnis, strict=True):
+        if ist != soll:
+            print(f"[modell_link] FEHLER: Wiederaufnahme {fall}: {ist}, erwartet {soll}")
+            fehler += 1
+    return fehler
+
+
 def main() -> int:
     fehler = 0
     for link, soll in GUT.items():
@@ -70,6 +107,7 @@ def main() -> int:
             fehler += 1
         except SystemExit:
             pass
+    fehler += wiederaufnahme_pruefen()
     if fehler:
         print(f"[modell_link] FEHLGESCHLAGEN ({fehler})")
         return 1

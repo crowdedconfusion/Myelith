@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.98.0"
+version = "0.99.0"
 dependencies = [
  "itertools 0.13.0",
  "objc2",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-runtime"
-version = "0.112.0"
+version = "0.113.0"
 dependencies = [
  "integer-llm-kernels",
  "libc",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "myl-client"
-version = "0.152.1"
+version = "0.153.0"
 dependencies = [
  "aes",
  "borsh",

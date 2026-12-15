@@ -65,6 +65,10 @@ pub struct KVCache {
     /// verwirft ihn.
     #[cfg(any(feature = "cuda", feature = "rocm"))]
     pub(crate) spiegel: Option<crate::kartenweg::KvSpiegel>,
+    /// Der Spiegel des Stromwegs (Bauart mit vier Stroemen); verworfen wie
+    /// `spiegel`.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) stromspiegel: Option<crate::stromweg::Stromspiegel>,
 }
 
 impl KVCache {
@@ -95,6 +99,8 @@ impl KVCache {
             durch: 0,
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             spiegel: None,
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            stromspiegel: None,
         }
     }
 
@@ -221,6 +227,7 @@ impl KVCache {
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             {
                 self.spiegel = None;
+                self.stromspiegel = None;
             }
             self.k[fach][pos * bk..(pos + 1) * bk].copy_from_slice(key);
             self.v[fach][pos * bv..(pos + 1) * bv].copy_from_slice(value);
@@ -283,6 +290,7 @@ impl KVCache {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             self.spiegel = None;
+            self.stromspiegel = None;
         }
         let wirklich = if self.zustand.is_some() && laenge > 0 {
             0
@@ -328,6 +336,7 @@ impl KVCache {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             self.spiegel = None;
+            self.stromspiegel = None;
         }
         match self.zustand.as_mut() {
             Some(z) => z.clone_from(zustand),
@@ -409,6 +418,7 @@ impl KVCache {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             self.spiegel = None;
+            self.stromspiegel = None;
         }
         let fach = self.fach(layer, head);
         let (bk, bv) = (self.breite_k, self.breite_v);

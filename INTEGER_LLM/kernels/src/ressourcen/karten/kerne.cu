@@ -2152,6 +2152,65 @@ MYL_GERAET myl_i64 silu_zerlegt_k(myl_i64 x, int x_frac, const myl_i16* lut, int
     return (myl_i64)wert;
 }
 
+// ⚑ **Die Kerne der Bauart mit vier Stroemen** (2026-12-15, Stromweg). Jeder
+// bildet eine Funktion aus `integer_llm_kernels::vierstrom` (bzw. den Teil des
+// Torblocks, der sie aufruft) nach und ist an ihr gemessen
+// (`kartenweg_proben.rs`).
+
+// `silu(ab / S)` im Torblock: aus[i] = klemmen(silu_zerlegt(d[i], ein_frac) auf
+// aus_frac).
+MYL_KERN void myl_strom_silu(const myl_i16* d, const myl_i16* lut, myl_i16* aus, int n, int ein_frac, int laenge,
+                             int versatz, int sig_ein, int sig_aus, int aus_frac) {
+    const int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= n) {
+        return;
+    }
+    aus[i] = klemmen16(silu_zerlegt_k((myl_i64)d[i], ein_frac, lut, laenge, versatz, sig_ein, sig_aus, aus_frac));
+}
+
+// `vierstrom::tor_mischen`: je Kanal j die Summe ueber die Stroeme von
+// `torfaktor(u[s h + j]) * xn[s h + j]` in int64, einmal von summe_frac auf
+// aus_frac gerundet.
+MYL_KERN void myl_strom_tor(const myl_i16* u, const myl_i16* xn, const myl_i16* lut, myl_i16* ein, int h, int stroeme,
+                            int u_frac, int laenge, int versatz, int sig_ein, int sig_aus, int summe_frac,
+                            int aus_frac) {
+    const int j = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    if (j >= h) {
+        return;
+    }
+    myl_i64 summe = 0;
+    for (int s = 0; s < stroeme; s++) {
+        const myl_i64 c = (myl_i64)s * h + j;
+        const myl_i64 g = sigmoid_nach(rescale32((myl_i32)u[c], u_frac, sig_ein), lut, laenge, versatz, sig_aus);
+        summe += g * (myl_i64)xn[c];
+    }
+    ein[j] = klemmen16(rescale64(summe, summe_frac, aus_frac));
+}
+
+// `vierstrom::einspeisung_faktoren` und `vierstrom::einspeisen` in einem: die
+// Faktoren t[s] = sigmoid(t_roh[s]) (gelesen auf sig_aus - 1), dann je Kanal c
+// = s h + j beide Summanden exakt auf die feinste Skala gehoben, addiert und
+// einmal auf ziel[c] gerundet. Die Linksschiebungen wie in Rust mit Umlauf.
+MYL_KERN void myl_strom_einspeisen(const myl_i16* x, const myl_u8* x_fracs, const myl_i16* t_roh, const myl_i16* aus,
+                                   const myl_u8* aus_fracs, const myl_u8* ziel, const myl_i16* lut, myl_i16* neu,
+                                   int h, int stroeme, int t_roh_frac, int laenge, int versatz, int sig_ein,
+                                   int sig_aus) {
+    const int c = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    if (c >= h * stroeme) {
+        return;
+    }
+    const int s = c / h;
+    const int j = c - s * h;
+    const myl_i64 t = sigmoid_nach(rescale32((myl_i32)t_roh[s], t_roh_frac, sig_ein), lut, laenge, versatz, sig_aus);
+    const int a_frac = sig_aus - 1 + (int)aus_fracs[j];
+    int f = (int)x_fracs[c];
+    f = a_frac > f ? a_frac : f;
+    f = (int)ziel[c] > f ? (int)ziel[c] : f;
+    const myl_i64 a = (myl_i64)((myl_u64)(myl_i64)x[c] << (f - (int)x_fracs[c]));
+    const myl_i64 b = (myl_i64)((myl_u64)(t * (myl_i64)aus[j]) << (f - a_frac));
+    neu[c] = klemmen16(rescale64(a + b, f, (int)ziel[c]));
+}
+
 // Ein Schritt der Faltung je Kanal (`faltung::kanal_schritt`): Fenster mit
 // drei Werten je Kanal auf der Karte, Gewichte vier je Kanal.
 // Ein Kanal der Faltung: rechnet den Ausgang und schiebt das Fenster.
@@ -4905,7 +4964,8 @@ MYL_KERN void MYL_GRENZEN(32 * ZS_FOLGE_WARPS, 7) myl_zustand_spalten_folge(cons
 MYL_GERAET void myl_zustand_aus_rumpf(const myl_u64* akkus, const myl_i16* z, const myl_i8* gamma, const myl_u8* gs,
                               const myl_i16* rsqrt, const myl_i16* silu_lut, const myl_i32* skalen, myl_i16* aus,
                               myl_i32* fracs, int wd, int max_schieb, int rsqrt_laenge, int lut_ein, int lut_aus,
-                              int inv_n, int eps, int silu_laenge, int silu_ein, int silu_versatz, int silu_aus) {
+                              int inv_n, int eps, int silu_laenge, int silu_ein, int silu_versatz, int silu_aus,
+                              int sigmoid) {
     __shared__ myl_u64 hoch[KW_HOECHSTENS];
     __shared__ myl_u64 tief[KW_HOECHSTENS];
     __shared__ int ablage[KW_HOECHSTENS];
@@ -4963,7 +5023,10 @@ MYL_GERAET void myl_zustand_aus_rumpf(const myl_u64* akkus, const myl_i16* z, co
     __syncthreads();
     if (f < wd) {
         const myl_i32 dom = rescale32((myl_i32)z[(myl_i64)h * wd + f], skalen[0], silu_ein);
-        const myl_i64 akt = silu_nach(dom, silu_lut, silu_laenge, silu_versatz, silu_ein, silu_aus);
+        // Mit `sigmoid` (Bauart mit vier Stroemen) `torfaktor(z) * normiert`:
+        // dieselbe Form, die Tafel und ihre Skalen sind die der Sigmoid.
+        const myl_i64 akt = sigmoid ? sigmoid_nach(dom, silu_lut, silu_laenge, silu_versatz, silu_aus)
+                                    : silu_nach(dom, silu_lut, silu_laenge, silu_versatz, silu_ein, silu_aus);
         aus[(myl_i64)h * wd + f] = klemmen16(rescale64(akt * (myl_i64)normiert[f], silu_aus + skalen[1], skalen[2]));
     }
 }
@@ -4973,7 +5036,18 @@ MYL_KERN void myl_zustand_aus(const myl_u64* akkus, const myl_i16* z, const myl_
                               myl_i32* fracs, int wd, int max_schieb, int rsqrt_laenge, int lut_ein, int lut_aus,
                               int inv_n, int eps, int silu_laenge, int silu_ein, int silu_versatz, int silu_aus) {
     myl_zustand_aus_rumpf(akkus, z, gamma, gs, rsqrt, silu_lut, skalen, aus, fracs, wd, max_schieb, rsqrt_laenge,
-                          lut_ein, lut_aus, inv_n, eps, silu_laenge, silu_ein, silu_versatz, silu_aus);
+                          lut_ein, lut_aus, inv_n, eps, silu_laenge, silu_ein, silu_versatz, silu_aus, 0);
+}
+
+// Wie `myl_zustand_aus`, das Tor `sigmoid(z) * normiert` statt
+// `silu(z) * normiert` (Merkmal `zustandstor_sigmoid`); die Argumente `silu_*`
+// tragen dann die Sigmoid-Tafel und ihre Skalen.
+MYL_KERN void myl_zustand_aus_sig(const myl_u64* akkus, const myl_i16* z, const myl_i8* gamma, const myl_u8* gs,
+                                  const myl_i16* rsqrt, const myl_i16* silu_lut, const myl_i32* skalen, myl_i16* aus,
+                                  myl_i32* fracs, int wd, int max_schieb, int rsqrt_laenge, int lut_ein, int lut_aus,
+                                  int inv_n, int eps, int silu_laenge, int silu_ein, int silu_versatz, int silu_aus) {
+    myl_zustand_aus_rumpf(akkus, z, gamma, gs, rsqrt, silu_lut, skalen, aus, fracs, wd, max_schieb, rsqrt_laenge,
+                          lut_ein, lut_aus, inv_n, eps, silu_laenge, silu_ein, silu_versatz, silu_aus, 1);
 }
 
 // Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel`: die
@@ -4983,7 +5057,7 @@ MYL_KERN void myl_zustand_aus_z(const myl_u64* tafel, int zeile) {
     myl_zustand_aus_rumpf((const myl_u64*)e[0], (const myl_i16*)e[1], (const myl_i8*)e[2], (const myl_u8*)e[3],
                           (const myl_i16*)e[4], (const myl_i16*)e[5], (const myl_i32*)e[6], (myl_i16*)e[7],
                           (myl_i32*)e[8], (int)e[9], (int)e[10], (int)e[11], (int)e[12], (int)e[13], (int)e[14],
-                          (int)e[15], (int)e[16], (int)e[17], (int)e[18], (int)e[19]);
+                          (int)e[15], (int)e[16], (int)e[17], (int)e[18], (int)e[19], 0);
 }
 
 // ⚑ **Die Vorbereitung der Zustandsschicht in einem Start** (2026-12-13), wie

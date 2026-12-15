@@ -1,6 +1,6 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.259.1 (`myl-client` 0.152.1, `myl-oberflaeche` 0.95.4, `myl-console` 0.72.4, `myl-senses` 0.47.3, `myl-module` 0.7.2, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
+> **Version:** 0.260.0 (`myl-client` 0.153.0, `myl-oberflaeche` 0.96.0, `myl-console` 0.73.0, `myl-senses` 0.47.3, `myl-module` 0.7.2, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
 > **Datum:** 2026-12-09
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
@@ -210,6 +210,12 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.260.0 (2026-12-15): Die Installation erkennt Rechenkarten, das Expertenprofil gilt auch für die Karten (`myl-client` 0.153.0, `myl-oberflaeche` 0.96.0, `myl-console` 0.73.0)
+
+- ⚑ **Mit einer Karte von NVIDIA oder AMD baut die Installation unter Linux mit `cuda` bzw. `rocm`** (`SYSTEM/install/karten-merkmale.sh`, eingebunden von `installieren-linux.sh` und `installieren-nixos.sh`). Vorher baute sie immer ohne, und alle installierten Programme rechneten auf der CPU, auch auf einer Maschine mit Karten. Erkannt wird über `nvidia-smi -L` bzw. `/dev/kfd` und `rocminfo`; jedes Programm bekommt nur die Merkmale, die seine `Cargo.toml` kennt (keine Liste im Skript). Ohne Karte, ohne Treiber zur Laufzeit oder ohne bestandene Selbstprüfung rechnet es auf der CPU, bitgleich. `--ohne-karten` schaltet die Erkennung ab.
+- `myl-oberflaeche` und `myl-console` bekommen die Merkmale `cuda` und `rocm` (nur an `myl-client` durchgereicht).
+- Das Expertenprofil der Maschine gilt jetzt auch für die Karten: Nach dem Laden gibt `oertlich` es dem Modell vor (`gebrauch_vorgeben`), und der Ressourcenverteiler der Laufzeit legt die häufigen Experten zuerst auf die Karten.
 
 ### v0.259.1 (2026-12-09): `serde` 1.0.230 (`myl-client` 0.152.1, `myl-console` 0.72.4, `myl-freigabe` 0.2.2, `myl-module` 0.7.2, `myl-oberflaeche` 0.95.4, `myl-scan` 0.5.2, `myl-senses` 0.47.3)
 

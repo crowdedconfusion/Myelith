@@ -51,6 +51,10 @@ BIN="${WURZEL}/SYSTEM/full-build/release"
 #   gemessen bitgleich. Eine andere Fadenzahl kann Summen in torch anders
 #   ordnen.
 FAEDEN=4
+# ⚑ Die Zahl der Teile aendert keine Zahl (jede Ebene rechnet fuer sich, mit
+#   denselben vier Faeden); mehr Teile nutzen mehr Kerne (2026-12-15). Vorgabe
+#   drei wie bisher.
+TEILE="${VIERBIT_TEILE:-3}"
 
 fehler() { echo "FEHLER: $*" >&2; exit 1; }
 
@@ -120,19 +124,27 @@ fi
 #   Face `num_hidden_layers`); hier stand bis zum ersten Lauf im kalten
 #   Klon der zweite Name, und das Skript brach nach dem Mitschnitt ab.
 EBENEN=$("${PY}" -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('num_layers') or d['num_hidden_layers'])" "${QUELLE}/model_config.json")
-# Drei Teile, die vorderen um eine Ebene groesser (bei 40: 0-13, 14-26,
-# 27-39, wie beim gemessenen Bau). Jede Ebene wird fuer sich gebaut.
-GRUND=$((EBENEN / 3))
-REST=$((EBENEN % 3))
+# `TEILE` Teile, die vorderen um eine Ebene groesser (bei 40 und drei
+# Teilen: 0-13, 14-26, 27-39, wie beim gemessenen Bau). Jede Ebene wird fuer
+# sich gebaut.
 PROBE="${VIERBIT_PROBE:-}"
 if [ -n "${PROBE}" ]; then
     echo "[vierbit] PROBELAUF: nur Ebene $((EBENEN - 1))"
 fi
-echo "[vierbit] Gitterbau: ${EBENEN} Ebenen in drei Teilen zu ${FAEDEN} Faeden"
-rm -rf "${BEHAELTER}.unfertig"
+echo "[vierbit] Gitterbau: ${EBENEN} Ebenen in ${TEILE} Teilen zu ${FAEDEN} Faeden"
+# ⚑ Mit Marken fertiger Ebenen (abgebrochener Lauf) bleibt der Behaelter, und
+#   nur die Ebenen ohne Marke rechnen neu (`gittervergleich.py bauen`).
+if [ -d "${BEHAELTER}.unfertig.ebenen" ] && [ -n "$(ls "${BEHAELTER}.unfertig.ebenen")" ]; then
+    echo "[vierbit] $(ls "${BEHAELTER}.unfertig.ebenen" | wc -l) Ebenen schon fertig, sie werden weiter benutzt"
+else
+    rm -rf "${BEHAELTER}.unfertig" "${BEHAELTER}.unfertig.ebenen"
+fi
+GRUND=$((EBENEN / TEILE))
+REST=$((EBENEN % TEILE))
 PIDS=()
 VON=0
-for TEIL in 0 1 2; do
+TEIL=0
+while [ "${TEIL}" -lt "${TEILE}" ]; do
     GROESSE=${GRUND}
     [ "${TEIL}" -lt "${REST}" ] && GROESSE=$((GRUND + 1))
     BIS=$((VON + GROESSE - 1))
@@ -142,6 +154,7 @@ for TEIL in 0 1 2; do
         VON=$((EBENEN - 1))
         BIS=${VON}
     fi
+    TEIL=$((TEIL + 1))
     if [ "${GROESSE}" -eq 0 ]; then
         continue
     fi
@@ -165,6 +178,7 @@ fi
 echo "[vierbit] Abschluss des Behaelters"
 "${PY}" "${GV}" abschluss "${QUELLE}" "${BEHAELTER}.unfertig"
 mv "${BEHAELTER}.unfertig" "${BEHAELTER}"
+rm -rf "${BEHAELTER}.unfertig.ebenen"
 
 echo "[vierbit] Packen"
 rm -rf "${ZIEL}.unfertig"

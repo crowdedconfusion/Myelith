@@ -488,6 +488,12 @@ impl Oertlichesmodell {
         });
         let kontext_tragbar = belegung.as_ref().map(|bel| bel.kontext as usize);
         let modell = load_model(Path::new(verzeichnis)).map_err(|e| format!("Modell: {e}"))?;
+        // ⚑ **Das Profil auch fuer die Karten**: Der Ressourcenverteiler legt
+        //   danach die haeufigen Experten zuerst auf die Karten, wie der Plan
+        //   oben sie zuerst in den Arbeitsspeicher holt.
+        if let Some(p) = &expertenprofil {
+            modell.gebrauch_vorgeben(p.zaehler.clone());
+        }
         let wortschatz = Tokenizer::from_file(
             &format!("{verzeichnis}/tokenizer.json"),
         )

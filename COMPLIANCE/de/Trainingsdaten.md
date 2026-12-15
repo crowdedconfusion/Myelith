@@ -52,7 +52,7 @@ nicht und werden nicht für das Training der veröffentlichten Artefakte
 verwendet.
 
 Ein Nutzer kann **seine eigenen** Artefakte mit eigenem Material
-nachtrainieren (Buchkette unter `TRAINING/korpus/`). Dieses Training
+nachtrainieren (Buchkette unter `TRAINING/material/`). Dieses Training
 findet auf seinem Rechner statt; für die Rechte an dem Material ist er
 selbst verantwortlich (siehe [Urheberrecht](Urheberrecht.md)).
 

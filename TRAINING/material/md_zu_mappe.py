@@ -34,8 +34,8 @@ den Ort.
 Aufruf:
 
 ```text
-python3 TRAINING/korpus/md_zu_mappe.py <md> ... --name <kennung> [--ausgabe <ordner>]
-python3 TRAINING/korpus/md_zu_mappe.py --selbsttest
+python3 TRAINING/material/md_zu_mappe.py <md> ... --name <kennung> [--ausgabe <ordner>]
+python3 TRAINING/material/md_zu_mappe.py --selbsttest
 ```
 """
 

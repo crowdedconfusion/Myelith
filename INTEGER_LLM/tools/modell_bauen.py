@@ -469,7 +469,30 @@ def name_befund(name: str, gemisch_vierbit: bool, projekt: str = "") -> tuple:
             return "liegt schon da", vierbit, int8_name
         return "", vierbit, int8_name
     grund = name_pruefen(name) or (name_pruefen(int8_name) if vierbit else "")
+    if grund and wiederaufnahme(name, int8_name, vierbit):
+        print(f"[bauen] ⚑ {int8_name} liegt kalibriert da und steht in keinem Katalog: der Bau setzt dort fort")
+        grund = ""
     return grund, vierbit, int8_name
+
+
+def wiederaufnahme(name: str, int8_name: str, vierbit: bool) -> bool:
+    """**Setzt ein abgebrochener Bau fort?** (2026-12-15) Ja, wenn das
+    int8-Artefakt seines Namens fertig kalibriert daliegt (`theta_v.json`)
+    und entweder noch in keinem Katalog steht (eingepflegt wird erst nach der
+    Ladeprobe) oder, bei einem Bau in vier Bit, das Ziel noch fehlt (dann
+    ist das eingetragene int8 sein Ausgangspunkt). Ein fertiges int8 ohne
+    vier Bit bleibt geschuetzt. Sonst liesse sich ein Bau, der nach Stunden an der Ladeprobe
+    scheitert, nur ganz von vorn wiederholen; `main` ueberspringt die
+    Kalibrierung, wenn `theta_v.json` da ist."""
+    if not (ARTEFAKTE / int8_name / "theta_v.json").is_file():
+        return False
+    eingetragen = set(model_configs.MODEL_CONFIGS)
+    for k in (KATALOG, KATALOG_LOKAL):
+        if k.is_file():
+            eingetragen |= set(json.loads(k.read_text(encoding="utf-8")))
+    if vierbit:
+        return name not in eingetragen and not (ARTEFAKTE / name).exists()
+    return int8_name not in eingetragen
 
 
 def quelle_des_viers(name: str) -> str:

@@ -355,6 +355,26 @@ int main(int argc, char** argv) {
                 case 59:
                     myl_fenster_nachziehen((const myl_u64*)p[0], z[0], z[1]);
                     break;
+                case 60:
+                    myl_strom_silu((const myl_i16*)p[0], (const myl_i16*)p[1], (myl_i16*)p[2], z[0], z[1], z[2], z[3],
+                                   z[4], z[5], z[6]);
+                    break;
+                case 61:
+                    myl_strom_tor((const myl_i16*)p[0], (const myl_i16*)p[1], (const myl_i16*)p[2], (myl_i16*)p[3],
+                                  z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8]);
+                    break;
+                case 62:
+                    myl_strom_einspeisen((const myl_i16*)p[0], (const myl_u8*)p[1], (const myl_i16*)p[2],
+                                         (const myl_i16*)p[3], (const myl_u8*)p[4], (const myl_u8*)p[5],
+                                         (const myl_i16*)p[6], (myl_i16*)p[7], z[0], z[1], z[2], z[3], z[4], z[5],
+                                         z[6]);
+                    break;
+                case 63:
+                    myl_zustand_aus_sig((const myl_u64*)p[0], (const myl_i16*)p[1], (const myl_i8*)p[2],
+                                        (const myl_u8*)p[3], (const myl_i16*)p[4], (const myl_i16*)p[5],
+                                        (const myl_i32*)p[6], (myl_i16*)p[7], (myl_i32*)p[8], z[0], z[1], z[2], z[3],
+                                        z[4], z[5], z[6], z[7], z[8], z[9], z[10]);
+                    break;
                 default:
                     bekannt = false;
                 }

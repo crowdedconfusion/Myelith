@@ -211,6 +211,29 @@ const ARBEIT_JE_THREAD: usize = 1_000_000;
 /// genau das prueft `dieselbe_antwort_bei_jeder_kernzahl`.
 static KERNGRENZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// **Arbeit je Faden** (Multiplikationen), nach der sich verteilt; `0`
+/// heisst [`ARBEIT_JE_THREAD`].
+///
+/// ⚑ **Fuer einen Aufrufer, der auf die Latenz wartet und dem die CPU sonst
+/// gehoert** (der Stromweg, waehrend die Karte rechnet): Ein Experte in vier
+/// Bit (1280 x 2560, dann 2560 x 640) verteilte sich mit der Vorgabe auf drei
+/// und zwei Faeden und brauchte 190 us. Aendert kein Ergebnis (siehe
+/// [`KERNGRENZE`]).
+static ARBEIT_JE_FADEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Setzt die Arbeit je Faden; `0` die Vorgabe. Wirkt auf den ganzen Prozess.
+pub fn arbeit_je_faden_setzen(n: usize) {
+    ARBEIT_JE_FADEN.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Was gerade gilt.
+pub fn arbeit_je_faden() -> usize {
+    match ARBEIT_JE_FADEN.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => ARBEIT_JE_THREAD,
+        n => n,
+    }
+}
+
 /// Setzt die Obergrenze; `0` gibt die Maschine wieder frei.
 ///
 /// ⚑ **Wirkt auf den ganzen Prozess.** Gedacht ist sie fuer den Aufruf
@@ -287,7 +310,7 @@ where
     if arbeit < PARALLEL_AB || kerne < 2 || zeilen < 2 {
         return (0..zeilen).map(&f).collect();
     }
-    let n = (arbeit / ARBEIT_JE_THREAD).clamp(2, kerne);
+    let n = (arbeit / arbeit_je_faden()).clamp(2, kerne);
 
     // 📌 **Hier stand bis zum 2026-09-11 ein `std::thread::scope` je
     // Matrix**, und damit ein neuer Betriebssystemfaden je Aufruf.
@@ -949,7 +972,27 @@ pub fn linear_w8a16_buendel(teile: &[Buendelteil<'_>]) -> Vec<i16> {
             Some(crate::ressourcen::karten::Dauerauftrag { matrix: t.karte?, x: t.x, abstaende: abstaende? })
         })
         .collect();
-    let von_karte = match auftraege.map(|a| crate::ressourcen::karten::dauer_rechnen(&a)) {
+    let rest: Vec<Buendelteil<'_>> = teile
+        .iter()
+        .filter(|t| t.karte.is_none())
+        .map(|t| Buendelteil { w: t.w, x: t.x, in_features: t.in_features, w_shifts: t.w_shifts, act_frac_bits: t.act_frac_bits, aus: t.aus, karte: None })
+        .collect();
+    // ⚑ **Karte und CPU zugleich** (Ressourcenverteiler, 2026-12-14): Liegen
+    //   nicht alle Teile auf einer Karte, rechnet die Karte in einem eigenen
+    //   Faden (er wartet fast nur), waehrend die CPU ihren Rest rechnet.
+    //   Vorher wartete die CPU auf die Karte. Zusammengesetzt wird wie
+    //   bisher in der Reihenfolge der Teile; jede Zeile bleibt ihr eigenes
+    //   Skalarprodukt, also dieselben Zahlen.
+    let (von_karte, cpu) = if rest.is_empty() {
+        (auftraege.map(|a| crate::ressourcen::karten::dauer_rechnen(&a)), Vec::new())
+    } else {
+        std::thread::scope(|s| {
+            let karte = s.spawn(|| auftraege.map(|a| crate::ressourcen::karten::dauer_rechnen(&a)));
+            let cpu = buendel_auf_der_cpu(&rest);
+            (karte.join().unwrap_or(None), cpu)
+        })
+    };
+    let von_karte = match von_karte {
         Some(Ok(v)) => v,
         Some(Err(e)) => {
             eprintln!("⚠️ Grafikkarte: ein Buendel rechnet auf der CPU: {e}");
@@ -957,12 +1000,6 @@ pub fn linear_w8a16_buendel(teile: &[Buendelteil<'_>]) -> Vec<i16> {
         }
         None => return buendel_auf_der_cpu(teile),
     };
-    let rest: Vec<Buendelteil<'_>> = teile
-        .iter()
-        .filter(|t| t.karte.is_none())
-        .map(|t| Buendelteil { w: t.w, x: t.x, in_features: t.in_features, w_shifts: t.w_shifts, act_frac_bits: t.act_frac_bits, aus: t.aus, karte: None })
-        .collect();
-    let cpu = buendel_auf_der_cpu(&rest);
     let (mut karte_iter, mut cpu_rest) = (von_karte.into_iter(), cpu.as_slice());
     let mut aus = Vec::with_capacity(teile.iter().map(|t| t.zeilen()).sum());
     for t in teile {

@@ -17,6 +17,9 @@ pub mod zustandstraining;
 pub mod model;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod kartenweg;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub mod stromweg;
+pub mod verteilung;
 pub mod vorlader;
 pub mod paths;
 pub mod pruefstand;
