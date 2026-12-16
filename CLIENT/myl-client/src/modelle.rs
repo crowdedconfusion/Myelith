@@ -92,6 +92,30 @@ pub fn nur_lokal(artefakt: &std::path::Path) -> bool {
         || !integer_llm_runtime::netzfreigabe::im_netz_zugelassen(artefakt)
 }
 
+/// **Laeuft dieses Artefakt ohne Hausregel?** (Festlegung des
+/// Projektinhabers, 2026-12-15)
+///
+/// ⚑ **Den Schalter legt das Modell um**: `"hausregel": "aus"` in seiner
+/// `model_config.json`, gesetzt nur bei experimentellen internen Bauten.
+///
+/// ⛔️ **Und es zaehlt nur bei einem privaten Abdruck**: Das Artefakt traegt
+/// `betrieb = "lokal"` **und** steht mit seinem Abdruck nicht auf der
+/// Netzliste. Ein Modell des Netzes laeuft also immer unter der Hausregel.
+/// ⚠️ Der Abdruck umfasst `model_config.json`: Wer einem Netzmodell das Feld
+/// hineinschreibt, macht daraus ein privates Modell, das der Netzbetrieb
+/// nicht mehr laedt. Auf der eigenen Maschine ist das moeglich, im Netz nie.
+pub fn ohne_hausregel(artefakt: &std::path::Path) -> bool {
+    let Some(konfig) = std::fs::read_to_string(artefakt.join("model_config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    else {
+        return false;
+    };
+    konfig.get("hausregel").and_then(|h| h.as_str()) == Some("aus")
+        && konfig.get("betrieb").and_then(|b| b.as_str()) == Some("lokal")
+        && !integer_llm_runtime::netzfreigabe::im_netz_zugelassen(artefakt)
+}
+
 /// **Das Kennzeichen, unter dem ein Modell im Netz gerechnet wird.**
 ///
 /// ⚑ **Ein Praefix und kein eigener Pfad.** Die Wahl setzt
@@ -853,6 +877,30 @@ mod empfehlung_proben {
         assert_eq!(k["mein-modell"].name, "mein-modell");
         assert_eq!(katalog_aus(haupt, None).len(), 2);
         assert_eq!(privat_benannt("Otter 4B - INT8".into(), true), "Otter 4B - INT8 (privat)");
+    }
+
+    /// ⚑ **Ohne Hausregel nur mit beidem**: `"hausregel": "aus"` und
+    /// `betrieb = "lokal"`, bei einem Abdruck abseits der Netzliste.
+    #[test]
+    fn ohne_hausregel_nur_mit_beidem() {
+        let d = std::env::temp_dir().join(format!("myl-hausregel-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!ohne_hausregel(&d), "ohne model_config.json kein Artefakt");
+        for (konfig, soll) in [
+            (r#"{"family": "qwen4-exp", "betrieb": "lokal", "hausregel": "aus"}"#, true),
+            (r#"{"family": "qwen4-exp", "hausregel": "aus"}"#, false),
+            (r#"{"family": "qwen4-exp", "betrieb": "lokal"}"#, false),
+            (r#"{"family": "qwen4-exp", "betrieb": "lokal", "hausregel": "an"}"#, false),
+        ] {
+            std::fs::write(d.join("model_config.json"), konfig).unwrap();
+            assert_eq!(ohne_hausregel(&d), soll, "{konfig}");
+        }
+        std::fs::remove_dir_all(&d).ok();
+        // Ein Modell des Netzes, so wie es ist: immer mit Hausregel.
+        let echt = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../INTEGER_LLM/artifacts/sparrow-0.6b-int8");
+        if std::env::var_os("MYL_OHNE_ARTEFAKTE").is_none() && echt.join("theta_v.json").is_file() {
+            assert!(!ohne_hausregel(&echt));
+        }
     }
 
     /// ⚑ **Privat ist, was nicht auf der Netzliste steht** (Fund 585), und

@@ -390,7 +390,9 @@ impl Ansageform {
 /// einer Zeichenkette (siehe [`steuerzeichen_maskieren`]), seit dem
 /// 2026-10-19 auch `type` statt `name`, eine doppelte Hülle
 /// `{"name": {"name": …, "arguments": …}}` und Argumente ohne den Schlüssel
-/// `arguments` (siehe [`aus_dem_wert`]). 📌 **Werkzeugabdeckung, 27B:** Das Modell schrieb
+/// `arguments` (siehe [`aus_dem_wert`]), seit dem 2026-12-16 die XML-Form
+/// der neueren Qwen-Linie (`<function=name><parameter=schluessel>wert
+/// </parameter></function>`, siehe [`xml_lesen`]). 📌 **Werkzeugabdeckung, 27B:** Das Modell schrieb
 /// viermal `{"search_skill", "arguments": {"anfrage": "Datum"}}`, jeder
 /// Aufruf galt als unlesbar, und der Auftrag scheiterte, obwohl klar war,
 /// was gemeint war.
@@ -425,6 +427,9 @@ pub fn vorschlaege(antwort: &str) -> Vec<Result<Vorschlag, Unlesbar>> {
 /// Abweichungen (siehe [`vorschlaege`]).
 fn nachsichtig_lesen(inhalt: &str) -> Option<Vorschlag> {
     let mut t = inhalt.trim();
+    if t.starts_with("<function=") {
+        return xml_lesen(t);
+    }
     if let Some(r) = t.strip_prefix("```") {
         // Ein Codezaun, mit oder ohne Sprachangabe.
         let r = r.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim();
@@ -447,6 +452,42 @@ fn nachsichtig_lesen(inhalt: &str) -> Option<Vorschlag> {
         }
     };
     aus_dem_wert(&wert, 0)
+}
+
+/// **Ein Aufruf in der XML-Form der neueren Qwen-Linie** (2026-12-16):
+/// `<function=name>`, je Argument `<parameter=schluessel>wert</parameter>`,
+/// dann `</function>`.
+///
+/// 📌 **Anlass:** Das Modell mit vier Stroemen schrieb seine Aufrufe ohne
+/// Hausregel in dieser Form; jeder galt als unlesbar, und der Agent blieb
+/// nach drei Versuchen stecken.
+///
+/// ⚑ **Ein Wert ist JSON, wenn er sich als Zahl, Wahrheitswert, Liste oder
+/// Objekt liest, sonst Text**, wie die Vorlage des Modells ihn schreibt; ein
+/// Zeilenumbruch direkt nach der oeffnenden und vor der schliessenden Marke
+/// gehoert zur Form, nicht zum Wert. Alles andere als diese Form ist
+/// unlesbar.
+fn xml_lesen(t: &str) -> Option<Vorschlag> {
+    let (name, mut rest) = t.strip_prefix("<function=")?.split_once('>')?;
+    let name = name.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut argumente = serde_json::Map::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest == "</function>" {
+            break;
+        }
+        let (schluessel, nach) = rest.strip_prefix("<parameter=")?.split_once('>')?;
+        let (wert, nach) = nach.split_once("</parameter>")?;
+        let wert = wert.strip_prefix('\n').unwrap_or(wert);
+        let wert = wert.strip_suffix('\n').unwrap_or(wert);
+        let als_json = serde_json::from_str::<serde_json::Value>(wert.trim()).ok().filter(|v| !v.is_string() && !v.is_null());
+        argumente.insert(schluessel.trim().to_string(), als_json.unwrap_or_else(|| serde_json::Value::String(wert.to_string())));
+        rest = nach;
+    }
+    Some(Vorschlag { name: name.to_string(), arguments: serde_json::Value::Object(argumente) })
 }
 
 /// **Rohe Steuerzeichen in Zeichenketten maskiert**, oder `None`, wenn es
@@ -888,6 +929,24 @@ fn typname(w: &serde_json::Value) -> &'static str {
 
 #[cfg(test)]
 mod feld_proben {
+    /// ⚑ **Die XML-Form der neueren Qwen-Linie** (2026-12-16): Name,
+    /// Argumente als Zahl oder Text, ein Wert ueber mehrere Zeilen; eine
+    /// kaputte Form bleibt unlesbar.
+    #[test]
+    fn die_xml_form_wird_gelesen() {
+        let a = "<tool_call>\n<function=list_directory>\n<parameter=tiefe>\n3\n</parameter>\n</function>\n</tool_call>";
+        let v = vorschlaege(a);
+        let v = v[0].as_ref().expect("lesbar");
+        assert_eq!(v.name, "list_directory");
+        assert_eq!(v.arguments, serde_json::json!({"tiefe": 3}));
+        let b = "<tool_call><function=write_file><parameter=pfad>a.txt</parameter><parameter=inhalt>\nZeile 1\nZeile 2\n</parameter></function></tool_call>";
+        let v = vorschlaege(b);
+        assert_eq!(v[0].as_ref().expect("lesbar").arguments, serde_json::json!({"pfad": "a.txt", "inhalt": "Zeile 1\nZeile 2"}));
+        for kaputt in ["<function=>x</function>", "<function=a><parameter=b>offen</function>", "<function=a b></function>"] {
+            assert!(vorschlaege(&format!("<tool_call>{kaputt}</tool_call>"))[0].is_err(), "{kaputt}");
+        }
+    }
+
     use super::*;
 
     fn mit(name: &str, felder: &[&str]) -> Werkzeug {

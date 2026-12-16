@@ -5268,6 +5268,289 @@ MYL_KERN void myl_achtung_vorbereiten_z(const myl_u64* tafel, int zeile) {
                                   (int)e[25], (int)e[26], (int)e[27], (int)e[28], (int)e[29]);
 }
 
+// ============================================================================
+// Die Blockauswahl auf der Karte (Bauart mit vier Stroemen, 2026-12-15)
+// ============================================================================
+//
+// ⚑ **Die Position steht im Speicher der Karte** (`posp[0]`), nicht in den
+// Zahlen des Starts: So bleiben diese Kerne in einem aufgenommenen Ablauf und
+// gelten fuer jede Position. Was erst ab der Grenze der Auswahl zu tun ist,
+// pruefen sie selbst und kehren sonst sofort zurueck (fuer alle Faeden
+// gleich).
+//
+// Vorbild auf der CPU: `blockauswahl_rechnen` und `blockindex_fortschreiben`
+// (Laufzeit), `blockmittel`, `blockwertung`, `blockauswahl` (`vierstrom.rs`).
+
+// ⚑ **Die Abfrage des Index und der Blockschluessel in einem Start.**
+// Fadengruppe h < koepfe: Abfragekopf h aus `iq` normieren (q_norm mit eps)
+// und an `pos` drehen, nach `iqn`. Die letzte Gruppe legt den rohen Schluessel
+// dieser Position in den Ring (`r` Plaetze, Platz pos % r) und, wenn damit ein
+// Block voll ist, bildet sie dessen Schluessel: Mittel der `r` rohen
+// Schluessel (Rundung zur naechsten, bei Gleichstand zur geraden Zahl), Norm
+// (k_norm mit eps), Drehung am Anfang des Blocks, nach `bloecke`.
+// zahlen: koepfe, kd, r, q_frac, k_frac, q_out, k_out, halb, rope_frac,
+// rsqrt_laenge, lut_ein, lut_aus, inv_n, eps.
+MYL_KERN void myl_index_vorbereiten(const myl_i16* iq, const myl_i16* kroh, const myl_i8* qg, const myl_u8* qgs,
+                                    const myl_i8* kg, const myl_u8* kgs, const myl_i16* rsqrt, const myl_i16* cos_lut,
+                                    const myl_i16* sin_lut, myl_i16* iqn, myl_i16* ring, myl_i16* bloecke,
+                                    const myl_i32* posp, int koepfe, int kd, int r, int q_frac, int k_frac, int q_out,
+                                    int k_out, int halb, int rope_frac, int rsqrt_laenge, int lut_ein, int lut_aus,
+                                    int inv_n, int eps) {
+    __shared__ myl_u64 hoch[KW_HOECHSTENS];
+    __shared__ myl_u64 tief[KW_HOECHSTENS];
+    __shared__ int ablage_r[KW_HOECHSTENS];
+    __shared__ myl_i16 kopf[KW_HOECHSTENS];
+    __shared__ myl_i16 mittel[KW_HOECHSTENS];
+    __shared__ int skala;
+    const int blk = (int)blockIdx.x;
+    const int f = (int)threadIdx.x;
+    const int pos = posp[0];
+    const bool ist_q = blk < koepfe;
+    const myl_i16* x = iq + (myl_i64)blk * kd;
+    int dreh_pos = pos;
+    if (!ist_q) {
+        if (f < kd) {
+            ring[(myl_i64)(pos % r) * kd + f] = kroh[f];
+        }
+        __syncthreads();
+        if ((pos + 1) % r != 0) {
+            return;
+        }
+        const int b = (pos + 1) / r - 1;
+        dreh_pos = b * r;
+        if (f < kd) {
+            myl_i64 summe = 0;
+            for (int j = 0; j < r; j++) {
+                summe += (myl_i64)ring[(myl_i64)j * kd + f];
+            }
+            // Abrunden, dann wie `blockmittel`: zur naechsten, bei
+            // Gleichstand zur geraden Zahl.
+            myl_i64 qt = summe / r;
+            if (qt * r > summe) {
+                qt -= 1;
+            }
+            const myl_i64 rest2 = (summe - qt * r) * 2;
+            if (rest2 > r || (rest2 == r && (qt & 1) != 0)) {
+                qt += 1;
+            }
+            mittel[f] = klemmen16(qt);
+        }
+        x = mittel;
+    }
+    if (f == 0) {
+        skala = ist_q ? q_frac : k_frac;
+    }
+    __syncthreads();
+    rmsnorm_zeile(x, &skala, 0, ist_q ? qg : kg, ist_q ? qgs : kgs, rsqrt, kopf, kd, rsqrt_laenge, lut_ein, lut_aus,
+                  inv_n, eps, ist_q ? q_out : k_out, hoch, tief, ablage_r);
+    __syncthreads();
+    myl_i16 neu = 0;
+    if (f < kd) {
+        neu = kopf[f];
+        if (f < 2 * halb) {
+            const int j = f < halb ? f : f - halb;
+            const myl_i32 c = (myl_i32)cos_lut[(myl_i64)dreh_pos * halb + j];
+            const myl_i32 s = (myl_i32)sin_lut[(myl_i64)dreh_pos * halb + j];
+            const myl_i32 x0 = (myl_i32)kopf[j];
+            const myl_i32 x1 = (myl_i32)kopf[j + halb];
+            const myl_i32 v = f < halb ? minus32(mal32(x0, c), mal32(x1, s)) : plus32(mal32(x1, c), mal32(x0, s));
+            neu = klemmen16((myl_i64)(myl_i32)rr64((myl_i64)v, rope_frac));
+        }
+        if (ist_q) {
+            iqn[(myl_i64)blk * kd + f] = neu;
+        } else {
+            bloecke[(myl_i64)((pos + 1) / r - 1) * kd + f] = neu;
+        }
+    }
+}
+
+// ⚑ **Die Wertung der vollen Bloecke**: je Block `b` die Summe ueber die Koepfe
+// von relu(q_h . k_b), exakt in int64. Ein Warp je Block, acht je
+// Fadengruppe (256 Faeden); jede Bahn nimmt jede 32. Stelle. Erst ab der
+// Grenze (mehr volle Bloecke als `k`).
+// zahlen: koepfe, kd, r, k.
+MYL_KERN void myl_index_wertung(const myl_i16* iqn, const myl_i16* bloecke, myl_i64* wertung, const myl_i32* posp,
+                                int koepfe, int kd, int r, int k) {
+    const int f = (int)threadIdx.x;
+    const int pos = posp[0];
+    const int voll = (pos + 1) / r;
+    if (voll <= k) {
+        return;
+    }
+    const int b = (int)blockIdx.x * ((int)blockDim.x / 32) + f / 32;
+    const int bahn = f % 32;
+    const bool da = b < voll;
+    myl_i64 gesamt = 0;
+    for (int h = 0; h < koepfe; h++) {
+        myl_i64 s = 0;
+        if (da) {
+            for (int j = bahn; j < kd; j += 32) {
+                s += (myl_i64)((myl_i32)iqn[(myl_i64)h * kd + j] * (myl_i32)bloecke[(myl_i64)b * kd + j]);
+            }
+        }
+        for (int weite = 16; weite > 0; weite /= 2) {
+            s += myl_tausch(s, weite);
+        }
+        gesamt += s > 0 ? s : 0;
+    }
+    if (da && bahn == 0) {
+        wertung[b] = gesamt;
+    }
+}
+
+// ⚑ **Die Wahl der `k` besten Bloecke**, wie `blockauswahl`: hoehere Wertung
+// zuerst, bei Gleichstand der fruehere Block, aufsteigend zurueck. Eine
+// Fadengruppe: erst die Schwelle T (die k-hoechste Wertung, gesucht durch
+// Halbieren; Wertungen sind nie negativ), dann alle ueber T und von denen
+// gleich T die vordersten. Jeder Faden hat einen zusammenhaengenden Abschnitt,
+// also liegen die Bloecke in der Reihenfolge der Faeden. Nach `wahl` kommen
+// die Positionen der gewaehlten Bloecke, dahinter die des angebrochenen.
+// zahlen: r, k.
+#define WAHL_FAEDEN 256
+MYL_KERN void myl_index_waehlen(const myl_i64* wertung, myl_i32* wahl, const myl_i32* posp, int r, int k) {
+    __shared__ myl_i64 red[WAHL_FAEDEN];
+    __shared__ int ueber[WAHL_FAEDEN];
+    __shared__ int gleich[WAHL_FAEDEN];
+    const int f = (int)threadIdx.x;
+    const int n = posp[0] + 1;
+    const int voll = n / r;
+    if (voll <= k) {
+        return;
+    }
+    const int je = (voll + WAHL_FAEDEN - 1) / WAHL_FAEDEN;
+    const int von = f * je < voll ? f * je : voll;
+    const int bis = von + je < voll ? von + je : voll;
+    myl_i64 m = 0;
+    for (int b = von; b < bis; b++) {
+        m = wertung[b] > m ? wertung[b] : m;
+    }
+    red[f] = m;
+    __syncthreads();
+    for (int s = WAHL_FAEDEN / 2; s > 0; s /= 2) {
+        if (f < s && red[f + s] > red[f]) {
+            red[f] = red[f + s];
+        }
+        __syncthreads();
+    }
+    myl_i64 unten = 0;
+    myl_i64 oben = red[0] + 1;
+    __syncthreads();
+    // Groesstes T mit mindestens k Wertungen >= T.
+    while (oben - unten > 1) {
+        const myl_i64 mitte = unten + (oben - unten) / 2;
+        int c = 0;
+        for (int b = von; b < bis; b++) {
+            c += wertung[b] >= mitte ? 1 : 0;
+        }
+        ueber[f] = c;
+        __syncthreads();
+        for (int s = WAHL_FAEDEN / 2; s > 0; s /= 2) {
+            if (f < s) {
+                ueber[f] += ueber[f + s];
+            }
+            __syncthreads();
+        }
+        const int alle = ueber[0];
+        __syncthreads();
+        if (alle >= k) {
+            unten = mitte;
+        } else {
+            oben = mitte;
+        }
+    }
+    const myl_i64 t = unten;
+    int u = 0;
+    int g = 0;
+    for (int b = von; b < bis; b++) {
+        u += wertung[b] > t ? 1 : 0;
+        g += wertung[b] == t ? 1 : 0;
+    }
+    ueber[f] = u;
+    gleich[f] = g;
+    __syncthreads();
+    if (f == 0) {
+        int su = 0;
+        int sg = 0;
+        for (int i = 0; i < WAHL_FAEDEN; i++) {
+            const int a = ueber[i];
+            const int b = gleich[i];
+            ueber[i] = su;
+            gleich[i] = sg;
+            su += a;
+            sg += b;
+        }
+        red[0] = su;
+    }
+    __syncthreads();
+    const int noch = k - (int)red[0];
+    int gesehen = gleich[f];
+    int stelle = ueber[f] + (gesehen < noch ? gesehen : noch);
+    for (int b = von; b < bis; b++) {
+        const myl_i64 w = wertung[b];
+        bool nimm = w > t;
+        if (w == t) {
+            nimm = gesehen < noch;
+            gesehen++;
+        }
+        if (nimm) {
+            for (int j = 0; j < r; j++) {
+                wahl[(myl_i64)stelle * r + j] = b * r + j;
+            }
+            stelle++;
+        }
+    }
+    if (f == 0) {
+        for (int p = voll * r; p < n; p++) {
+            wahl[(myl_i64)k * r + (p - voll * r)] = p;
+        }
+    }
+}
+
+// ⚑ **Die gewaehlten Positionen zusammenlegen**, wie die CPU vor der
+// Aufmerksamkeit: je Platz i der Wahl k und v aller KV-Koepfe von Position
+// wahl[i] (Spiegel, Zeilenabstand kap * d) nach Platz i (Zeilenabstand
+// kap2 * d). Eine Fadengruppe je Platz.
+// zahlen: kvn, d, kap, kap2, r, k.
+MYL_KERN void myl_index_sammeln(const myl_i32* wahl, const myl_i16* kp, const myl_i16* vp, myl_i16* kc, myl_i16* vc,
+                                const myl_i32* posp, int kvn, int d, int kap, int kap2, int r, int k) {
+    const int n = posp[0] + 1;
+    const int voll = n / r;
+    if (voll <= k) {
+        return;
+    }
+    const int i = (int)blockIdx.x;
+    if (i >= k * r + (n - voll * r)) {
+        return;
+    }
+    const myl_i64 p = (myl_i64)wahl[i];
+    for (int e = (int)threadIdx.x; e < kvn * d; e += (int)blockDim.x) {
+        const int h = e / d;
+        const int j = e % d;
+        kc[((myl_i64)h * kap2 + i) * d + j] = kp[((myl_i64)h * kap + p) * d + j];
+        vc[((myl_i64)h * kap2 + i) * d + j] = vp[((myl_i64)h * kap + p) * d + j];
+    }
+}
+
+// ⚑ **Die Aufmerksamkeit mit Auswahl**: bis zur Grenze ueber alle n = pos + 1
+// Positionen des Spiegels, danach ueber die zusammengelegten (`kc`, `vc`,
+// Zeilenabstand kap2). Derselbe Rumpf; die Ablage hat Platz fuer kap >= kap2.
+// zahlen: q_zeile, gruppe, d, kap, kap2, mult, punkt_schieb, laenge,
+// lut_schieb, frac, r, k.
+MYL_KERN void myl_aufmerksamkeit_wahl(const myl_i16* q, const myl_i16* kp, const myl_i16* vp, const myl_i16* kc,
+                                      const myl_i16* vc, const myl_i16* lut, myl_i32* ablage, myl_i16* aus,
+                                      const myl_i32* posp, int q_zeile, int gruppe, int d, int kap, int kap2, int mult,
+                                      int punkt_schieb, int laenge, int lut_schieb, int frac, int r, int k) {
+    const int n = posp[0] + 1;
+    const int voll = n / r;
+    if (voll > k) {
+        myl_aufmerksamkeit_rumpf(q, kc, vc, lut, ablage, aus, q_zeile, gruppe, d, k * r + (n - voll * r), kap2, mult,
+                                 punkt_schieb, laenge, lut_schieb, frac);
+    } else {
+        myl_aufmerksamkeit_rumpf(q, kp, vp, lut, ablage, aus, q_zeile, gruppe, d, n, kap, mult, punkt_schieb, laenge,
+                                 lut_schieb, frac);
+    }
+}
+
 // ⚑ **Der Anteil einer Karte am Gemisch** (2026-12-13): die gewichtete Summe
 // ihrer Experten in int64, ohne Runden, nach `ziel` und `ziel2` (die andere
 // Karte). Die Plaetze dieser Karte sind teil, teil + teile, ...; ihre

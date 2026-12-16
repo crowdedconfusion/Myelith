@@ -1,6 +1,6 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.260.0 (`myl-client` 0.153.0, `myl-oberflaeche` 0.96.0, `myl-console` 0.73.0, `myl-senses` 0.47.3, `myl-module` 0.7.2, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
+> **Version:** 0.261.0 (`myl-client` 0.154.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0, `myl-senses` 0.47.3, `myl-module` 0.7.2, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
 > **Datum:** 2026-12-09
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
@@ -210,6 +210,24 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.261.0 (2026-12-16): Die Antwort live in der Konsole, Meldungen über die Karten als Sätze, experimentelle private Modelle ohne Hausregel, ohne Antwort nennt die Konsole den Grund (`myl-client` 0.154.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0)
+
+- ⚑ **Die Antwort erscheint live** (`anzeige.rs`, `antwort::Zeilensetzer`; Auftrag des Projektinhabers): Vorher stand in der gewöhnlichen Anzeige nichts, bis der Lauf fertig war, und dann die ganze Antwort als Block. Jetzt steht der Antworttext, während er entsteht, schon gesetzt da (Überschriften, Code, Aufzählungen): Fertige Zeilen setzt der `Zeilensetzer` genau wie am Ende, die angefangene steht als Vorschau und wird bei jedem neuen Stück überschrieben (Zeile für Zeile gelöscht, nicht bis zum Ende des Schirms, darunter stehen Ladezeile und Eingaberahmen). Am Ende wird die Antwort nicht noch einmal gedruckt; ohne Schirm (Röhre, Mitschnitt) wie bisher am Stück. Das Denken steht weiter nur ausführlich. `setzen` geht über denselben Setzer; Probe `live_gesetzt_ist_dasselbe_wie_am_stueck` (Stücke zu einem bis sieben Zeichen, offener Codeblock, `\r\n`).
+- ⚑ **Der Weg auf die Karten entsteht gleich nach dem Laden, im Hintergrund** (`Oertlichesmodell::karten_vorbereiten`, Konsole, Fenster, `myl`): Vorher beim ersten Token, und der erste Auftrag wartete darauf (beim Modell mit vier Strömen gut zehn Sekunden). Ein Auftrag, der vorher kommt, wartet auf denselben Aufbau. Was dabei gemeldet wird, legt die Konsole zurück und zeigt es in der Zeitleiste des nächsten Auftrags; außerhalb eines Laufs druckt sie nichts mitten in die Eingabe.
+- ⚑ **Der Arbeitskontext geht vor dem Rechnen an die Karten** (`Oertlichesmodell::karten_vorsehen`): Der Weg auf den Karten lässt Platz für den Spiegel genau dieses Kontexts.
+- ⚑ **Meldungen über die Karten als Sätze** (`kartentext`, `anzeige::kartenmeldung`): Statt der rohen Zeilen der Laufzeit („Stromweg: 48 Ebenen auf 2 Karten, …“, „Grafikkarte: der Kopf …“) steht in der Statuszeile „ermittle den optimalen Datenstrom“, dann „teile die Gewichte 2 Karten zu“, danach in der Zeitleiste „Datenstrom steht: 48 Ebenen auf 2 Karten, 65 % der Experten dort, die übrigen rechnet die CPU (10,4 s)“. Warnungen stehen als Hinweis in der Zeitleiste. `myl` schreibt dieselben Sätze auf die Fehlerausgabe.
+
+- ⚑ **Experimentelle private Modelle laufen ohne Hausregel** (Festlegung des Projektinhabers): `modelle::ohne_hausregel` sagt ja nur bei `"hausregel": "aus"` **und** `betrieb = "lokal"` in `model_config.json` **und** einem Abdruck abseits der Netzliste; `Oertlichesmodell` liest es beim Laden, meldet es einmal und antwortet `Modellweg::hausregel` danach. Agent, `myl frage`, `myl fragen`, Module und der Chat im Fenster schicken dann keine Grundsätze (`Oertlichesmodell::grundsaetze` gibt `None`); die Kontextanzeige im Fenster zählt dasselbe. Ein Modell des Netzes läuft immer unter der Hausregel. Probe `ohne_hausregel_nur_mit_beidem`; am echten Modell: Frage mit 22 statt 697 Token Prompt, Agent mit Werkzeugen ohne Hausregel, ein Netzmodell weiter mit (833 Token).
+
+- ⚑ **Ohne Schlussantwort steht der Grund dabei** (`sitzung.rs`): Ein Fehler der Tür, eine Grenze oder ein Steckenbleiben sah aus wie ein fertiger Lauf ohne Text („0 Schritte, keine Schlussantwort“). Jetzt `(keine Schlussantwort: <Grund>)`, außer der Lauf ist regulär fertig.
+
+### v0.260.1 (2026-12-15): Das Fenster öffnet unter Wayland mit NVIDIA, die Installation trägt den Suchpfad ein, das Symbol mit durchsichtigen Ecken (`myl-oberflaeche` 0.96.1)
+
+- ⛔️ **Das Fenster ging unter Wayland mit einer Karte von NVIDIA gar nicht auf** (`Error 71 (Protokollfehler) dispatching to Wayland display`, der Renderer von WebKitGTK über DMA-BUF). `myl-oberflaeche` setzt jetzt selbst `WEBKIT_DISABLE_DMABUF_RENDERER=1`, ganz am Anfang von `main`: nur unter Linux, in einer Wayland-Sitzung, mit geladenem Treiber von NVIDIA (`/proc/driver/nvidia`) und wenn die Variable noch nicht gesetzt ist. Vorher half nur, sie von Hand zu setzen.
+- ⚑ **Die Installation trägt `~/.local/bin` in den Suchpfad ein** (`SYSTEM/install/pfad-eintragen.sh`, eingebunden von `installieren-linux.sh` und `installieren-nixos.sh`): eine Zeile in `~/.profile` und `~/.bashrc` (und `~/.zshrc`, wenn es sie gibt), einmal und erkennbar an ihrer Marke; vorher stand nur ein Hinweis da, und `myelith` war in einem neuen Terminal nicht zu finden. Nur im eigenen Heimordner; für alle Nutzer nennt das Nix-Skript `environment.localBinInPath = true;`. `--ohne-pfad` schaltet den Eintrag ab.
+- 📌 **`--ohne-karten` ging unter NixOS verloren:** `installieren-linux.sh` reichte nur `--aktualisieren` und `--pruefen` an `installieren-nixos.sh` weiter, und dieses beim Aufruf in `nix develop` ebenso; mit Karte baute es trotzdem mit `cuda`. Jetzt gehen `--ohne-karten` und `--ohne-pfad` an beiden Stellen weiter.
+- **Das Symbol mit durchsichtigen Ecken:** Die Ecken außerhalb der Rundung waren deckend weiß (Alpha überall 255) und zeigten sich in Dock und Menü als weißes Quadrat. Jetzt durchsichtig, die Kante geglättet; alle Größen, `icon.ico` und `icon.icns` aus dem großen Symbol neu erzeugt.
 
 ### v0.260.0 (2026-12-15): Die Installation erkennt Rechenkarten, das Expertenprofil gilt auch für die Karten (`myl-client` 0.153.0, `myl-oberflaeche` 0.96.0, `myl-console` 0.73.0)
 

@@ -90,6 +90,7 @@ pub mod tuerweg;
 pub mod mining;
 pub mod module;
 pub mod oertlich;
+pub mod kartentext;
 pub mod reservierung;
 pub mod schutzfilter;
 /// Wiederherstellungswoerter nach BIP-39 (seit 2026-10-26).

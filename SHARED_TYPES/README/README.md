@@ -1,6 +1,6 @@
 # SHARED_TYPES: die gemeinsamen Typen (`myl-types`)
 
-> **Version:** 0.92.2
+> **Version:** 0.92.3
 > **Datum:** 2026-12-09
 > **Status:** In Gebrauch bei jeder Kiste des Protokolls: Hash,
 > Merkle-Baum, BLS12-381
@@ -46,6 +46,10 @@ SHARED_TYPES/
 ```
 
 ## Changelog
+
+### v0.92.3 (2026-12-15): Die Bauart mit vier Strömen spricht ChatML (`myl-types` 0.92.3)
+
+- ⛔️ **`qwen4-exp` bekam die Fortsetzung statt ChatML** (`Vorlage::fuer_familie`): Das Modell fand seine Endmarke nie, schrieb bis zur Grenze der Antwort (4096 Token), und von der Antwort blieb nach dem Abschneiden nichts („keine Schlussantwort“). Jetzt `ChatMlDenkblock` wie die Familie `qwen3_5`, aus derselben Linie und mit demselben Wortschatz für Rollen und Denkblock. Am echten Modell: eine Frage, 15 Token, Ende von selbst; ein Auftrag mit Werkzeugen, vier Aufrufe, richtige Antwort.
 
 ### v0.92.2 (2026-12-13): Die Prüfrate misst auch ML-DSA-87
 

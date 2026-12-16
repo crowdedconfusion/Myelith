@@ -10,7 +10,7 @@
 //! nicht der Inferenzpfad. Die Logits entstehen ausschliesslich im
 //! Integerpfad (wie bei perplexity_probe).
 //!
-//! Usage: bench_probe <artifact_dir> <prompt> <decode_tokens> [--vorladen <k>] [--ueberlappung]
+//! Usage: bench_probe <artifact_dir> <prompt|@datei> <decode_tokens> [--vorladen <k>] [--ueberlappung]
 //!
 //! `--ueberlappung` rechnet in jeder Gemischebene die vorhandenen Experten,
 //! waehrend die fehlenden geholt werden, statt auf alle zu warten
@@ -34,7 +34,16 @@ fn main() {
         std::process::exit(1);
     }
     let dir = std::path::PathBuf::from(&args[1]);
-    let prompt = &args[2];
+    // ⚑ `@datei` liest den Prompt aus einer Datei: Ein einzelnes Argument
+    //   darf unter Linux hoechstens 128 KB gross sein (langer Kontext).
+    let prompt_aus_datei;
+    let prompt: &String = match args[2].strip_prefix('@') {
+        Some(pfad) => {
+            prompt_aus_datei = std::fs::read_to_string(pfad).expect("Promptdatei lesen");
+            &prompt_aus_datei
+        }
+        None => &args[2],
+    };
     let decode_tokens: usize = args[3].parse().expect("decode_tokens muss eine Zahl sein");
     let mut vorladen = 0usize;
     let mut rest = args[4..].iter();
@@ -57,6 +66,9 @@ fn main() {
     .expect("Tokenizer-Ladung fehlgeschlagen");
 
     let ids = tokenizer.encode(prompt);
+    // ⚑ Den Kontext dieses Laufs auf den Karten einplanen, wie es der Client
+    //   mit seinem Arbeitskontext tut (2026-12-16).
+    integer_llm_runtime::verteilung::kontext_vorsehen(ids.len() + decode_tokens + 1);
     let mut cache = KVCache::new(model.num_layers, model.num_kv_heads);
 
     // Prefill: alle Prompt-Tokens, Zeitmessung ohne Ladung. Mit
@@ -122,6 +134,11 @@ fn main() {
     // drei Prozent des Durchsatzes. Ein Messwert, der von der Messung
     // veraendert wird, ist der Zweck dieses Binaries verfehlt. Der
     // zweite Durchlauf kostet Laufzeit, aber keine Genauigkeit.
+    // ⚑ **Der erste Speicher geht vorher weg** (2026-12-16): Sein Spiegel auf
+    //   den Karten ist so gross wie der Kontext, und zwei davon passen bei
+    //   langem Kontext nicht nebeneinander; der zweite Durchlauf rechnete
+    //   sonst auf der CPU.
+    drop(cache);
     let (out2, digest) = dekodieren_mit_digest(&model, &ids, decode_tokens, 42, true);
     assert_eq!(out, out2, "zweiter Durchlauf erzeugt andere Token");
     println!("decode_digest {}", digest);

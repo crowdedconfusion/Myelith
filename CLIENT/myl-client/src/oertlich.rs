@@ -282,6 +282,9 @@ pub struct Oertlichesmodell {
     /// **Name und `top_k` eines Gemischs**, dessen Wahl nach jeder Antwort
     /// ins Profil dieser Maschine geht; `None` bei einem dichten Modell.
     profil: Option<(String, u32)>,
+    /// **Unter der Hausregel?** Nein nur bei einem experimentellen privaten
+    /// Artefakt ([`crate::modelle::ohne_hausregel`]), beim Laden gelesen.
+    hausregel: bool,
 }
 
 /// Gelesene und geschriebene Token, waehrend es geschieht.
@@ -588,7 +591,11 @@ impl Oertlichesmodell {
             },
             modell: Arc::new(modell),
             profil,
+            hausregel: !crate::modelle::ohne_hausregel(artefakt),
         };
+        if !selbst.hausregel {
+            eprintln!("⚑ Experimentelles privates Modell: Es laeuft ohne Hausregel (nur die Werkzeugvorlage).");
+        }
         vorwaermen_im_hintergrund(&selbst.modell, warm);
         // ⚑ **Rechnen, waehrend geladen wird, nur bei knappem Speicher**: wenn
         //   der Plan weniger als die Haelfte der Experten im Speicher sieht.
@@ -880,6 +887,7 @@ impl Oertlichesmodell {
         max_tokens: Option<u32>,
         abbruch: &std::sync::atomic::AtomicBool,
     ) -> Result<Antwort, Tuerfehler> {
+        self.karten_vorsehen();
         let prompt = bauen(self.vorlage(), nachrichten, self.denkt()) + anfang;
         // Einmal zerlegt, fuer den Zaehler und fuer die Rechnung: Bei einem
         // langen Verlauf kostet das Zerlegen selbst merklich.
@@ -1006,7 +1014,41 @@ impl Oertlichesmodell {
 
 }
 
+impl Oertlichesmodell {
+    /// **Der Arbeitskontext geht an die Karten**, bevor gerechnet wird
+    /// (2026-12-16): Der Weg auf den Karten entsteht beim ersten Token und
+    /// laesst dann Platz fuer den Spiegel genau dieses Kontexts.
+    fn karten_vorsehen(&self) {
+        integer_llm_runtime::verteilung::kontext_vorsehen(self.arbeitsgrenze());
+    }
+
+    /// **Der Weg auf die Karten entsteht schon jetzt, im Hintergrund**
+    /// (2026-12-16): sonst beim ersten Token, und der erste Auftrag wartete
+    /// darauf (beim Modell mit vier Stroemen gut zehn Sekunden). Ein Auftrag,
+    /// der vorher kommt, wartet auf denselben Aufbau. Nach dem Uebernehmen
+    /// der Einstellungen rufen, damit der Arbeitskontext eingeplant ist.
+    pub fn karten_vorbereiten(&self) {
+        self.karten_vorsehen();
+        let modell = Arc::clone(&self.modell);
+        std::thread::spawn(move || modell.wege_vorbereiten());
+    }
+
+    /// **Die Grundsaetze fuer einen Chat ohne Werkzeuge**, oder `None` bei
+    /// einem Modell ohne Hausregel (dann gibt es keinen Systemprompt).
+    pub fn grundsaetze(&self, sprache: crate::einstellungen::Sprache) -> Result<Option<String>, String> {
+        if self.hausregel {
+            myl_local_agent::systemprompt::grundsaetze(sprache).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 impl Modellweg for Oertlichesmodell {
+    fn hausregel(&self) -> bool {
+        self.hausregel
+    }
+
     /// ⚑ **Ohne offene Aktion ist jede Antwort eine eigene**, etwa eine
     /// Nachricht im Gespraech; innerhalb eines Laufs zieht sie aus dessen
     /// Saat.
@@ -1070,6 +1112,7 @@ impl Modellweg for Oertlichesmodell {
     ///
     /// ⚑ Zaehlt nicht in die Tokenzaehler: Kein Auftrag hat das bestellt.
     fn vorwaermen(&self, nachrichten: &[Nachricht], abbruch: &std::sync::atomic::AtomicBool) -> Option<usize> {
+        self.karten_vorsehen();
         let prompt = bauen(self.vorlage(), nachrichten, self.denkt());
         let token = self.wortschatz.encode(&prompt);
         if token.len() >= self.modell.kontextgrenze() {

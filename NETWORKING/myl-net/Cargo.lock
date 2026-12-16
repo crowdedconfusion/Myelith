@@ -2346,7 +2346,7 @@ dependencies = [
 
 [[package]]
 name = "myl-types"
-version = "0.92.2"
+version = "0.92.3"
 dependencies = [
  "blst",
  "borsh",

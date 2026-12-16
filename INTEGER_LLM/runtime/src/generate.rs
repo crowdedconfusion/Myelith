@@ -452,6 +452,13 @@ pub fn dekodieren_fortgesetzt(
     // der KV-Speicher kuerzt**, und das Modell erzeugte plausiblen, aber
     // falschen Text. Niemand saehe es, weil die Ausgabe gut aussieht.
     let gemeinsam = speicher.kuerzen(gewuenscht);
+    // Zur Fehlersuche (`MYL_FORTSETZUNG_SPUR`): was wiederverwendet wird und
+    // was neu vorlaeuft.
+    let spur = std::env::var_os("MYL_FORTSETZUNG_SPUR").is_some();
+    let spur_beginn = std::time::Instant::now();
+    if spur {
+        eprintln!("[fortsetzung] gewuenscht {gewuenscht}, gemeinsam {gemeinsam}, neu {}, Merkpunkte {:?}", token_ids.len() - gemeinsam, speicher.merkpunkte.iter().map(|(p, _)| *p).collect::<Vec<_>>());
+    }
     // ⚑ **Bei rekurrenten Ebenen wird der Zustand unterwegs aufgehoben**,
     //   vor der letzten Merkmarke (siehe `Fortsetzung::merkmarke_setzen`).
     //   Die Vorbereitung laeuft dafuer in zwei Stuecken; ein Stueck und
@@ -504,6 +511,9 @@ pub fn dekodieren_fortgesetzt(
         }
     };
     speicher.token = token_ids.to_vec();
+    if spur {
+        eprintln!("[fortsetzung] Vorlauf {} Token in {} ms", token_ids.len() - gemeinsam, spur_beginn.elapsed().as_millis());
+    }
     let mut wiederverwendung = Wiederverwendung {
         wiederverwendet: gemeinsam,
         neu: token_ids.len() - gemeinsam,

@@ -490,6 +490,9 @@ impl IntegerModel {
                     if let Some(ein) = weg.token(self, token, pos, cache) {
                         return ein;
                     }
+                    if std::env::var_os("MYL_STROMWEG_GRUND").is_some() {
+                        eprintln!("[stromweg] Position {pos} rechnet auf der CPU (Speicher bei {})", cache.positionen_der_ebene(self.layers.iter().find(|l| !l.ist_rekurrent()).map_or(0, |l| l.layer_idx)));
+                    }
                 }
                 None => {
                     self.kartenweg.get_or_init(|| {

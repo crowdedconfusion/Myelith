@@ -532,6 +532,8 @@ fn modell_waehlen_aus(
     match geladen {
         Ok(mut m) => {
             m.uebernehmen(&e.modell);
+            // ⚑ Der Weg auf die Karten entsteht, waehrend der Mensch tippt.
+            m.karten_vorbereiten();
             // ⚑ **Die Bestaetigung nennt Namen und Pfad** (Festlegung
             // des Projektinhabers, 2026-09-11). Der Name sagt, womit
             // man spricht; der Pfad sagt, welches Artefakt es wirklich
@@ -3009,7 +3011,9 @@ fn auftrag_fahren_als(stand: &mut Stand, auftrag: &str, art: Auftragsart) -> Opt
     if let Some(m) = stand.modell.as_mut() {
         m.beobachter = None;
     }
-    let (gesehen, wieviele) = anzeige.beenden();
+    // ⚑ **Stand die Antwort schon live da** (2026-12-16), wird sie nicht
+    //   noch einmal als Block gedruckt; sie steht gesetzt auf dem Schirm.
+    let (gesehen, wieviele, live) = anzeige.beenden_mit_strom();
     stand.modus = modus_nach_dem_lauf();
     // Erst den Rohmodus zurueck, dann drucken: In ihm braucht jede
     // Zeile ein `\r`, und das will niemand in jedem `println!` stehen
@@ -3028,14 +3032,27 @@ fn auftrag_fahren_als(stand: &mut Stand, auftrag: &str, art: Auftragsart) -> Opt
     match (&aus.ende, aus.antwort.as_deref()) {
         // ⛔️ Angehalten: der Text bis dahin, und dass es der Notaus war.
         (myl_client::Ende::Tuer(myl_client::Tuerfehler::Abgebrochen { bisher }), _) => {
-            if !bisher.trim().is_empty() {
+            if !live && !bisher.trim().is_empty() {
                 println!("{}", crate::antwort::setzen(bisher, &rollen, farbig));
             }
             let satz = "  Notaus: Der Auftrag wurde angehalten. Das Gespraech bleibt, wie es ist.";
             println!("{}", rollen.warnung.faerben(satz, farbig));
         }
-        (_, Some(a)) => println!("{}", crate::antwort::setzen(a, &rollen, farbig)),
-        (_, None) => println!("{}", rollen.warnung.faerben("(keine Schlussantwort)", farbig)),
+        (_, Some(a)) => {
+            if !live {
+                println!("{}", crate::antwort::setzen(a, &rollen, farbig));
+            }
+        }
+        // ⚑ **Ohne Antwort steht der Grund dabei** (2026-12-15): Ein Fehler
+        //   der Tuer, eine Grenze oder ein Steckenbleiben sah vorher aus wie
+        //   ein fertiger Lauf ohne Text („0 Schritte, keine Schlussantwort").
+        (ende, None) => {
+            let satz = match ende {
+                myl_client::Ende::Fertig => "(keine Schlussantwort)".to_string(),
+                anders => format!("(keine Schlussantwort: {anders})"),
+            };
+            println!("{}", rollen.warnung.faerben(&satz, farbig));
+        }
     }
     // ⚑ **Die Loop-Erkennung sagt, warum sie anhielt** (2026-10-17): Seit
     //   die Schritte ohne Grenze sind, ist sie der haeufigste Grund, und ohne

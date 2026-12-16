@@ -230,6 +230,22 @@ struct Lage {
     /// Sie beginnt mit `\r` und raeumte damit genau das weg, was gerade
     /// entsteht.
     strom_offen: bool,
+    /// **Die Antwort, live gesetzt** (2026-12-16): fertige Zeilen stehen
+    /// gesetzt, die angefangene als Vorschau, die beim naechsten Stueck
+    /// ueberschrieben wird.
+    setzer: crate::antwort::Zeilensetzer,
+    /// Wie viele Bildschirmzeilen die Vorschau gerade belegt.
+    vorschau_reihen: usize,
+    /// Die Vorschau, wie sie gerade dasteht.
+    vorschau_text: String,
+    /// Ob eine angefangene Zeile des Denkens dasteht (nur ausfuehrlich).
+    denk_offen: bool,
+    /// Ob der Schritt zu Ende ist: Dann wird die Vorschau zur Zeile und ein
+    /// offener Codeblock geschlossen.
+    strom_ende: bool,
+    /// Ob Antworttext live dastand; dann wird er am Ende nicht noch einmal
+    /// gedruckt.
+    gestreamt: bool,
     /// Zustand des Zufalls.
     saat: u64,
     /// Ob nach dem Beenden gefragt wurde, und die Frage noch offen ist.
@@ -380,6 +396,12 @@ impl Anzeige {
             gezaehlt: 0,
             details: false,
             strom: Vec::new(),
+            setzer: crate::antwort::Zeilensetzer::default(),
+            vorschau_reihen: 0,
+            vorschau_text: String::new(),
+            denk_offen: false,
+            strom_ende: false,
+            gestreamt: false,
             zuletzt: None,
             strom_offen: false,
             saat,
@@ -398,8 +420,17 @@ impl Anzeige {
         };
         anfangslage.neuer_spruch();
 
+        // Was ausserhalb des Laufs gemeldet wurde, steht jetzt in der Zeitleiste.
+        {
+            let mut a = AUSSTEHEND.lock().unwrap_or_else(|e| e.into_inner());
+            anfangslage.offen.append(&mut a.0);
+            if let Some(t) = a.1.clone() {
+                anfangslage.was = t;
+            }
+        }
         let lage = Arc::new(Mutex::new(anfangslage));
         let laeuft = Arc::new(AtomicBool::new(true));
+        *LAUFENDE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::clone(&lage), am_schirm));
         // ⚑ **Das Logo fliesst, solange der Auftrag laeuft**, und setzt
         // dort fort, wo es beim vorigen stehenblieb ([`crate::schimmer`]).
         // Ohne Schirm gibt es niemanden, der es sieht, und keinen Faden,
@@ -535,7 +566,7 @@ impl Anzeige {
         for _ in 0..50 {
             std::thread::sleep(Duration::from_millis(4));
             match self.lage.lock() {
-                Ok(l) if l.offen.is_empty() => return,
+                Ok(l) if l.offen.is_empty() && l.strom.is_empty() && !l.strom_ende => return,
                 Ok(_) => {}
                 Err(_) => return,
             }
@@ -566,9 +597,7 @@ impl Anzeige {
     /// Schliesst eine angefangene Stromzeile, falls eine offen ist.
     fn strom_schliessen(&self) {
         if let Ok(mut l) = self.lage.lock() {
-            if l.strom_offen {
-                l.strom.push((false, "\n".to_string()));
-            }
+            l.strom_ende = true;
         }
         self.spuelen();
     }
@@ -577,8 +606,16 @@ impl Anzeige {
     ///
     /// Gibt zurueck, ob die Details eingeschaltet waren: Wer sie nicht
     /// gesehen hat, soll wenigstens erfahren, dass es sie gab.
-    pub fn beenden(mut self) -> (bool, usize) {
+    pub fn beenden(self) -> (bool, usize) {
+        let (details, gezaehlt, _) = self.beenden_mit_strom();
+        (details, gezaehlt)
+    }
+
+    /// Wie [`Self::beenden`], dazu ob die Antwort live dastand (dann steht
+    /// sie schon gesetzt auf dem Schirm).
+    pub fn beenden_mit_strom(mut self) -> (bool, usize, bool) {
         self.strom_schliessen();
+        *LAUFENDE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.laeuft.store(false, Ordering::Relaxed);
         if let Some(f) = self.faden.take() {
             let _ = f.join();
@@ -596,8 +633,8 @@ impl Anzeige {
         }
         let l = self.lage.lock();
         match l {
-            Ok(l) => (l.details, l.gezaehlt),
-            Err(_) => (false, 0),
+            Ok(l) => (l.details, l.gezaehlt, l.gestreamt),
+            Err(_) => (false, 0, false),
         }
     }
 }
@@ -760,6 +797,10 @@ fn takten(
         }
         takt = takt.wrapping_add(1);
     }
+    // ⚑ **Ein letzter Takt nach dem Ende**: Was `beenden` noch abgeschlossen
+    //   hat (die letzte Zeile der Antwort, ein offener Codeblock), steht sonst
+    //   nie da.
+    zeichnen(&lage, takt, bild, schirm, &zaehler);
 }
 
 /// **Welche Taste welche Antwort ist.**
@@ -1052,6 +1093,217 @@ fn abbrechen(schirm: Option<Schirm>) -> ! {
     std::process::exit(130);
 }
 
+/// Die Lage des laufenden Auftrags, fuer Meldungen von ausserhalb (die
+/// Laufzeit kennt die Anzeige nicht).
+static LAUFENDE: Mutex<Option<(Arc<Mutex<Lage>>, bool)>> = Mutex::new(None);
+
+/// **Was ausserhalb eines Laufs gemeldet wurde** (der Weg auf die Karten
+/// entsteht im Hintergrund, waehrend der Mensch tippt): Zeilen fuer die
+/// Zeitleiste des naechsten Laufs und die letzte Taetigkeit, solange sie
+/// andauert. ⚑ Gedruckt wird ausserhalb eines Laufs nichts; es stuende mitten
+/// in der Eingabe.
+static AUSSTEHEND: Mutex<(Vec<Zeitzeile>, Option<String>)> = Mutex::new((Vec::new(), None));
+
+/// **Eine Meldung der Laufzeit ueber die Karten** (Auftrag des
+/// Projektinhabers, 2026-12-16), statt einer rohen Zeile mitten im Lauf:
+/// Was gerade geschieht, steht in der Statuszeile („ermittle den optimalen
+/// Datenstrom“, dann die Zuteilung), das Ergebnis als Zeile in der
+/// Zeitleiste. Ausserhalb eines Laufs steht das Ergebnis als gewoehnliche
+/// Zeile da.
+pub fn kartenmeldung(m: &myl_client::kartentext::Kartenmeldung) {
+    use myl_client::kartentext::Kartentext;
+    let text = myl_client::kartentext::text(m);
+    let laufend = LAUFENDE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let zeile = match &text {
+        Kartentext::Zeile(t) => Some((Art::Hinweis, format!("  · {t}"))),
+        Kartentext::Warnung(t) => Some((Art::Abgelehnt, format!("  ⚑ {t}"))),
+        Kartentext::Taetigkeit(_) | Kartentext::Nichts => None,
+    };
+    match laufend {
+        Some((lage, true)) => {
+            if let Ok(mut l) = lage.lock() {
+                match text {
+                    Kartentext::Taetigkeit(t) => l.was = t,
+                    Kartentext::Zeile(_) => l.was = "thinking".to_string(),
+                    _ => {}
+                }
+                if let Some((art, z)) = zeile {
+                    l.offen.push(Zeitzeile { art, kurz: Some(z.clone()), voll: z });
+                }
+            }
+        }
+        Some((_, false)) => {
+            if let Some((_, z)) = zeile {
+                println!("{z}");
+            }
+        }
+        None => {
+            let mut a = AUSSTEHEND.lock().unwrap_or_else(|e| e.into_inner());
+            match text {
+                Kartentext::Taetigkeit(t) => a.1 = Some(t),
+                Kartentext::Zeile(_) => a.1 = None,
+                _ => {}
+            }
+            if let Some((art, z)) = zeile {
+                a.0.push(Zeitzeile { art, kurz: Some(z.clone()), voll: z });
+            }
+        }
+    }
+}
+
+/// **Der Strom des Modells auf den Schirm** (Auftrag des Projektinhabers,
+/// 2026-12-16: die Antwort live, nicht als Block am Ende).
+///
+/// ⚑ **Die Antwort steht gesetzt da, waehrend sie entsteht**: Fertige Zeilen
+/// setzt der [`crate::antwort::Zeilensetzer`] genau so, wie sie am Ende
+/// stuenden; die angefangene steht als Vorschau und wird bei jedem neuen
+/// Stueck ueberschrieben. Am Ende des Schritts wird sie zur Zeile, und ein
+/// offener Codeblock bekommt sein Ende.
+///
+/// ⚑ **Das Denken nur ausfuehrlich**, roh, kursiv und gedaempft, wie bisher:
+/// Es ist nicht die Antwort.
+fn strom_zeichnen(l: &mut Lage, aus: &mut impl Write, rollen: &design::Rollen, farbig: bool) {
+    let stuecke = std::mem::take(&mut l.strom);
+    let ende = std::mem::replace(&mut l.strom_ende, false);
+    l.setzer.roh = !farbig;
+    let mut fertig: Vec<String> = Vec::new();
+    for (denken, text) in stuecke {
+        if denken {
+            if !l.details {
+                continue;
+            }
+            vorschau_weg(l, aus);
+            if !l.denk_offen {
+                let _ = write!(aus, "\r\x1b[2K");
+                if absatz_noetig(l.zuletzt, Block::Text) {
+                    let _ = write!(aus, "\r\n");
+                }
+                l.zuletzt = Some(Block::Text);
+            }
+            let _ = write!(aus, "{}", rollen.gedanke.faerben(&text.replace('\n', "\r\n"), farbig));
+            l.denk_offen = !text.ends_with('\n');
+            continue;
+        }
+        fertig.extend(l.setzer.schluck(&text, rollen));
+    }
+    if ende {
+        fertig.extend(l.setzer.ende(rollen));
+    }
+    let vorschau = l.setzer.vorschau(rollen);
+    if !fertig.is_empty() || vorschau != l.vorschau_text {
+        if l.vorschau_reihen == 0 {
+            if l.denk_offen {
+                let _ = write!(aus, "\r\n");
+                l.denk_offen = false;
+            }
+            let _ = write!(aus, "\r\x1b[2K");
+            if absatz_noetig(l.zuletzt, Block::Text) {
+                let _ = write!(aus, "\r\n");
+            }
+            l.zuletzt = Some(Block::Text);
+        }
+        vorschau_weg(l, aus);
+        for z in &fertig {
+            let _ = write!(aus, "{z}\r\n");
+        }
+        if !vorschau.is_empty() {
+            let _ = write!(aus, "{vorschau}");
+            l.vorschau_reihen = reihen(&vorschau);
+        }
+        l.gestreamt = true;
+        l.vorschau_text = vorschau;
+    }
+    if ende && l.denk_offen {
+        let _ = write!(aus, "\r\n");
+        l.denk_offen = false;
+    }
+    let _ = aus.flush();
+    l.strom_offen = l.vorschau_reihen > 0 || l.denk_offen;
+}
+
+/// Raeumt die Vorschau weg; danach steht der Wagen am Anfang ihrer ersten
+/// Zeile.
+///
+/// ⚠️ **Zeile fuer Zeile geloescht, nicht bis zum Ende des Schirms**: Unter
+/// dem Rollbereich stehen die Ladezeile und der Eingaberahmen.
+fn vorschau_weg(l: &mut Lage, aus: &mut impl Write) {
+    let n = std::mem::replace(&mut l.vorschau_reihen, 0);
+    l.vorschau_text.clear();
+    if n == 0 {
+        return;
+    }
+    let _ = write!(aus, "\r");
+    if n > 1 {
+        let _ = write!(aus, "\x1b[{}A", n - 1);
+    }
+    for i in 0..n {
+        let _ = write!(aus, "\x1b[2K");
+        if i + 1 < n {
+            let _ = write!(aus, "\x1b[1B");
+        }
+    }
+    if n > 1 {
+        let _ = write!(aus, "\x1b[{}A", n - 1);
+    }
+    let _ = write!(aus, "\r");
+}
+
+/// **Wie viele Bildschirmzeilen ein Text belegt**, ohne Farbsequenzen, mit
+/// breiten Zeichen doppelt.
+fn reihen(text: &str) -> usize {
+    let spalten = crossterm::terminal::size().map_or(80, |(b, _)| usize::from(b.max(1)));
+    sichtbare_breite(text).div_ceil(spalten).max(1)
+}
+
+/// Die sichtbare Breite: ohne `ESC [ … Buchstabe`, breite Zeichen doppelt.
+pub(crate) fn sichtbare_breite(text: &str) -> usize {
+    let mut breite = 0;
+    let mut zeichen = text.chars().peekable();
+    while let Some(c) = zeichen.next() {
+        if c == '\x1b' {
+            if zeichen.peek() == Some(&'[') {
+                zeichen.next();
+                for d in zeichen.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        breite += zeichenbreite(c);
+    }
+    breite
+}
+
+#[cfg(test)]
+mod breitenprobe {
+    /// Farbsequenzen zaehlen nicht, breite Zeichen doppelt.
+    #[test]
+    fn die_sichtbare_breite() {
+        assert_eq!(super::sichtbare_breite("\x1b[1;38;2;1;2;3mAb\x1b[0m c"), 4);
+        assert_eq!(super::sichtbare_breite("日本"), 4);
+        assert_eq!(super::sichtbare_breite("e\u{301}"), 1);
+    }
+}
+
+fn zeichenbreite(c: char) -> usize {
+    let u = c as u32;
+    match u {
+        0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
+        0x1100..=0x115F
+        | 0x2E80..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1FAFF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
 fn zeichnen(
     lage: &Arc<Mutex<Lage>>,
     takt: usize,
@@ -1174,30 +1426,8 @@ fn zeichnen(
     // ⚑ **Solange Token fliessen, gehoert die Zeile ihnen.** Die
     // Statuszeile beginnt mit `\r` und raeumte weg, was gerade
     // entsteht; sie kommt zurueck, sobald der Schritt zu Ende ist.
-    if !l.strom.is_empty() {
-        let stuecke = std::mem::take(&mut l.strom);
-        if l.details {
-            if !l.strom_offen {
-                let _ = write!(aus, "\r\x1b[2K");
-                if absatz_noetig(l.zuletzt, Block::Text) {
-                    let _ = write!(aus, "\r\n");
-                }
-            }
-            l.zuletzt = Some(Block::Text);
-            // ⚑ **Gedaempft, denn es ist der Rohstrom.** Danach steht
-            // dieselbe Antwort noch einmal da, gesetzt und geordnet;
-            // **ohne den Unterschied in der Farbe liest sich das wie
-            // eine Wiederholung und nicht wie Live und Ergebnis.** Das
-            // Denken steht zusaetzlich kursiv: Es ist nicht die Antwort.
-            //
-            // Im Rohmodus braucht jeder Umbruch seinen Wagenruecklauf.
-            for (denken, text) in &stuecke {
-                let stil = if *denken { rollen.gedanke } else { rollen.beiwerk };
-                let _ = write!(aus, "{}", stil.faerben(&text.replace('\n', "\r\n"), farbig));
-            }
-            let _ = aus.flush();
-            l.strom_offen = !stuecke.last().is_some_and(|(_, t)| t.ends_with('\n'));
-        }
+    if !l.strom.is_empty() || l.strom_ende {
+        strom_zeichnen(&mut l, &mut aus, &rollen, farbig);
         if l.strom_offen {
             return;
         }
@@ -1444,6 +1674,12 @@ mod tests {
             gezaehlt: 0,
             details: false,
             strom: Vec::new(),
+            setzer: crate::antwort::Zeilensetzer::default(),
+            vorschau_reihen: 0,
+            vorschau_text: String::new(),
+            denk_offen: false,
+            strom_ende: false,
+            gestreamt: false,
             zuletzt: None,
             strom_offen: false,
             saat: 1,
@@ -1479,6 +1715,12 @@ mod tests {
             gezaehlt: 0,
             details: false,
             strom: Vec::new(),
+            setzer: crate::antwort::Zeilensetzer::default(),
+            vorschau_reihen: 0,
+            vorschau_text: String::new(),
+            denk_offen: false,
+            strom_ende: false,
+            gestreamt: false,
             zuletzt: None,
             strom_offen: false,
             saat: 7,
@@ -1678,6 +1920,12 @@ mod abbruchprobe {
             gezaehlt: 0,
             details: false,
             strom: Vec::new(),
+            setzer: crate::antwort::Zeilensetzer::default(),
+            vorschau_reihen: 0,
+            vorschau_text: String::new(),
+            denk_offen: false,
+            strom_ende: false,
+            gestreamt: false,
             zuletzt: None,
             strom_offen: false,
             saat: 1,

@@ -302,6 +302,15 @@ pub trait Modellweg {
     /// Das Ende der Aktion aus [`Self::aktion_beginnen`].
     fn aktion_beenden(&self) {}
 
+    /// **Laeuft dieses Modell unter der Hausregel** (`crate::systemprompt`)?
+    ///
+    /// ⚑ **Vorgabe ja**, fuer jede Tuer und jedes Modell. Nein sagt nur ein
+    /// lokales Modell, das sich selbst als experimentell ausweist und dessen
+    /// Abdruck privat ist (der Client prueft beides beim Laden).
+    fn hausregel(&self) -> bool {
+        true
+    }
+
     /// **Wie [`Self::chat`], haelt aber an, sobald `abbruch` steht**, und
     /// meldet dann [`Tuerfehler::Abgebrochen`].
     ///

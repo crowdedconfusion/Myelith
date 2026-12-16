@@ -551,7 +551,7 @@ impl Kartenweg {
         let alle = Wegkarte::alle();
         let mut zahl = if std::env::var("MYL_KARTENWEG_KARTEN").is_ok_and(|v| v.trim() == "1") { 1 } else { alle.len().min(2) };
         if zahl == 2 && (alle[0].fremdzugriff(&alle[1]).is_err() || alle[1].fremdzugriff(&alle[0]).is_err()) {
-            eprintln!("⚠️ Kartenweg: die Karten sehen einander nicht, eine Karte");
+            crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung("⚠️ Kartenweg: die Karten sehen einander nicht, eine Karte".to_string()));
             zahl = 1;
         }
         if zahl == 0 {
@@ -562,7 +562,7 @@ impl Kartenweg {
             Ok(w) => Some(w),
             Err(grund) => {
                 KARTENWEG_AKTIV.store(false, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("⚠️ Kartenweg aus: {grund}");
+                crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!("⚠️ Kartenweg aus: {grund}")));
                 None
             }
         }
@@ -779,7 +779,7 @@ impl Kartenweg {
     ) -> Option<Wegauftrag> {
         let mut v = if echt {
             let dm = Dauermatrix::anlegen_auf(stueck.gewichte(), zeilen, spalten, &karte)
-                .map_err(|e| eprintln!("⚠️ Kartenweg: {e}"))
+                .map_err(|e| crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!("⚠️ Kartenweg: {e}"))))
                 .ok()?;
             let v = dm.wegauftrag();
             matrizen.push(dm);
@@ -1193,7 +1193,7 @@ impl Kartenweg {
         if let Err(e) = self.spiegel_bereit(m, cache, pos + 1, pos) {
             static GEMELDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !GEMELDET.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("⚠️ Kartenweg: der KV-Spiegel fuer {} Positionen passt nicht auf die Karte ({e}); dieser Speicher rechnet auf der CPU", pos + 1);
+                crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!("⚠️ Kartenweg: der KV-Spiegel fuer {} Positionen passt nicht auf die Karte ({e}); dieser Speicher rechnet auf der CPU", pos + 1)));
             }
             return None;
         }
@@ -1414,7 +1414,7 @@ impl Kartenweg {
             match self.stapel_anlegen(m) {
                 Ok(p) => *puffer = Some(p),
                 Err(e) => {
-                    eprintln!("⚠️ Kartenweg: kein gebuendelter Vorlauf: {e}");
+                    crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!("⚠️ Kartenweg: kein gebuendelter Vorlauf: {e}")));
                     return None;
                 }
             }

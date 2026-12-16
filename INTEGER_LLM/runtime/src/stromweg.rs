@@ -23,9 +23,18 @@
 //! ist an ihr gemessen (`kartenweg_proben.rs`); die Reihenfolge der Schritte
 //! ist die von `vierstrom_ebene`. Was der Weg nicht kennt, laesst den Token
 //! auf der CPU: die N-Gramm-Einbettung rechnet die CPU mitten im Token (ihr
-//! Zustand gehoert dem Speicher der CPU), und ab der Laenge, ab der die
-//! Blockauswahl auswaehlt, rechnet der ganze Token wie bisher. Abschalten mit
-//! `MYL_STROMWEG=0`.
+//! Zustand gehoert dem Speicher der CPU). Abschalten mit `MYL_STROMWEG=0`.
+//!
+//! ⚑ **Die Blockauswahl rechnet auf der Karte** (2026-12-15): Bis dahin
+//! rechnete ab ihrer Grenze (`bloecke * verdichtung`, etwa 2048) jeder Token den
+//! alten Weg auf der CPU, zwei bis drei Token je Sekunde, und die Ansage des
+//! Agenten liegt schon darueber. Jetzt bilden `myl_index_*` die Abfrage des
+//! Index und den Schluessel eines eben vollen Blocks, werten alle vollen
+//! Bloecke, waehlen die besten (bei Gleichstand der fruehere) und legen die
+//! gewaehlten Positionen zusammen; `myl_aufmerksamkeit_wahl` liest dann nur
+//! sie. Die Position lesen diese Kerne aus dem Speicher der Karte (`w.pos`),
+//! also bleiben sie in den aufgenommenen Ablaeufen. Unter der Grenze kehren
+//! sie sofort zurueck.
 //!
 //! ⛔️ **Wer gilt:** Zustand und Faltungsfenster der rekurrenten Ebenen liegen
 //! auf den Karten und gelten dort (`Zustandsspeicher::wegzustand_teile`). Der
@@ -43,11 +52,17 @@ use crate::model::{Feedforward, IntegerModel, Mischer, QTensor, TransformerLayer
 /// keine neuen an (vorhandene bleiben, etwa die der N-Gramm-Einbettung).
 pub static STROMWEG_AKTIV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Platz je Karte, der nicht dem Weg gehoert: Kopf (bei zwei Karten je
-/// rund 0,65 GiB), Spiegel (bis 2048 Positionen einige zehn MB), Puffer des
-/// Treibers. ⚠️ Eine Vorgabe; mit 3 GiB blieben nach allem 2,3 GiB frei,
-/// mit 1,5 GiB noch 0,75.
-const RESERVE: u64 = 1 << 30;
+// ⚑ **Platz je Karte, der nicht dem Weg gehoert**, wird je Karte gerechnet
+// (`Stromweg::spiegel_bytes`, Kopf, `RESERVE_TREIBER`). 📌 Bis zum
+// 2026-12-16 eine feste Reserve von 1 GiB; sie reichte fuer den Kopf und
+// einen Spiegel bis 16 384 Positionen.
+
+/// **Was je Karte neben Kopf und Spiegel frei bleibt**: Puffer des Treibers,
+/// Ablaeufe, Arbeitspuffer.
+const RESERVE_TREIBER: u64 = 384 << 20;
+
+/// Wie viele Positionen der Spiegel ohne Vorgabe des Clients vorsieht.
+const KONTEXT_VORGABE: usize = 32 * 1024;
 
 /// **Der Tausch im Betrieb**: hoechstens so viele Tausche je Token (ueber alle
 /// Ebenen), Zaehler mit Abklingen `c - c >> 4` und Stufe `2^8`, Hysterese 20 %.
@@ -126,6 +141,12 @@ struct Sarbeit {
     f: u64,
     eins: u64,
     null: u64,
+    /// Die Position dieses Tokens (int32), je Token hochgeladen: Die Kerne der
+    /// Blockauswahl lesen sie hier, damit sie im Ablauf bleiben.
+    pos: u64,
+    /// Die rohe Abfrage des Index (`koepfe * kopf_dim`), normiert und gedreht.
+    iq: u64,
+    iqn: u64,
 }
 
 /// Die Tafeln auf einer Karte.
@@ -190,14 +211,57 @@ struct Aplan {
     kg: u64,
     kgs: u64,
     o: Tafel,
-    /// Der rohe Schluessel des Index der Blockauswahl, falls es sie gibt.
+    /// Der rohe Schluessel des Index der Blockauswahl (ins Abholbereich) und
+    /// die rohe Abfrage (nach `w.iq`), falls es sie gibt.
     index: Option<Tafel>,
+    /// Die Blockauswahl auf der Karte.
+    auswahl: Option<Iplan>,
     q_frac: u8,
     k_frac: u8,
     q_out: u8,
     k_out: u8,
     v_frac: u8,
     attn_out_frac: u8,
+}
+
+/// **Die Blockauswahl einer achtsamen Ebene auf der Karte.**
+struct Iplan {
+    qg: u64,
+    qgs: u64,
+    kg: u64,
+    kgs: u64,
+    koepfe: usize,
+    kd: usize,
+    /// Token je Block.
+    r: usize,
+    /// Wie viele Bloecke eine Abfrage sieht.
+    k: usize,
+    q_frac: u8,
+    k_frac: u8,
+    q_out: u8,
+    k_out: u8,
+}
+
+/// Wo der Spiegel einer achtsamen Ebene liegt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Kvort {
+    k: u64,
+    v: u64,
+    ablage: u64,
+    kap: usize,
+    ix: Option<Ixort>,
+}
+
+/// Wo der Spiegel der Blockauswahl einer achtsamen Ebene liegt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Ixort {
+    ring: u64,
+    bloecke: u64,
+    wertung: u64,
+    wahl: u64,
+    kc: u64,
+    vc: u64,
+    kap2: usize,
 }
 
 enum Mplan {
@@ -291,8 +355,40 @@ struct Steil {
 /// `gespiegelt` Positionen.
 pub struct Stromspiegel {
     teile: Vec<(Wegkarte, Vec<Wegpuffer>, Vec<Wegpuffer>, Wegpuffer)>,
+    /// Je Karte der Spiegel der Blockauswahl, falls das Modell sie hat.
+    index: Vec<Option<Indexspiegel>>,
     kap: usize,
     pub(crate) gespiegelt: usize,
+    /// Wie viele Blockschluessel auf den Karten stehen.
+    bloecke_gespiegelt: usize,
+    /// Ob der Ring der rohen Indexschluessel zum Stand passt; nach dem
+    /// Kuerzen nicht (spaetere Positionen koennen seine Plaetze belegt haben).
+    ring_gueltig: bool,
+}
+
+impl Stromspiegel {
+    /// **Gilt danach nur noch fuer die ersten `laenge` Positionen**: Werte,
+    /// Blockschluessel und Ring dahinter werden neu geschrieben, die davor
+    /// sind dieselben Token und bleiben.
+    pub(crate) fn kuerzen(&mut self, laenge: usize) {
+        self.gespiegelt = self.gespiegelt.min(laenge);
+        self.ring_gueltig = false;
+        // Die Blockschluessel klemmt `spiegel_bereit` auf den Stand der CPU.
+    }
+}
+
+/// **Der Spiegel der Blockauswahl einer Karte**: je achtsamer Ebene die
+/// Blockschluessel (`[kap / r][kd]`) und der Ring der letzten `r` rohen
+/// Schluessel, dazu fuer alle Ebenen nacheinander die Wertungen, die Wahl
+/// und die zusammengelegten k und v (`[kvn][kap2][d]`).
+struct Indexspiegel {
+    bloecke: Vec<Wegpuffer>,
+    ring: Vec<Wegpuffer>,
+    wertung: Wegpuffer,
+    wahl: Wegpuffer,
+    kc: Wegpuffer,
+    vc: Wegpuffer,
+    kap2: usize,
 }
 
 impl std::fmt::Debug for Stromspiegel {
@@ -308,12 +404,13 @@ pub struct Stromweg {
     stroeme: usize,
     kvn: usize,
     d: usize,
-    /// Bis zu welcher Laenge (Positionen) kein Token auswaehlt.
-    grenze: usize,
     /// Je Ebene: Karte und Platz in deren Liste.
     ort: Vec<(usize, usize)>,
     /// Die geplanten Tausche je Karte (Ebene in der Karte, heiss, kalt).
     geplant: std::sync::Mutex<Vec<Vec<(usize, usize, usize)>>>,
+    /// Plaetze des Spiegels, fuer die beim Bauen Platz gelassen wurde; so
+    /// weit waechst der Spiegel hoechstens, solange der Bedarf darin liegt.
+    kap_vorgesehen: usize,
 }
 
 impl std::fmt::Debug for Stromweg {
@@ -376,7 +473,7 @@ impl Stromweg {
         match Self::bauen_auf(m, vs, &karten[..karten.len().min(2)]) {
             Ok(w) => Some(w),
             Err(grund) => {
-                eprintln!("⚠️ Stromweg aus: {grund}");
+                crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!("⚠️ Stromweg aus: {grund}")));
                 STROMWEG_AKTIV.store(false, std::sync::atomic::Ordering::Relaxed);
                 None
             }
@@ -385,6 +482,7 @@ impl Stromweg {
 
     fn bauen_auf(m: &IntegerModel, vs: &Vierstrom, karten: &[Wegkarte]) -> Result<Stromweg, String> {
         let beginn = std::time::Instant::now();
+        crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Suche);
         let hs = m.hidden_size;
         let s_n = vs.stroeme;
         let breite = s_n * hs;
@@ -400,11 +498,21 @@ impl Stromweg {
                 ne.wert.ort_festlegen(Some(&karten[0]));
             }
         }
-        // Die Grenze der Blockauswahl: Bis dahin waehlt keine Abfrage aus.
-        let grenze = vs.ebenen.iter().filter_map(|e| e.blockauswahl.as_ref()).map(|ba| ba.bloecke * ba.verdichtung).min().unwrap_or(usize::MAX);
 
         // --- Welche Ebene auf welcher Karte, welche Experten mit Platz ---
-        let erste_hinten = n_eb.div_ceil(p);
+        // ⚑ **Die erste Ebene der zweiten Karte**: Bei zwei Karten und einer
+        //   N-Gramm-Einbettung eine Ebene vor der Mitte, denn die erste Karte
+        //   rechnet diese Ebene mitten im Token ueber die CPU. Gemessen
+        //   (2026-12-16, Fliessband, 3139 Token): Mitte 12,3 gegen 10,9 ms je
+        //   Token, eine davor 11,3 gegen 11,6 ms, rund 4 % schneller; zwei
+        //   davor kippt es. `MYL_STROMWEG_TEILUNG` setzt sie.
+        let mitte = n_eb.div_ceil(p);
+        let vorgabe = if p == 2 && vs.ebenen.iter().take(mitte).any(|e| e.ngramm.is_some()) { mitte - 1 } else { mitte };
+        let erste_hinten = std::env::var("MYL_STROMWEG_TEILUNG")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&t| t > 0 && t < n_eb)
+            .unwrap_or(vorgabe);
         let karte_von = |i: usize| if p == 1 { 0 } else { usize::from(i >= erste_hinten) };
         let mut pflicht = vec![0u64; p];
         let mut experten_bytes = 0u64;
@@ -439,6 +547,19 @@ impl Stromweg {
         }
         let schluss = &vs.schluss;
         pflicht[p - 1] += bytes_von(&schluss.ab) + bytes_von(&schluss.auf);
+        // ⛔️ **Platz fuer Kopf und Spiegel des ganzen Kontexts, vorab**
+        //   (2026-12-16). Vorher hielt eine feste Reserve von 1 GiB je Karte
+        //   den Kopf (0,64 GiB) und den Spiegel; ab 16 384 Positionen passte
+        //   der Spiegel nicht mehr („out of memory“), und jeder weitere Token
+        //   rechnete auf der CPU, drei bis vier je Sekunde. Jetzt ist der
+        //   Spiegel fuer den Arbeitskontext eingeplant, und die Experten
+        //   bekommen, was danach bleibt.
+        let kap_vorgesehen = Self::kap_fuer(m, crate::verteilung::kontext_vorgesehen().unwrap_or(KONTEXT_VORGABE));
+        let mut reserve = vec![0u64; p];
+        for (c, r) in reserve.iter_mut().enumerate() {
+            let achtsame_c = m.layers.iter().enumerate().filter(|(i, l)| karte_von(*i) == c && !l.ist_rekurrent()).count();
+            *r = m.kopf_bytes_auf_karte().div_ceil(p as u64) + Self::spiegel_bytes(m, vs, achtsame_c, kap_vorgesehen) + RESERVE_TREIBER;
+        }
         // ⚑ Experten nach Gebrauch je Token (Profil, sonst alle gleich),
         //   ueber alle Ebenen einer Karte verglichen, bis das Budget voll ist.
         let mut da: Vec<Vec<bool>> = m
@@ -457,7 +578,7 @@ impl Stromweg {
         let gebrauch = m.gebrauch.get();
         for (c, karte) in karten.iter().enumerate() {
             let frei = karte.steckbrief().speicher_frei as u64;
-            let mut budget = crate::verteilung::budget(frei, RESERVE).saturating_sub(pflicht[c]);
+            let mut budget = crate::verteilung::budget(frei, reserve[c]).saturating_sub(pflicht[c]);
             // (Ebene, Experte, Zaehlung, Summe der Ebene)
             let mut liste: Vec<(usize, usize, u64, u64)> = Vec::new();
             for (i, l) in m.layers.iter().enumerate().filter(|(i, _)| karte_von(*i) == c) {
@@ -481,6 +602,7 @@ impl Stromweg {
             }
         }
 
+        crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Zuteilung { karten: p });
         // --- Je Karte: Tafeln, Arbeit, Ebenen ---
         let k_max = m.layers.iter().filter_map(|l| if let Feedforward::Moe(moe) = &l.ffn { Some(moe.top_k) } else { None }).max().unwrap_or(1);
         let ms = m.zustandsmasse.as_ref().ok_or("ohne Zustandsmasse")?;
@@ -499,6 +621,7 @@ impl Stromweg {
             })
             .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         let breit = |n: usize| n.max(1) * 2;
+        let index_q = vs.ebenen.iter().filter_map(|e| e.blockauswahl.as_ref()).map(|ba| ba.koepfe * ba.kopf_dim).max().unwrap_or(1);
         let arbeit_bauen = |a: &mut Ablage| -> Sarbeit {
             let wahl = a.platz(ausgerichtet(hs * 2) + 8 * k_max);
             Sarbeit {
@@ -546,6 +669,9 @@ impl Stromweg {
                 f: a.platz(breit(hs)),
                 eins: a.i8s(&vec![1i8; sd.max(d).max(1)]),
                 null: a.platz(sd.max(d).max(64)),
+                pos: a.platz(16),
+                iq: a.platz(breit(index_q)),
+                iqn: a.platz(breit(index_q)),
             }
         };
         let tafeln_bauen = |a: &mut Ablage| -> Stafeln {
@@ -637,17 +763,36 @@ impl Stromweg {
             let zeilen: Vec<String> = da.iter().map(|d| d.iter().map(|&b| if b { '1' } else { '0' }).collect()).collect();
             let _ = std::fs::write(format!("{pfad}.da"), zeilen.join("\n"));
         }
-        let gib = |b: u64| crate::verteilung::dezimal(b, 1 << 30, 1);
         let liegen: usize = da.iter().flatten().filter(|&&x| x).count();
         let alle: usize = da.iter().map(Vec::len).sum();
-        eprintln!(
-            "Stromweg: {} Ebenen auf {} Karten, {liegen} von {alle} Experten auf den Karten ({}), in {} s",
-            n_eb,
-            p,
-            karten.iter().map(|k| format!("{} GiB frei", gib(k.steckbrief().speicher_frei as u64))).collect::<Vec<_>>().join(", "),
-            crate::verteilung::dezimal(beginn.elapsed().as_millis() as u64, 1000, 1)
-        );
-        Ok(Stromweg { teile, hs, stroeme: s_n, kvn, d, grenze, ort, geplant: std::sync::Mutex::new(Vec::new()) })
+        crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Datenstrom {
+            ebenen: n_eb,
+            karten: p,
+            experten_auf: liegen,
+            experten_alle: alle,
+            frei: karten.iter().map(|k| k.steckbrief().speicher_frei as u64).collect(),
+            millis: beginn.elapsed().as_millis() as u64,
+        });
+        Ok(Stromweg { teile, hs, stroeme: s_n, kvn, d, ort, geplant: std::sync::Mutex::new(Vec::new()), kap_vorgesehen })
+    }
+
+    /// Die Plaetze des Spiegels fuer `positionen`: auf 4096 aufgerundet,
+    /// hoechstens die Grenze der Drehtafel.
+    fn kap_fuer(m: &IntegerModel, positionen: usize) -> usize {
+        let grenze = m.cos_lut.len() / (m.drehbreite / 2).max(1);
+        positionen.max(1024).next_multiple_of(4096).min(grenze.max(1))
+    }
+
+    /// **Was der Spiegel einer Karte mit `achtsame` Ebenen bei `kap` Plaetzen
+    /// belegt**: k und v, die Ablage, der Index der Blockauswahl.
+    fn spiegel_bytes(m: &IntegerModel, vs: &Vierstrom, achtsame: usize, kap: usize) -> u64 {
+        let (kvn, d) = (m.num_kv_heads, m.head_dim);
+        let mut b = achtsame * 2 * kvn * kap * d * 2 + m.num_heads * kap * 4;
+        if let Some(ba) = vs.ebenen.iter().find_map(|e| e.blockauswahl.as_ref()) {
+            let (r, kd, k) = (ba.verdichtung, ba.kopf_dim, ba.bloecke);
+            b += achtsame * ((kap / r) * kd * 2 + r * kd * 2) + (kap / r) * 8 + (k + 1) * r * 4 + 2 * kvn * (k + 1) * r * d * 2;
+        }
+        b as u64
     }
 
     fn aus_je_achtsamer(kvn: usize, d: usize) -> usize {
@@ -806,17 +951,33 @@ impl Stromweg {
                     a,
                 );
                 let o = tabelle(vec![(zeilenauftrag(a, karte, matrizen, echt, &at.o_proj, &ganz(&at.o_proj), ask.attn_out_frac, &|z| maus[z])?, w.ag, w.mo)], a);
-                // Der rohe Indexschluessel: die letzten `kopf_dim` Zeilen von qk.
+                // Der rohe Indexschluessel: die letzten `kopf_dim` Zeilen von qk;
+                // davor die Abfragekoepfe (fuer die Auswahl auf der Karte).
                 let index = match &ve.blockauswahl {
                     Some(ba) => {
                         let nq = ba.koepfe * ba.kopf_dim;
                         let v = zeilenauftrag(a, karte, matrizen, echt, &ba.qk, &[(nq, ba.kopf_dim)], act, &|_| ba.k_frac)?;
+                        let q = zeilenauftrag(a, karte, matrizen, echt, &ba.qk, &[(0, nq)], act, &|_| ba.q_frac)?;
                         // Ins Abholbereich dieser Ebene, hinter k und v.
                         let ziel = aus_basis + (platz_a * Self::aus_je_achtsamer(m.num_kv_heads, m.head_dim) + ausgerichtet(2 * m.num_kv_heads * m.head_dim * 2)) as u64;
-                        Some(tabelle(vec![(v, w.ein, ziel)], a))
+                        Some(tabelle(vec![(v, w.ein, ziel), (q, w.ein, w.iq)], a))
                     }
                     None => None,
                 };
+                let auswahl = ve.blockauswahl.as_ref().map(|ba| Iplan {
+                    qg: a.i8s(&ba.q_norm.data),
+                    qgs: a.bytes(&ba.q_norm.shifts),
+                    kg: a.i8s(&ba.k_norm.data),
+                    kgs: a.bytes(&ba.k_norm.shifts),
+                    koepfe: ba.koepfe,
+                    kd: ba.kopf_dim,
+                    r: ba.verdichtung,
+                    k: ba.bloecke,
+                    q_frac: ba.q_frac,
+                    k_frac: ba.k_frac,
+                    q_out: ba.q_norm_frac,
+                    k_out: ba.k_norm_frac,
+                });
                 Mplan::Achtsamkeit(Aplan {
                     platz: platz_a,
                     qkv,
@@ -826,6 +987,7 @@ impl Stromweg {
                     kgs: a.bytes(&qkn.k_gamma.shifts),
                     o,
                     index,
+                    auswahl,
                     q_frac: ask.q_frac,
                     k_frac: ask.k_frac,
                     q_out: qkn.q_out_frac,
@@ -1280,7 +1442,7 @@ impl Steil {
     }
 
     /// Der Mischer einer Ebene, Ausgang nach `w.mo`.
-    fn mischer(&self, m: &IntegerModel, plan: &Splan, pos: usize, zustand: Option<(u64, u64)>, kv: Option<(u64, u64, u64, usize)>) -> Result<(), String> {
+    fn mischer(&self, m: &IntegerModel, plan: &Splan, pos: usize, zustand: Option<(u64, u64)>, kv: Option<Kvort>) -> Result<(), String> {
         let w = &self.w;
         let cfg = &m.config;
         let sig = (m.sigmoid_lut.len() as i32, i32::from(m.sigmoid_versatz), i32::from(m.sigmoid_ein_frac), i32::from(m.sigmoid_aus_frac));
@@ -1351,7 +1513,7 @@ impl Steil {
                 self.sammel(&z.aus)?;
             }
             Mplan::Achtsamkeit(at) => {
-                let (kp, vp, ablage, kap) = kv.ok_or("KV-Spiegel fehlt")?;
+                let Kvort { k: kp, v: vp, ablage, kap, ix } = kv.ok_or("KV-Spiegel fehlt")?;
                 let d = m.head_dim;
                 let (koepfe, kvn) = (m.num_heads, m.num_kv_heads);
                 if let Some(ix) = &at.index {
@@ -1386,24 +1548,95 @@ impl Steil {
                 )?;
                 let punkt_schieb = (u16::from(at.q_out) + u16::from(at.k_out) + 15).saturating_sub(u16::from(cfg.score_frac_bits)) as i32;
                 let lut_schieb = cfg.score_frac_bits.saturating_sub(cfg.exp_input_frac);
-                self.k(
-                    Wegkern::Aufmerksamkeit,
-                    &[w.qn, kp, vp, self.tafeln.exp, ablage, w.ao],
-                    &[
-                        d as i32,
-                        (koepfe / kvn) as i32,
-                        d as i32,
-                        (pos + 1) as i32,
-                        kap as i32,
-                        integer_llm_kernels::fixed_point::inv_sqrt_q15(d) as i32,
-                        punkt_schieb,
-                        m.exp_lut.len() as i32,
-                        i32::from(lut_schieb),
-                        i32::from(cfg.prob_frac_bits),
-                    ],
-                    (koepfe as u32, 1),
-                    (1024, 1),
-                )?;
+                let score_mult = integer_llm_kernels::fixed_point::inv_sqrt_q15(d) as i32;
+                match (&at.auswahl, ix) {
+                    // ⚑ **Mit Blockauswahl** (2026-12-15): Abfrage und
+                    //   Blockschluessel, Wertung, Wahl, Zusammenlegen, dann
+                    //   dieselbe Aufmerksamkeit ueber die gewaehlten Positionen.
+                    //   Unter der Grenze kehren die Kerne der Auswahl sofort
+                    //   zurueck, und die Aufmerksamkeit liest alle.
+                    (Some(ip), Some(io)) => {
+                        let ganz = |v: i64| i32::try_from(v).map_err(|_| format!("{v} passt nicht in int32"));
+                        self.k(
+                            Wegkern::IndexVorbereiten,
+                            &[w.iq, kv_aus + ausgerichtet(2 * kvn * d * 2) as u64, ip.qg, ip.qgs, ip.kg, ip.kgs, self.tafeln.rsqrt, self.tafeln.cos, self.tafeln.sin, w.iqn, io.ring, io.bloecke, w.pos],
+                            &[
+                                ip.koepfe as i32,
+                                ip.kd as i32,
+                                ip.r as i32,
+                                i32::from(ip.q_frac),
+                                i32::from(ip.k_frac),
+                                i32::from(ip.q_out),
+                                i32::from(ip.k_out),
+                                (m.drehbreite / 2) as i32,
+                                i32::from(cfg.rope_frac_bits),
+                                m.rsqrt_lut.len() as i32,
+                                i32::from(cfg.rsqrt_input_shift),
+                                i32::from(cfg.rsqrt_output_frac),
+                                integer_llm_kernels::rmsnorm::inv_n_q20(ip.kd) as i32,
+                                ganz(m.norm_eps_q40)?,
+                            ],
+                            ((ip.koepfe + 1) as u32, 1),
+                            (FAEDEN, 1),
+                        )?;
+                        let bloecke_hoechstens = kap / ip.r;
+                        self.k(
+                            Wegkern::IndexWertung,
+                            &[w.iqn, io.bloecke, io.wertung, w.pos],
+                            &[ip.koepfe as i32, ip.kd as i32, ip.r as i32, ip.k as i32],
+                            (bloecke_hoechstens.div_ceil(FAEDEN as usize / 32).max(1) as u32, 1),
+                            (FAEDEN, 1),
+                        )?;
+                        self.k(Wegkern::IndexWaehlen, &[io.wertung, io.wahl, w.pos], &[ip.r as i32, ip.k as i32], (1, 1), (256, 1))?;
+                        self.k(
+                            Wegkern::IndexSammeln,
+                            &[io.wahl, kp, vp, io.kc, io.vc, w.pos],
+                            &[kvn as i32, d as i32, kap as i32, io.kap2 as i32, ip.r as i32, ip.k as i32],
+                            (io.kap2 as u32, 1),
+                            (FAEDEN, 1),
+                        )?;
+                        self.k(
+                            Wegkern::AufmerksamkeitWahl,
+                            &[w.qn, kp, vp, io.kc, io.vc, self.tafeln.exp, ablage, w.ao, w.pos],
+                            &[
+                                d as i32,
+                                (koepfe / kvn) as i32,
+                                d as i32,
+                                kap as i32,
+                                io.kap2 as i32,
+                                score_mult,
+                                punkt_schieb,
+                                m.exp_lut.len() as i32,
+                                i32::from(lut_schieb),
+                                i32::from(cfg.prob_frac_bits),
+                                ip.r as i32,
+                                ip.k as i32,
+                            ],
+                            (koepfe as u32, 1),
+                            (1024, 1),
+                        )?;
+                    }
+                    _ => {
+                        self.k(
+                            Wegkern::Aufmerksamkeit,
+                            &[w.qn, kp, vp, self.tafeln.exp, ablage, w.ao],
+                            &[
+                                d as i32,
+                                (koepfe / kvn) as i32,
+                                d as i32,
+                                (pos + 1) as i32,
+                                kap as i32,
+                                score_mult,
+                                punkt_schieb,
+                                m.exp_lut.len() as i32,
+                                i32::from(lut_schieb),
+                                i32::from(cfg.prob_frac_bits),
+                            ],
+                            (koepfe as u32, 1),
+                            (1024, 1),
+                        )?;
+                    }
+                }
                 let mut au = w.ao;
                 if at.attn_out_frac != at.v_frac {
                     self.k(
@@ -1626,7 +1859,7 @@ impl Steil {
     /// Gemisch, Router. Mit der Pruefung (`MYL_STROMWEG_PRUEFEN`) jede Stufe
     /// gegen die CPU; zurueck dann, was die Pruefung von C braucht.
     #[allow(clippy::too_many_arguments)]
-    fn abschnitt_a(&self, m: &IntegerModel, plan: &Splan, pos: usize, zustand: Option<(u64, u64)>, kv: Option<(u64, u64, u64, usize)>, stroeme: usize, pruefen: bool) -> Result<Pruefdaten, String> {
+    fn abschnitt_a(&self, m: &IntegerModel, plan: &Splan, pos: usize, zustand: Option<(u64, u64)>, kv: Option<Kvort>, stroeme: usize, pruefen: bool) -> Result<Pruefdaten, String> {
         let w = &self.w;
         let vs = m.vierstrom.as_deref().ok_or("ohne vier Stroeme")?;
         let (i, hs) = (plan.ebene, m.hidden_size);
@@ -1662,7 +1895,7 @@ impl Steil {
     /// **Die Abschnitte einer Karte als Graphen aufnehmen** (ohne zu rechnen):
     /// je Ebene A (unterbrochen an den Kernen, deren Zahlen die Position
     /// tragen), B und C.
-    fn graph_aufnehmen(&self, m: &IntegerModel, pos: usize, zustaende: &[Option<(u64, u64)>], kvs: &[Option<(u64, u64, u64, usize)>], stroeme: usize) -> Result<Option<Vec<Ebenengraph>>, String> {
+    fn graph_aufnehmen(&self, m: &IntegerModel, pos: usize, zustaende: &[Option<(u64, u64)>], kvs: &[Option<Kvort>], stroeme: usize) -> Result<Option<Vec<Ebenengraph>>, String> {
         let mut ebenen = Vec::with_capacity(self.ebenen.len());
         for (plan, &kv) in self.ebenen.iter().zip(kvs) {
             if !self.karte.aufnahme_beginnen(self.strom)? {
@@ -1734,17 +1967,17 @@ impl Stromweg {
     /// ⛔️ Scheitert eine Karte mitten im Token, ist der Stand der Zustaende
     /// verloren, und das Programm bricht ab.
     pub fn token(&self, m: &IntegerModel, token: usize, pos: usize, cache: &mut KVCache) -> Option<Vec<i16>> {
-        if pos + 1 > self.grenze {
-            return None;
-        }
         let erste_achtsame = m.layers.iter().find(|l| !l.ist_rekurrent())?.layer_idx;
         if cache.positionen_der_ebene(erste_achtsame) != pos || pos + 1 >= m.cos_lut.len() / (m.drehbreite / 2).max(1) {
             return None;
         }
-        if let Err(e) = self.spiegel_bereit(m, cache, pos) {
+        if let Err(e) = self.spiegel_bereit(m, cache, pos, pos) {
             static GEMELDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !GEMELDET.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("⚠️ Stromweg: der KV-Spiegel fuer {} Positionen passt nicht auf die Karten ({e}); dieser Speicher rechnet auf der CPU", pos + 1);
+                crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!(
+                    "⚠️ Stromweg: der KV-Spiegel fuer {} Positionen passt nicht auf die Karten ({e}); dieser Speicher rechnet auf der CPU",
+                    pos + 1
+                )));
             }
             return None;
         }
@@ -1770,6 +2003,147 @@ impl Stromweg {
         Some(ein)
     }
 
+    /// **Ein Stapel Token im Fliessband ueber zwei Karten** (Vorlauf,
+    /// 2026-12-16): Karte 0 rechnet Token `i + 1`, waehrend Karte 1 noch Token
+    /// `i` rechnet. Zurueck kommt je Token der Eingang des Kopfes, wie aus
+    /// [`Self::token`]; `None` ohne jede Aenderung, wenn der Stapel den Weg
+    /// nicht gehen kann (dann Token fuer Token).
+    ///
+    /// ⚑ **Dieselben Zahlen**: Jede Karte rechnet ihre Ebenen fuer jedes Token
+    /// genau wie im Weg Token fuer Token. Was eine Karte fuer das naechste
+    /// Token braucht (k, v, Index, Zustand), liegt auf ihr selbst; nur die
+    /// Wahrheit der CPU (`aus_eintragen`) traegt der Hauptfaden fuer Karte 1
+    /// spaeter nach, in derselben Reihenfolge.
+    ///
+    /// ⚑ **Keine Tausche im Fliessband**: Ausstehende laufen vorher, solange
+    /// beide Karten still sind; die Zaehler laufen weiter.
+    ///
+    /// ⛔️ Scheitert eine Karte mitten im Stapel, ist der Stand der Zustaende
+    /// verloren, und das Programm bricht ab (wie in [`Self::token`]).
+    pub fn stapel(&self, m: &IntegerModel, tokens: &[usize], pos0: usize, cache: &mut KVCache) -> Option<Vec<Vec<i16>>> {
+        if self.teile.len() != 2 || tokens.len() < 2 || std::env::var("MYL_STROMWEG_FLIESSBAND").is_ok_and(|v| v.trim() == "0") {
+            return None;
+        }
+        let n = tokens.len();
+        let erste_achtsame = m.layers.iter().find(|l| !l.ist_rekurrent())?.layer_idx;
+        if cache.positionen_der_ebene(erste_achtsame) != pos0 || pos0 + n >= m.cos_lut.len() / (m.drehbreite / 2).max(1) {
+            return None;
+        }
+        // Die N-Gramm-Ebene braucht den Speicher; sie muss auf Karte 0 liegen.
+        if self.teile[1].ebenen.iter().any(|p| p.ngramm) {
+            return None;
+        }
+        if let Err(e) = self.spiegel_bereit(m, cache, pos0, pos0 + n - 1) {
+            static GEMELDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !GEMELDET.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!(
+                    "⚠️ Stromweg: der KV-Spiegel fuer {} Positionen passt nicht auf die Karten ({e}); dieser Speicher rechnet auf der CPU",
+                    pos0 + n
+                )));
+            }
+            return None;
+        }
+        let zustaende = self.zustaende(m, cache)?;
+        let seit = std::time::Instant::now();
+        let eins = self.stapel_rechnen(m, tokens, pos0, cache, &zustaende).unwrap_or_else(|e| panic!("Stromweg im Stapel ab Position {pos0}: {e}"));
+        if zeit_an() {
+            eprintln!("Stromweg: {n} Token im Fliessband in {} ms", seit.elapsed().as_millis());
+        }
+        Some(eins)
+    }
+
+    fn stapel_rechnen(&self, m: &IntegerModel, tokens: &[usize], pos0: usize, cache: &mut KVCache, zustaende: &[Option<(u64, u64)>]) -> Result<Vec<Vec<i16>>, String> {
+        let (hs, s_n) = (self.hs, self.stroeme);
+        let n = tokens.len();
+        // Ausstehende Tausche, solange beide Karten still sind.
+        let geplant = std::mem::take(&mut *self.geplant.lock().unwrap_or_else(|e| e.into_inner()));
+        for (c, liste) in geplant.iter().enumerate() {
+            if !liste.is_empty() {
+                self.tausch_ausfuehren(m, c, liste)?;
+            }
+        }
+        let kvs0 = self.kvs_fuer(0, cache)?;
+        let kvs1 = self.kvs_fuer(1, cache)?;
+        let mut eins: Vec<Option<Vec<i16>>> = vec![None; n];
+        std::thread::scope(|sc| -> Result<(), String> {
+            let (hin, von_karte0) = std::sync::mpsc::sync_channel::<(usize, Vec<i16>)>(2);
+            let (zurueck, von_karte1) = std::sync::mpsc::channel::<(usize, Option<Vec<u8>>, Vec<i16>)>();
+            let kvs1 = &kvs1;
+            let zweite = sc.spawn(move || -> Result<u128, String> {
+                let t = &self.teile[1];
+                let schluss = t.schluss.as_ref().ok_or("ohne Schlusstorblock")?;
+                let mut beschaeftigt = 0u128;
+                for (i, x) in von_karte0 {
+                    let seit = std::time::Instant::now();
+                    t.legen(t.w.x, &x)?;
+                    self.karte_rechnen(m, 1, tokens[i], pos0 + i, zustaende, kvs1, None)?;
+                    t.torblock(m, schluss, t.w.x, t.w.ein, s_n)?;
+                    let ein = t.holen(t.w.ein, hs)?;
+                    let roh = self.aus_holen(1)?;
+                    beschaeftigt += seit.elapsed().as_micros();
+                    if zurueck.send((i, roh, ein)).is_err() {
+                        break;
+                    }
+                }
+                Ok(beschaeftigt)
+            });
+            let mut eintragen = |cache: &mut KVCache, (i, roh, ein): (usize, Option<Vec<u8>>, Vec<i16>)| -> Result<(), String> {
+                if let Some(roh) = roh {
+                    self.aus_eintragen(m, 1, &roh, pos0 + i, cache)?;
+                }
+                eins[i] = Some(ein);
+                Ok(())
+            };
+            let mut zeiten = [0u128; 3];
+            let erste = (|| -> Result<(), String> {
+                let t = &self.teile[0];
+                for (i, &token) in tokens.iter().enumerate() {
+                    let seit = std::time::Instant::now();
+                    let x = self.einbetten(m, token)?;
+                    t.legen(t.w.x, &x)?;
+                    self.karte_rechnen(m, 0, token, pos0 + i, zustaende, &kvs0, Some(&mut *cache))?;
+                    let x = t.holen(t.w.x, s_n * hs)?;
+                    zeiten[0] += seit.elapsed().as_micros();
+                    let seit = std::time::Instant::now();
+                    if let Some(roh) = self.aus_holen(0)? {
+                        self.aus_eintragen(m, 0, &roh, pos0 + i, cache)?;
+                    }
+                    zeiten[1] += seit.elapsed().as_micros();
+                    let seit = std::time::Instant::now();
+                    if hin.send((i, x)).is_err() {
+                        return Err("die zweite Karte rechnet nicht mehr".into());
+                    }
+                    zeiten[2] += seit.elapsed().as_micros();
+                    while let Ok(b) = von_karte1.try_recv() {
+                        eintragen(cache, b)?;
+                    }
+                }
+                Ok(())
+            })();
+            drop(hin);
+            let r2 = zweite.join().map_err(|_| "der Faden der zweiten Karte ist abgestuerzt".to_string())?;
+            while let Ok(b) = von_karte1.try_recv() {
+                eintragen(cache, b)?;
+            }
+            if zeit_an() {
+                let je = |us: u128| crate::verteilung::dezimal((us / n as u128) as u64, 1000, 2);
+                eprintln!(
+                    "Stromweg im Fliessband je Token: Karte 0 {} ms, Eintragen 0 {} ms, Warten auf Karte 1 {} ms; Karte 1 {} ms",
+                    je(zeiten[0]),
+                    je(zeiten[1]),
+                    je(zeiten[2]),
+                    r2.as_ref().map_or("?".to_string(), |&b| je(b))
+                );
+            }
+            erste.and(r2.map(|_| ()))
+        })?;
+        self.spiegelstand_setzen(m, cache, pos0 + n);
+        let eins: Vec<Vec<i16>> = eins.into_iter().collect::<Option<_>>().ok_or("ein Token fehlt im Stapel")?;
+        // ⚑ Die Tausche wieder planen, fuer den naechsten Token.
+        *self.geplant.lock().unwrap_or_else(|e| e.into_inner()) = self.tausch_planen();
+        Ok(eins)
+    }
+
     /// Je rekurrenter Ebene die Adressen von Zustand und Fenster auf ihrer
     /// Karte.
     fn zustaende(&self, m: &IntegerModel, cache: &mut KVCache) -> Option<Vec<Option<(u64, u64)>>> {
@@ -1791,17 +2165,181 @@ impl Stromweg {
         Some(aus)
     }
 
-    fn rechnen(&self, m: &IntegerModel, token: usize, pos: usize, cache: &mut KVCache, zustaende: &[Option<(u64, u64)>]) -> Result<Vec<i16>, String> {
+    /// Der Zustand eines Tokens nach der Einbettung, wie `vierstrom_durch_mit`.
+    fn einbetten(&self, m: &IntegerModel, token: usize) -> Result<Vec<i16>, String> {
         let vs = m.vierstrom.as_deref().ok_or("ohne vier Stroeme")?;
-        let (hs, s_n) = (self.hs, self.stroeme);
-        // Die Einbettung, wie `vierstrom_durch_mit`.
         let erste = vs.eingang(0);
         let emb = m.embedding_table.row(token);
         let emb_shift = m.embedding_table.shifts[token];
-        let mut x: Vec<i16> = (0..s_n * hs)
-            .map(|c| integer_llm_kernels::fixed_point::clamp_i16(integer_llm_kernels::fixed_point::rescale(i32::from(emb[c % hs]), emb_shift, erste[c])))
-            .collect();
-        let mut auf_karte = false;
+        Ok((0..self.stroeme * self.hs)
+            .map(|c| integer_llm_kernels::fixed_point::clamp_i16(integer_llm_kernels::fixed_point::rescale(i32::from(emb[c % self.hs]), emb_shift, erste[c])))
+            .collect())
+    }
+
+    /// Die Adressen des Spiegels je Ebene der Karte `c`.
+    fn kvs_fuer(&self, c: usize, cache: &KVCache) -> Result<Vec<Option<Kvort>>, String> {
+        let t = &self.teile[c];
+        let kvs: Vec<Option<Kvort>> = {
+            let spiegel = cache.stromspiegel.as_ref().ok_or("ohne Spiegel")?;
+            let (_, ks, vs_p, ablage) = &spiegel.teile[c];
+            t.ebenen
+                .iter()
+                .map(|plan| match &plan.misch {
+                    Mplan::Achtsamkeit(at) => Some(Kvort {
+                        k: ks[at.platz].adresse(0),
+                        v: vs_p[at.platz].adresse(0),
+                        ablage: ablage.adresse(0),
+                        kap: spiegel.kap,
+                        ix: match (&spiegel.index[c], &at.auswahl) {
+                            (Some(is), Some(_)) => Some(Ixort {
+                                ring: is.ring[at.platz].adresse(0),
+                                bloecke: is.bloecke[at.platz].adresse(0),
+                                wertung: is.wertung.adresse(0),
+                                wahl: is.wahl.adresse(0),
+                                kc: is.kc.adresse(0),
+                                vc: is.vc.adresse(0),
+                                kap2: is.kap2,
+                            }),
+                            _ => None,
+                        },
+                    }),
+                    Mplan::Zustand(_) => None,
+                })
+                .collect()
+        };
+        Ok(kvs)
+    }
+
+    /// **Die Ebenen der Karte `c` fuer ein Token**; der Zustand liegt schon
+    /// in `w.x`. Die N-Gramm-Ebene braucht den Speicher (`ngramm`).
+    #[allow(clippy::too_many_arguments)]
+    fn karte_rechnen(
+        &self,
+        m: &IntegerModel,
+        c: usize,
+        token: usize,
+        pos: usize,
+        zustaende: &[Option<(u64, u64)>],
+        kvs: &[Option<Kvort>],
+        mut ngramm: Option<&mut KVCache>,
+    ) -> Result<(), String> {
+        let vs = m.vierstrom.as_deref().ok_or("ohne vier Stroeme")?;
+        let (hs, s_n) = (self.hs, self.stroeme);
+        let t = &self.teile[c];
+        // ⚑ Die Position, aus der die Kerne der Blockauswahl lesen.
+        t.karte.warten()?;
+        t.arbeit_puffer.hoch(t.versatz(t.w.pos), &(i32::try_from(pos).map_err(|_| "Position zu gross".to_string())?).to_le_bytes())?;
+        t.karte.warten()?;
+        let pruefen = pruefen_an();
+        // ⚑ Die Abschnitte als Graphen (ohne Pruefung), aufgenommen beim
+        //   ersten Token und neu, wenn sich eine Adresse aendert (Zustand,
+        //   Spiegel).
+        let mut graph = t.graph.lock().unwrap_or_else(|e| e.into_inner());
+        if !pruefen && graph_an() {
+            let schluessel: Vec<u64> = t
+                .ebenen
+                .iter()
+                .zip(kvs)
+                .flat_map(|(plan, kv)| {
+                    let z = zustaende[plan.ebene].map_or([0, 0], |(a, b)| [a, b]);
+                    let k = kv.map_or([0; 11], |o| {
+                        let i = o.ix.map_or([0; 7], |x| [x.ring, x.bloecke, x.wertung, x.wahl, x.kc, x.vc, x.kap2 as u64]);
+                        [o.k, o.v, o.ablage, o.kap as u64, i[0], i[1], i[2], i[3], i[4], i[5], i[6]]
+                    });
+                    z.into_iter().chain(k)
+                })
+                .collect();
+            if graph.as_ref().is_some_and(|(s, _)| *s != schluessel) {
+                *graph = None;
+            }
+            if graph.is_none() {
+                let seit = std::time::Instant::now();
+                match t.graph_aufnehmen(m, pos, zustaende, kvs, s_n)? {
+                    Some(g) => {
+                        if zeit_an() {
+                            eprintln!("Stromweg: Karte {c} als Ablauf aufgenommen ({} Ebenen, {} ms)", g.len(), crate::verteilung::dezimal(seit.elapsed().as_micros() as u64, 1000, 1));
+                        }
+                        *graph = Some((schluessel, g));
+                    }
+                    None => {
+                        static GEMELDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                        if !GEMELDET.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(
+                                "⚠️ Stromweg: die Karte nimmt keine Ablaeufe auf; jeder Kern startet einzeln".to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
+            *graph = None;
+        }
+        for (nr, (plan, &kv)) in t.ebenen.iter().zip(kvs).enumerate() {
+            let i = plan.ebene;
+            if plan.ngramm {
+                // Die N-Gramm-Einbettung rechnet die CPU (ihr Zustand
+                // gehoert dem Speicher dort).
+                let ne = vs.ebenen[i].ngramm.as_ref().ok_or("N-Gramm fehlt")?;
+                let xa = t.holen(t.w.x, s_n * hs)?;
+                let cache = ngramm.as_deref_mut().ok_or("die N-Gramm-Ebene braucht den Speicher")?;
+            let neu = m.ngramm_addieren(ne, i, &xa, token, cache, &vs.ebenen[i].vor_mischer.ein_fracs);
+                t.legen(t.w.x, &neu)?;
+            }
+            let eg = graph.as_ref().map(|(_, g)| &g[nr]);
+            let p = match eg {
+                Some(eg) => {
+                    for teil in &eg.a {
+                        match teil {
+                            Gteil::Ablauf(g) => g.starten(t.strom)?,
+                            Gteil::Kern { kern, adressen, zahlen, pos_stelle, plus, gitter, gruppe } => {
+                                let mut z = zahlen.clone();
+                                z[*pos_stelle] = i32::try_from(pos + plus).map_err(|_| "Position zu gross".to_string())?;
+                                t.k(*kern, adressen, &z, *gitter, *gruppe)?;
+                            }
+                        }
+                    }
+                    Pruefdaten::default()
+                }
+                None => t.abschnitt_a(m, plan, pos, zustaende[i], kv, s_n, pruefen)?,
+            };
+            // ⚑ Das Ereignis nach dem Router, dann der geteilte
+            //   Experte; der Wirt wartet nur bis zum Router.
+            if let Some(e) = t.e_wahl {
+                t.karte.ereignis_setzen(e, t.strom)?;
+            }
+            match eg {
+                Some(eg) => eg.s.starten(t.strom)?,
+                None => t.geteilt(m, plan)?,
+            }
+            let (x_g, experten) = t.wahl_holen(m, plan)?;
+            match eg {
+                Some(eg) => eg.b.starten(t.strom)?,
+                None => t.gemisch_b(m, plan)?,
+            }
+            t.experten_cpu(m, plan, &x_g, &experten)?;
+            match eg {
+                Some(eg) => eg.c.starten(t.strom)?,
+                None => t.abschnitt_c(m, plan, s_n)?,
+            }
+            if pruefen {
+                let ve = &vs.ebenen[i];
+                let l = &m.layers[i];
+                if let Feedforward::Moe(moe) = &l.ffn {
+                    let f_c = m.moe_vorwaerts(moe, &p.n2, &l.scales, &m.config, &ve.gemisch_aus_fracs, None, i, None);
+                    vergleich("Gemisch", i, &t.holen(t.w.f, hs)?, &f_c);
+                }
+                let f = t.holen(t.w.f, hs)?;
+                let c = m.einspeisen(&p.x2, &ve.vor_gemisch.ein_fracs, &p.t2, &f, &ve.gemisch_aus_fracs, vs.eingang(i + 1));
+                vergleich("Einspeisen nach dem Gemisch", i, &t.holen(t.w.x, s_n * hs)?, &c);
+            }
+        }
+        drop(graph);
+        Ok(())
+    }
+
+    fn rechnen(&self, m: &IntegerModel, token: usize, pos: usize, cache: &mut KVCache, zustaende: &[Option<(u64, u64)>]) -> Result<Vec<i16>, String> {
+        let (hs, s_n) = (self.hs, self.stroeme);
+        let mut x = self.einbetten(m, token)?;
         for (c, t) in self.teile.iter().enumerate() {
             // ⚑ Die geplanten Tausche der anderen Karte laufen in einem
             //   eigenen Faden, waehrend diese Karte rechnet.
@@ -1828,124 +2366,12 @@ impl Stromweg {
                 let r = (|| -> Result<(), String> {
                     if c > 0 {
                         x = self.teile[c - 1].holen(self.teile[c - 1].w.x, s_n * hs)?;
-                        auf_karte = false;
                     }
-                    if !auf_karte {
-                        t.legen(t.w.x, &x)?;
-                        auf_karte = true;
-                    }
+                    t.legen(t.w.x, &x)?;
                     // Die Adressen des Spiegels je Ebene (der Cache aendert sich in
                     // der N-Gramm-Ebene).
-                    let kvs: Vec<Option<(u64, u64, u64, usize)>> = {
-                        let spiegel = cache.stromspiegel.as_ref().ok_or("ohne Spiegel")?;
-                        let (_, ks, vs_p, ablage) = &spiegel.teile[c];
-                        t.ebenen
-                            .iter()
-                            .map(|plan| match &plan.misch {
-                                Mplan::Achtsamkeit(at) => Some((ks[at.platz].adresse(0), vs_p[at.platz].adresse(0), ablage.adresse(0), spiegel.kap)),
-                                Mplan::Zustand(_) => None,
-                            })
-                            .collect()
-                    };
-                    let pruefen = pruefen_an();
-                    // ⚑ Die Abschnitte als Graphen (ohne Pruefung), aufgenommen beim
-                    //   ersten Token und neu, wenn sich eine Adresse aendert (Zustand,
-                    //   Spiegel).
-                    let mut graph = t.graph.lock().unwrap_or_else(|e| e.into_inner());
-                    if !pruefen && graph_an() {
-                        let schluessel: Vec<u64> = t
-                            .ebenen
-                            .iter()
-                            .zip(&kvs)
-                            .flat_map(|(plan, kv)| {
-                                let z = zustaende[plan.ebene].map_or([0, 0], |(a, b)| [a, b]);
-                                let k = kv.map_or([0, 0, 0, 0], |(a, b, c, d)| [a, b, c, d as u64]);
-                                z.into_iter().chain(k)
-                            })
-                            .collect();
-                        if graph.as_ref().is_some_and(|(s, _)| *s != schluessel) {
-                            *graph = None;
-                        }
-                        if graph.is_none() {
-                            let seit = std::time::Instant::now();
-                            match t.graph_aufnehmen(m, pos, zustaende, &kvs, s_n)? {
-                                Some(g) => {
-                                    if zeit_an() {
-                                        eprintln!("Stromweg: Karte {c} als Ablauf aufgenommen ({} Ebenen, {} ms)", g.len(), crate::verteilung::dezimal(seit.elapsed().as_micros() as u64, 1000, 1));
-                                    }
-                                    *graph = Some((schluessel, g));
-                                }
-                                None => {
-                                    static GEMELDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                                    if !GEMELDET.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                                        eprintln!("⚠️ Stromweg: die Karte nimmt keine Ablaeufe auf; jeder Kern startet einzeln");
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        *graph = None;
-                    }
-                    for (nr, (plan, &kv)) in t.ebenen.iter().zip(&kvs).enumerate() {
-                        let i = plan.ebene;
-                        if plan.ngramm {
-                            // Die N-Gramm-Einbettung rechnet die CPU (ihr Zustand
-                            // gehoert dem Speicher dort).
-                            let ne = vs.ebenen[i].ngramm.as_ref().ok_or("N-Gramm fehlt")?;
-                            let xa = t.holen(t.w.x, s_n * hs)?;
-                            let neu = m.ngramm_addieren(ne, i, &xa, token, cache, &vs.ebenen[i].vor_mischer.ein_fracs);
-                            t.legen(t.w.x, &neu)?;
-                        }
-                        let eg = graph.as_ref().map(|(_, g)| &g[nr]);
-                        let p = match eg {
-                            Some(eg) => {
-                                for teil in &eg.a {
-                                    match teil {
-                                        Gteil::Ablauf(g) => g.starten(t.strom)?,
-                                        Gteil::Kern { kern, adressen, zahlen, pos_stelle, plus, gitter, gruppe } => {
-                                            let mut z = zahlen.clone();
-                                            z[*pos_stelle] = i32::try_from(pos + plus).map_err(|_| "Position zu gross".to_string())?;
-                                            t.k(*kern, adressen, &z, *gitter, *gruppe)?;
-                                        }
-                                    }
-                                }
-                                Pruefdaten::default()
-                            }
-                            None => t.abschnitt_a(m, plan, pos, zustaende[i], kv, s_n, pruefen)?,
-                        };
-                        // ⚑ Das Ereignis nach dem Router, dann der geteilte
-                        //   Experte; der Wirt wartet nur bis zum Router.
-                        if let Some(e) = t.e_wahl {
-                            t.karte.ereignis_setzen(e, t.strom)?;
-                        }
-                        match eg {
-                            Some(eg) => eg.s.starten(t.strom)?,
-                            None => t.geteilt(m, plan)?,
-                        }
-                        let (x_g, experten) = t.wahl_holen(m, plan)?;
-                        match eg {
-                            Some(eg) => eg.b.starten(t.strom)?,
-                            None => t.gemisch_b(m, plan)?,
-                        }
-                        t.experten_cpu(m, plan, &x_g, &experten)?;
-                        match eg {
-                            Some(eg) => eg.c.starten(t.strom)?,
-                            None => t.abschnitt_c(m, plan, s_n)?,
-                        }
-                        if pruefen {
-                            let ve = &vs.ebenen[i];
-                            let l = &m.layers[i];
-                            if let Feedforward::Moe(moe) = &l.ffn {
-                                let f_c = m.moe_vorwaerts(moe, &p.n2, &l.scales, &m.config, &ve.gemisch_aus_fracs, None, i, None);
-                                vergleich("Gemisch", i, &t.holen(t.w.f, hs)?, &f_c);
-                            }
-                            let f = t.holen(t.w.f, hs)?;
-                            let c = m.einspeisen(&p.x2, &ve.vor_gemisch.ein_fracs, &p.t2, &f, &ve.gemisch_aus_fracs, vs.eingang(i + 1));
-                            vergleich("Einspeisen nach dem Gemisch", i, &t.holen(t.w.x, s_n * hs)?, &c);
-                        }
-                    }
-                    drop(graph);
-                    Ok(())
+                    let kvs = self.kvs_fuer(c, cache)?;
+                    self.karte_rechnen(m, c, token, pos, zustaende, &kvs, Some(&mut *cache))
                 })();
                 if let Some(h) = helfer {
                     h.join().map_err(|_| "der Tauschfaden ist abgestuerzt".to_string())??;
@@ -2057,48 +2483,86 @@ impl Stromweg {
     /// Nach dem Token: K, V und den Indexschluessel jeder achtsamen Ebene in
     /// den Speicher der CPU.
     fn nachziehen(&self, m: &IntegerModel, cache: &mut KVCache, pos: usize) -> Result<(), String> {
+        for c in 0..self.teile.len() {
+            if let Some(roh) = self.aus_holen(c)? {
+                self.aus_eintragen(m, c, &roh, pos, cache)?;
+            }
+        }
+        self.spiegelstand_setzen(m, cache, pos + 1);
+        Ok(())
+    }
+
+    /// Das Abholbereich der Karte `c` nach einem Token (k, v und der rohe
+    /// Indexschluessel je achtsamer Ebene), oder `None` ohne achtsame Ebene.
+    fn aus_holen(&self, c: usize) -> Result<Option<Vec<u8>>, String> {
+        let t = &self.teile[c];
+        if t.achtsame == 0 {
+            return Ok(None);
+        }
+        let mut roh = vec![0u8; t.achtsame * Self::aus_je_achtsamer(self.kvn, self.d)];
+        t.karte.warten()?;
+        t.aus_puffer.runter(0, &mut roh)?;
+        Ok(Some(roh))
+    }
+
+    /// Traegt das Abgeholte der Karte `c` fuer Position `pos` in den Speicher
+    /// der CPU ein (dort die Wahrheit) und schreibt den Index fort.
+    fn aus_eintragen(&self, m: &IntegerModel, c: usize, roh: &[u8], pos: usize, cache: &mut KVCache) -> Result<(), String> {
         let (kvn, d) = (self.kvn, self.d);
         let vs = m.vierstrom.as_deref().ok_or("ohne vier Stroeme")?;
         let je = Self::aus_je_achtsamer(kvn, d);
-        for t in &self.teile {
-            if t.achtsame == 0 {
-                continue;
+        for plan in &self.teile[c].ebenen {
+            let Mplan::Achtsamkeit(at) = &plan.misch else { continue };
+            let basis = at.platz * je;
+            let werte = i16_aus(&roh[basis..basis + 2 * kvn * d * 2]);
+            for h in 0..kvn {
+                cache.write(plan.ebene, h, pos, &werte[h * d..(h + 1) * d], &werte[(kvn + h) * d..(kvn + h + 1) * d]);
             }
-            let mut roh = vec![0u8; t.achtsame * je];
-            t.karte.warten()?;
-            t.aus_puffer.runter(0, &mut roh)?;
-            for plan in &t.ebenen {
-                let Mplan::Achtsamkeit(at) = &plan.misch else { continue };
-                let basis = at.platz * je;
-                let werte = i16_aus(&roh[basis..basis + 2 * kvn * d * 2]);
-                for h in 0..kvn {
-                    cache.write(plan.ebene, h, pos, &werte[h * d..(h + 1) * d], &werte[(kvn + h) * d..(kvn + h + 1) * d]);
-                }
-                if let Some(ba) = &vs.ebenen[plan.ebene].blockauswahl {
-                    let a = basis + ausgerichtet(2 * kvn * d * 2);
-                    let k = i16_aus(&roh[a..a + ba.kopf_dim * 2]);
-                    m.blockindex_fortschreiben(ba, plan.ebene, &k, pos, cache);
-                }
+            if let Some(ba) = &vs.ebenen[plan.ebene].blockauswahl {
+                let a = basis + ausgerichtet(2 * kvn * d * 2);
+                let k = i16_aus(&roh[a..a + ba.kopf_dim * 2]);
+                m.blockindex_fortschreiben(ba, plan.ebene, &k, pos, cache);
             }
-        }
-        if let Some(s) = cache.stromspiegel.as_mut() {
-            s.gespiegelt = pos + 1;
         }
         Ok(())
     }
 
+    /// Der Spiegel gilt fuer `laenge` Positionen. Den Blockschluessel eines
+    /// eben vollen Blocks hat die Karte selbst gebildet
+    /// (`myl_index_vorbereiten`), dieselbe Zahl wie die CPU.
+    fn spiegelstand_setzen(&self, m: &IntegerModel, cache: &mut KVCache, laenge: usize) {
+        let bloecke = m
+            .vierstrom
+            .as_deref()
+            .and_then(|vs| vs.ebenen.iter().enumerate().find_map(|(i, e)| e.blockauswahl.as_ref().map(|_| cache.index_bloecke(i))));
+        if let Some(s) = cache.stromspiegel.as_mut() {
+            s.gespiegelt = laenge;
+            if let Some(b) = bloecke {
+                s.bloecke_gespiegelt = b;
+            }
+        }
+    }
+
     /// Bringt den Spiegel auf die `pos` Positionen der CPU, mit Platz fuer
-    /// mindestens `pos + 1`.
-    fn spiegel_bereit(&self, m: &IntegerModel, cache: &mut KVCache, pos: usize) -> Result<(), String> {
+    /// mindestens `bis + 1` (`bis >= pos`).
+    fn spiegel_bereit(&self, m: &IntegerModel, cache: &mut KVCache, pos: usize, bis: usize) -> Result<(), String> {
         let (kvn, d) = (self.kvn, self.d);
-        let noetig = pos + 1;
+        let noetig = bis.max(pos) + 1;
         let passt = cache.stromspiegel.as_ref().is_some_and(|s| {
             s.kap >= noetig && s.teile.len() == self.teile.len() && s.teile.iter().zip(&self.teile).all(|(a, b)| a.0.gleich(&b.karte))
         });
         if !passt {
             cache.stromspiegel = None;
-            let grenze = m.cos_lut.len() / (m.drehbreite / 2).max(1);
-            let kap = (noetig + noetig / 4).max(1024).next_multiple_of(4096).min(grenze.max(noetig));
+            // ⚑ **Er waechst nach Bedarf**, der Platz dafuer ist beim Bauen
+            //   eingeplant (`kap_vorgesehen`). 📌 Gleich in voller Groesse
+            //   angelegt passten zwei Speicher nicht mehr nebeneinander (der
+            //   zweite Durchlauf von `bench_probe` rechnete auf der CPU).
+            // ⛔️ **Nie ueber den eingeplanten Platz, solange der Bedarf darin
+            //   liegt**: Nahe am vollen Arbeitskontext wollte der Zuschlag von
+            //   einem Viertel ueber den eingeplanten Platz hinaus, und der
+            //   Spiegel passte nicht mehr (die CPU rechnete weiter).
+            let gewuenscht = Self::kap_fuer(m, noetig + noetig / 4);
+            let kap = if noetig <= self.kap_vorgesehen { gewuenscht.min(self.kap_vorgesehen) } else { gewuenscht }.max(noetig);
             let bytes = kvn * kap * d * 2;
             let mut teile = Vec::with_capacity(self.teile.len());
             for t in &self.teile {
@@ -2111,9 +2575,39 @@ impl Stromweg {
                 let ablage = t.karte.puffer(m.num_heads * kap * 4)?;
                 teile.push((t.karte, k, v, ablage));
             }
-            cache.stromspiegel = Some(Stromspiegel { teile, kap, gespiegelt: 0 });
+            // Der Spiegel der Blockauswahl: nur fuer die Ebenen, die sie haben.
+            let mut index = Vec::with_capacity(self.teile.len());
+            for t in &self.teile {
+                let masse = t.ebenen.iter().find_map(|pl| match &pl.misch {
+                    Mplan::Achtsamkeit(at) => at.auswahl.as_ref().map(|ip| (ip.r, ip.kd, ip.k)),
+                    Mplan::Zustand(_) => None,
+                });
+                index.push(match masse {
+                    Some((r, kd, k)) => {
+                        let kap2 = (k + 1) * r;
+                        let mut bloecke = Vec::with_capacity(t.achtsame);
+                        let mut ring = Vec::with_capacity(t.achtsame);
+                        for _ in 0..t.achtsame {
+                            bloecke.push(t.karte.puffer((kap / r).max(1) * kd * 2)?);
+                            ring.push(t.karte.puffer(r * kd * 2)?);
+                        }
+                        Some(Indexspiegel {
+                            bloecke,
+                            ring,
+                            wertung: t.karte.puffer((kap / r).max(1) * 8)?,
+                            wahl: t.karte.puffer(kap2 * 4)?,
+                            kc: t.karte.puffer(kvn * kap2 * d * 2)?,
+                            vc: t.karte.puffer(kvn * kap2 * d * 2)?,
+                            kap2,
+                        })
+                    }
+                    None => None,
+                });
+            }
+            cache.stromspiegel = Some(Stromspiegel { teile, index, kap, gespiegelt: 0, bloecke_gespiegelt: 0, ring_gueltig: false });
         }
         let s = cache.stromspiegel.as_ref().expect("eben angelegt");
+        let vorher = s.gespiegelt;
         if s.gespiegelt < pos {
             let von = s.gespiegelt;
             for (c, t) in self.teile.iter().enumerate() {
@@ -2131,6 +2625,43 @@ impl Stromweg {
             }
             cache.stromspiegel.as_mut().expect("da").gespiegelt = pos;
         }
+        // ⚑ **Der Index nach**: die Blockschluessel, die die CPU seither
+        //   gebildet hat, und der Ring mit den rohen Schluesseln des
+        //   angebrochenen Blocks (die Karte legt nur ihre eigenen hinein).
+        let vs = m.vierstrom.as_deref().ok_or("ohne vier Stroeme")?;
+        // Nach dem Kuerzen stehen auf den Karten Blockschluessel, die zur
+        // alten Folge gehoeren: Der Stand ist hoechstens der der CPU.
+        if let Some(fertig) = vs.ebenen.iter().enumerate().find_map(|(i, e)| e.blockauswahl.as_ref().map(|_| cache.index_bloecke(i))) {
+            let s = cache.stromspiegel.as_mut().expect("da");
+            s.bloecke_gespiegelt = s.bloecke_gespiegelt.min(fertig);
+        }
+        let s = cache.stromspiegel.as_ref().expect("da");
+        let ring_nachholen = vorher < pos || !s.ring_gueltig;
+        let mut neu_bloecke = None;
+        for (c, t) in self.teile.iter().enumerate() {
+            let Some(is) = &s.index[c] else { continue };
+            for plan in &t.ebenen {
+                let (Mplan::Achtsamkeit(at), Some(ba)) = (&plan.misch, vs.ebenen[plan.ebene].blockauswahl.as_ref()) else { continue };
+                let (r, kd) = (ba.verdichtung, ba.kopf_dim);
+                let fertig = cache.index_bloecke(plan.ebene);
+                if fertig > s.bloecke_gespiegelt {
+                    let b: Vec<u8> = (s.bloecke_gespiegelt..fertig).flat_map(|i| b16(cache.index_block(plan.ebene, i))).collect();
+                    is.bloecke[at.platz].hoch(s.bloecke_gespiegelt * kd * 2, &b)?;
+                    neu_bloecke = Some(fertig);
+                }
+                if ring_nachholen {
+                    for p in (pos / r) * r..pos {
+                        is.ring[at.platz].hoch((p % r) * kd * 2, &b16(cache.index_roh(plan.ebene, p)))?;
+                    }
+                }
+            }
+            t.karte.warten()?;
+        }
+        let s = cache.stromspiegel.as_mut().expect("da");
+        if let Some(b) = neu_bloecke {
+            s.bloecke_gespiegelt = b;
+        }
+        s.ring_gueltig = true;
         Ok(())
     }
 }

@@ -73,6 +73,12 @@ pub enum Wegkern {
     StromTor,
     StromEinspeisen,
     ZustandAusSig,
+    /// Die Blockauswahl auf der Karte (`myl_index_*`, `myl_aufmerksamkeit_wahl`).
+    IndexVorbereiten,
+    IndexWertung,
+    IndexWaehlen,
+    IndexSammeln,
+    AufmerksamkeitWahl,
 }
 
 impl Wegkern {
@@ -126,6 +132,11 @@ impl Wegkern {
             Wegkern::StromTor => A::StromTor,
             Wegkern::StromEinspeisen => A::StromEinspeisen,
             Wegkern::ZustandAusSig => A::ZustandAusSig,
+            Wegkern::IndexVorbereiten => A::IndexVorbereiten,
+            Wegkern::IndexWertung => A::IndexWertung,
+            Wegkern::IndexWaehlen => A::IndexWaehlen,
+            Wegkern::IndexSammeln => A::IndexSammeln,
+            Wegkern::AufmerksamkeitWahl => A::AufmerksamkeitWahl,
         }
     }
 }

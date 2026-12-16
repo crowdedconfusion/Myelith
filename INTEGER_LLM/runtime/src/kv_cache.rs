@@ -287,16 +287,18 @@ impl KVCache {
     /// aussieht.
     #[must_use]
     pub fn kuerzen(&mut self, laenge: usize) -> usize {
-        #[cfg(any(feature = "cuda", feature = "rocm"))]
-        {
-            self.spiegel = None;
-            self.stromspiegel = None;
-        }
         let wirklich = if self.zustand.is_some() && laenge > 0 {
             0
         } else {
             laenge
         };
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            self.spiegel = None;
+            if let Some(s) = self.stromspiegel.as_mut() {
+                s.kuerzen(wirklich);
+            }
+        }
         if let Some(z) = self.zustand.as_mut() {
             if wirklich == 0 {
                 z.leeren();
@@ -333,10 +335,16 @@ impl KVCache {
     /// ist es eine Zusicherung und keine Pruefung, und darum ist die
     /// Funktion so eng gefasst wie moeglich.
     pub fn zurueck_auf(&mut self, laenge: usize, zustand: &crate::zustandsspeicher::Zustandsspeicher) {
+        // ⚑ **Der Spiegel des Stromwegs bleibt** (2026-12-16): Bis `laenge`
+        //   standen dieselben Token, seine Werte dort gelten weiter; vorher
+        //   wurde er bei jedem Schritt des Agenten verworfen, neu angelegt,
+        //   ganz neu hinaufgeladen, und die Ablaeufe wurden neu aufgenommen.
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             self.spiegel = None;
-            self.stromspiegel = None;
+            if let Some(s) = self.stromspiegel.as_mut() {
+                s.kuerzen(laenge);
+            }
         }
         match self.zustand.as_mut() {
             Some(z) => z.clone_from(zustand),

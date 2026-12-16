@@ -8,6 +8,7 @@
 #   sh installieren-linux.sh --ohne-fenster  baut alles ausser dem Fenster
 #   sh installieren-linux.sh --nix           nimmt die Nix-Umgebung (wie auf NixOS)
 #   sh installieren-linux.sh --ohne-karten   baut ohne CUDA/ROCm, auch wenn eine Karte da ist
+#   sh installieren-linux.sh --ohne-pfad     traegt ~/.local/bin nicht in die Startdateien der Shell ein
 #
 # ⚑ **Ein Einstieg fuer jedes Linux.** Auf NixOS (oder mit `--nix`) gibt
 # dieses Skript an `installieren-nixos.sh` ab, denn dort liegt nichts an
@@ -38,6 +39,7 @@ NUR_PRUEFEN=nein
 OHNE_FENSTER=nein
 MIT_NIX=nein
 OHNE_KARTEN=nein
+OHNE_PFAD=nein
 for a in "$@"; do
   case "$a" in
     --aktualisieren) AKTUALISIEREN=ja ;;
@@ -45,8 +47,9 @@ for a in "$@"; do
     --ohne-fenster)  OHNE_FENSTER=ja ;;
     --nix)           MIT_NIX=ja ;;
     --ohne-karten)   OHNE_KARTEN=ja ;;
+    --ohne-pfad)     OHNE_PFAD=ja ;;
     -h|--hilfe|--help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *) echo "unbekannter Schalter: $a" >&2; exit 2 ;;
   esac
@@ -66,6 +69,10 @@ if [ "$MIT_NIX" = ja ] || [ -e /etc/NIXOS ]; then
   weiter=""
   [ "$AKTUALISIEREN" = ja ] && weiter="$weiter --aktualisieren"
   [ "$NUR_PRUEFEN" = ja ] && weiter="$weiter --pruefen"
+  # 📌 Auch diese beiden: Bis 2026-12-15 gingen sie hier verloren, und
+  #   unter NixOS baute `--ohne-karten` trotzdem mit `cuda`.
+  [ "$OHNE_KARTEN" = ja ] && weiter="$weiter --ohne-karten"
+  [ "$OHNE_PFAD" = ja ] && weiter="$weiter --ohne-pfad"
   # shellcheck disable=SC2086
   exec sh "$WURZEL/SYSTEM/install/installieren-nixos.sh" $weiter
 fi
@@ -274,6 +281,8 @@ fi
 # ⚑ Karten erkennen (`karten-merkmale.sh`): mit einer Karte von NVIDIA oder
 # AMD baut jede Kiste, die es kann, mit `cuda` bzw. `rocm`.
 . "$WURZEL/SYSTEM/install/karten-merkmale.sh"
+# shellcheck source=pfad-eintragen.sh
+. "$WURZEL/SYSTEM/install/pfad-eintragen.sh"
 KARTEN=""
 [ "$OHNE_KARTEN" = ja ] || karten_erkennen
 echo "── Karten: ${KARTEN:-keine erkannt oder abgeschaltet, alles auf der CPU}"
@@ -352,10 +361,11 @@ else
   echo "   ⚠️  ohne Fenster; mit den Paketen oben und einem zweiten Lauf kommt es dazu"
 fi
 
+[ "$OHNE_PFAD" = ja ] || pfad_eintragen "$BIN"
 case ":$PATH:" in
   *":$BIN:"*) ;;
   *)
     echo
-    echo "⚠️  $BIN steht nicht in deinem PATH. Fuer die Shell-Datei:"
+    echo "⚠️  In diesem Terminal steht $BIN noch nicht im PATH; neu oeffnen oder:"
     echo "      export PATH=\"$BIN:\$PATH\"" ;;
 esac

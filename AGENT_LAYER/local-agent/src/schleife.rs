@@ -667,7 +667,7 @@ impl<'a> Lauf<'a> {
                 };
                 melden(Meldung::Ergebnis { name: &v.name, text: &text });
                 entschieden.push((v.clone(), Entscheidung::Erlaubt));
-                nachrichten.push(Werkzeugergebnis::nachricht(&v.name, &text));
+                nachrichten.push(ohne_doppel(&nachrichten, &v.name, &text));
                 ergebnisse.push(text);
             }
 
@@ -979,5 +979,66 @@ fn verweis_anhaengen(nachrichten: &mut [Nachricht], verweis: Option<&str>, ab: u
     let Some(v) = verweis else { return };
     if let Some(n) = nachrichten.iter_mut().skip(ab).rev().find(|n| n.role != "assistant") {
         n.content.push_str(v);
+    }
+}
+
+/// Ab dieser Laenge (Zeichen) wird ein Ergebnis, das schon wortgleich im
+/// Verlauf steht, durch einen Verweis ersetzt; kuerzere kosten kaum Kontext.
+const DOPPEL_AB: usize = 400;
+
+/// **Ein Werkzeugergebnis fuer den Verlauf, ohne Doppel** (2026-12-16,
+/// Auftrag des Projektinhabers: der Kontext soll nicht durch Duplikate
+/// vorschnell volllaufen).
+///
+/// Steht dasselbe Ergebnis desselben Werkzeugs schon **sichtbar** im Verlauf
+/// (etwa dieselbe Datei zweimal gelesen), kommt statt des Inhalts ein kurzer
+/// Verweis darauf. 📌 Am Modell mit vier Stroemen kostete eine gelesene
+/// Datei von 32 KB rund 10 000 Token und Minuten an Vorlauf, jedes Mal.
+///
+/// ⚑ **Ersetzt wird das neue, nicht das alte**: Der Anfang des Verlaufs
+/// bleibt gleich, und der KV-Speicher setzt ihn fort; ein geaendertes altes
+/// Ergebnis erzwaenge eine neue Vorbereitung von dort an. Ein ausgeblendetes
+/// altes Ergebnis ([`crate::verdichtung::ausblenden`]) ist nicht mehr
+/// wortgleich, dann kommt das neue wieder ganz.
+fn ohne_doppel(verlauf: &[Nachricht], name: &str, text: &str) -> Nachricht {
+    let neu = Werkzeugergebnis::nachricht(name, text);
+    if text.chars().count() < DOPPEL_AB {
+        return neu;
+    }
+    let mut nummer = 0;
+    for n in verlauf.iter().filter(|n| n.role == "tool") {
+        nummer += 1;
+        if n.content == neu.content {
+            return Werkzeugergebnis::nachricht(
+                name,
+                &format!(
+                    "(Dasselbe Ergebnis wie die {nummer}. Werkzeugausgabe in diesem Verlauf, unveraendert; der Inhalt steht dort vollstaendig und wird nicht wiederholt.)"
+                ),
+            );
+        }
+    }
+    neu
+}
+
+#[cfg(test)]
+mod doppelprobe {
+    use super::*;
+
+    /// ⚑ Dasselbe lange Ergebnis ein zweites Mal wird ein Verweis; ein
+    /// anderes, ein kurzes oder das eines anderen Werkzeugs kommt ganz.
+    #[test]
+    fn doppelte_ergebnisse_werden_verweise() {
+        let lang = "x".repeat(DOPPEL_AB + 10);
+        let verlauf = vec![
+            Werkzeugergebnis::nachricht("read_file", "kurz"),
+            Werkzeugergebnis::nachricht("read_file", &lang),
+        ];
+        let zweit = ohne_doppel(&verlauf, "read_file", &lang);
+        assert!(zweit.content.contains("2. Werkzeugausgabe"), "{}", zweit.content);
+        assert!(!zweit.content.contains(&lang));
+        assert_eq!(ohne_doppel(&verlauf, "read_file", "kurz").content, Werkzeugergebnis::nachricht("read_file", "kurz").content);
+        let anders = "y".repeat(DOPPEL_AB + 10);
+        assert!(ohne_doppel(&verlauf, "read_file", &anders).content.contains(&anders));
+        assert!(ohne_doppel(&verlauf, "search_files", &lang).content.contains(&lang), "anderes Werkzeug");
     }
 }

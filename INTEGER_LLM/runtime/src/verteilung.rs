@@ -112,6 +112,25 @@ pub fn planen(bedarf: &[Bedarf], budgets: &[u64]) -> Plan {
 
 /// Das Budget je Karte: ihr ganzer Speicher weniger `reserve`, oder
 /// `MYL_VERTEILER_GIB`, wenn gesetzt (dann hoechstens das).
+/// **Wie viele Positionen der KV-Spiegel auf den Karten vorsieht** (0: die
+/// Vorgabe des Wegs). Der Client setzt seinen Arbeitskontext, bevor der
+/// erste Token rechnet.
+static KONTEXT_VORGESEHEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Setzt, wie viele Positionen auf den Karten vorgesehen werden
+/// ([`kontext_vorgesehen`]).
+pub fn kontext_vorsehen(positionen: usize) {
+    KONTEXT_VORGESEHEN.store(positionen, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Wie viele Positionen vorgesehen sind; `None` ohne Setzung.
+pub fn kontext_vorgesehen() -> Option<usize> {
+    match KONTEXT_VORGESEHEN.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        n => Some(n),
+    }
+}
+
 pub fn budget(ganz: u64, reserve: u64) -> u64 {
     let frei = ganz.saturating_sub(reserve);
     match std::env::var("MYL_VERTEILER_GIB").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
@@ -140,6 +159,7 @@ pub fn verteilen(m: &crate::model::IntegerModel) {
     if karten.is_empty() {
         return;
     }
+    crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Suche);
     if let Some(z) = profil_aus_umgebung() {
         m.gebrauch_vorgeben(z);
     }
@@ -159,6 +179,7 @@ pub fn verteilen(m: &crate::model::IntegerModel) {
         .map(|(i, k)| budget(k.steckbrief().speicher_frei as u64, (3 << 29) + if i == 0 { kopf } else { 0 }))
         .collect();
     let plan = planen(&bedarf, &budgets);
+    crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Zuteilung { karten: karten.len() });
     let beginn = std::time::Instant::now();
     let mut gelegt = 0usize;
     for ((t, _), ort) in matrizen.iter().zip(&plan.ort) {
@@ -166,16 +187,15 @@ pub fn verteilen(m: &crate::model::IntegerModel) {
             gelegt += 1;
         }
     }
-    let gib = |b: u64| dezimal(b, 1 << 30, 1);
-    eprintln!(
-        "Verteiler: {gelegt} von {} Matrizen auf {} Karten ({}), {} Promille der Arbeit je Token auf den Karten{}, in {} s",
-        matrizen.len(),
-        karten.len(),
-        plan.belegt.iter().map(|&b| format!("{} GiB", gib(b))).collect::<Vec<_>>().join(", "),
-        plan.anteil_karten_promille(&bedarf),
-        if profil { " (nach Expertenprofil)" } else { "" },
-        dezimal(beginn.elapsed().as_millis() as u64, 1000, 1)
-    );
+    crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Verteilt {
+        gelegt,
+        alle: matrizen.len(),
+        karten: karten.len(),
+        belegt: plan.belegt.clone(),
+        promille: plan.anteil_karten_promille(&bedarf),
+        profil,
+        millis: beginn.elapsed().as_millis() as u64,
+    });
 }
 
 /// **Das Expertenprofil aus `MYL_EXPERTENPROFIL`** (Pfad einer Datei, wie

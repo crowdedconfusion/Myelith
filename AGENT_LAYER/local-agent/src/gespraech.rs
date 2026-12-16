@@ -118,10 +118,15 @@ pub fn zusammenfassung(gespraech: &Gespraech) -> Option<String> {
 /// ⚑ **Samt Systemprompt**, genau wie im Lauf, damit die Kontextanzeige
 /// dasselbe zaehlt, was das Modell bekommt.
 pub fn ansage(ruestung: &crate::ruestung::Ruestung) -> Nachricht {
+    ansage_mit(ruestung, true)
+}
+
+/// Wie [`ansage`], mit oder ohne Hausregel ([`crate::Modellweg::hausregel`]).
+pub fn ansage_mit(ruestung: &crate::ruestung::Ruestung, hausregel: bool) -> Nachricht {
     crate::werkzeug::angebot_mit_regel(
         ruestung.kasten.angebote(),
         ruestung.form,
-        crate::systemprompt::geprueft(ruestung.form).ok(),
+        if hausregel { crate::systemprompt::geprueft(ruestung.form).ok() } else { None },
     )
 }
 

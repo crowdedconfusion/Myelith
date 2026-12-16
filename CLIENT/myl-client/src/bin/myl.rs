@@ -171,6 +171,17 @@ Rechenzeit kostet wie ein Antworttoken.
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // ⚑ **Meldungen ueber die Karten als Saetze** (2026-12-16), wie in der
+    //   Konsole, auf der Fehlerausgabe.
+    myl_client::kartentext::ziel_setzen(Some(std::sync::Arc::new(|m: &myl_client::kartentext::Kartenmeldung| {
+        use myl_client::kartentext::Kartentext;
+        match myl_client::kartentext::text(m) {
+            Kartentext::Taetigkeit(t) => eprintln!("[myl] {t} …"),
+            Kartentext::Zeile(t) => eprintln!("[myl] {t}"),
+            Kartentext::Warnung(t) => eprintln!("[myl] ⚠️ {t}"),
+            Kartentext::Nichts => {}
+        }
+    })));
     // ⛔️ **Wo ein Modell antwortet, steht vorher, dass es eines ist**
     //   (Art. 50 Abs. 1 KI-Verordnung), auf der Fehlerausgabe, damit die
     //   Antwort auf der Standardausgabe unberuehrt bleibt.
@@ -2423,6 +2434,9 @@ fn denken_gewaehlt(args: &[String], e: &Einstellungen) -> bool {
 /// Fenster; vorher bekam `myl` die ganze Laenge, die Modell und Plan zuliessen.
 fn arbeitskontext_setzen(m: &mut Oertlichesmodell, e: &Einstellungen) {
     m.kontextbudget = e.modell.kontext;
+    // ⚑ Der Weg auf die Karten entsteht schon, waehrend Werkzeuge und
+    //   Prompt vorbereitet werden (2026-12-16).
+    m.karten_vorbereiten();
 }
 
 /// ⚑ **Die Saat steht danach auf der Fehlerausgabe**, bei jedem Laden: Nur
@@ -2623,15 +2637,17 @@ fn frage(args: &[String]) -> i32 {
     saat_setzen(&mut m, args, &e);
 
     let anfang = std::time::Instant::now();
-    // ⛔️ Auch der Chat ohne Werkzeuge steht unter den Grundsaetzen.
-    let grundsaetze = match myl_local_agent::systemprompt::grundsaetze(e.oberflaeche.sprache) {
+    // ⛔️ Auch der Chat ohne Werkzeuge steht unter den Grundsaetzen, ausser
+    //    bei einem experimentellen privaten Modell (`Oertlichesmodell::grundsaetze`).
+    let grundsaetze = match m.grundsaetze(e.oberflaeche.sprache) {
         Ok(g) => g,
         Err(f) => {
             eprintln!("myl: {f}");
             return 1;
         }
     };
-    match m.chat("lokal", &[Nachricht::system(grundsaetze), Nachricht::nutzer(text)], Some(m.grenze as u32)) {
+    let nachrichten: Vec<Nachricht> = grundsaetze.map(Nachricht::system).into_iter().chain([Nachricht::nutzer(text)]).collect();
+    match m.chat("lokal", &nachrichten, Some(m.grenze as u32)) {
         Ok(a) => {
             println!("{}", myl_client::terminal::fuer_ausgabe(&a.text));
             saat_nennen(if m.waehlt_gierig() { None } else { m.letzte_saat() });
@@ -2745,7 +2761,7 @@ fn fragen(args: &[String]) -> i32 {
     arbeitskontext_setzen(&mut m, &e);
     m.denken = denken_gewaehlt(args, &e);
     saat_setzen(&mut m, args, &e);
-    let grundsaetze = match myl_local_agent::systemprompt::grundsaetze(e.oberflaeche.sprache) {
+    let grundsaetze = match m.grundsaetze(e.oberflaeche.sprache) {
         Ok(g) => g,
         Err(f) => {
             eprintln!("myl: {f}");
@@ -2766,7 +2782,7 @@ fn fragen(args: &[String]) -> i32 {
         let zeile = match myl_client::schutzfilter::abweisen(text, e.oberflaeche.sprache, "myl-fragen") {
             Some(satz) => myl_client::serde_json::json!({"id": id, "fehler": satz}),
             None => match m.chat("lokal", &{
-                fragen_nachrichten((!ohne_grundsaetze).then_some(grundsaetze.as_str()), vorspann, text)
+                fragen_nachrichten(grundsaetze.as_deref().filter(|_| !ohne_grundsaetze), vorspann, text)
             }, Some(m.grenze as u32)) {
                 Ok(a) => myl_client::serde_json::json!({"id": id, "antwort": a.text, "prompt_token": a.prompt_token, "antwort_token": a.antwort_token, "millisekunden": anfang.elapsed().as_millis() as u64}),
                 Err(f) => myl_client::serde_json::json!({"id": id, "fehler": f.to_string()}),

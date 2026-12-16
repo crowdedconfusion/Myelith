@@ -15,6 +15,17 @@
 //! eingebaut. Es gibt keine Einstellung und keinen Schalter, der einen
 //! anderen Text an diese Stelle setzt.
 //!
+//! ⚑ **Eine Ausnahme, und die legt das Modell um** (Festlegung des
+//! Projektinhabers, 2026-12-15): Ein experimentelles privates Modell laeuft
+//! ohne Hausregel, mit nur der Werkzeugvorlage, damit es sich so zeigt, wie
+//! es ist. Es weist sich in seiner `model_config.json` aus (`"hausregel":
+//! "aus"`), und das zaehlt nur bei `betrieb = "lokal"` und einem Abdruck, der
+//! nicht auf der Netzliste steht (`Modellweg::hausregel`, im Client
+//! `modelle::ohne_hausregel`). Fuer jedes Modell des Netzes gilt die
+//! Hausregel ohne Ausnahme: Der Abdruck umfasst die Konfiguration, ein
+//! veraendertes Netzmodell ist privat und wird im Netz nicht geladen. Einen
+//! Schalter fuer Menschen gibt es weiter nicht.
+//!
 //! ⚑ **Geprüft wird vor jedem Lauf**, und stimmt die Prüfsumme nicht,
 //! läuft kein Agent: im Zweifel geschlossen. Eine Änderung am Text ist
 //! damit ein bewusster Schritt an zwei Stellen, dem Text und seiner

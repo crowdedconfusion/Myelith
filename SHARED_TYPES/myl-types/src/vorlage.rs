@@ -57,6 +57,12 @@ impl Vorlage {
         match familie {
             "qwen3" | "qwen3-moe" => Self::ChatMl,
             f if f.starts_with("qwen3_5") => Self::ChatMlDenkblock,
+            // ⛔️ **Dieselbe Luecke wie Fund 425, ein Jahr spaeter**
+            //   (2026-12-15): Die Bauart mit vier Stroemen (Qwen3.8-Flash-Next,
+            //   dieselbe Linie wie `qwen3_5`, Wortschatz mit `<|im_end|>` und
+            //   `<think>`) bekam `Fortsetzung`, fand nie ihre Endmarke, schrieb
+            //   bis zur Grenze, und von der Antwort blieb nichts.
+            "qwen4-exp" => Self::ChatMlDenkblock,
             _ => Self::Fortsetzung,
         }
     }
@@ -201,6 +207,7 @@ mod proben {
         assert_eq!(Vorlage::fuer_familie("qwen3"), Vorlage::ChatMl);
         assert_eq!(Vorlage::fuer_familie("qwen3-moe"), Vorlage::ChatMl);
         assert_eq!(Vorlage::fuer_familie("qwen3_5-moe-hybrid"), Vorlage::ChatMlDenkblock);
+        assert_eq!(Vorlage::fuer_familie("qwen4-exp"), Vorlage::ChatMlDenkblock);
         assert_eq!(Vorlage::fuer_familie("qwen2"), Vorlage::Fortsetzung);
         assert_eq!(Vorlage::Fortsetzung.bauen(&[("user", "F")], false), "Frage: F\nAntwort:");
     }

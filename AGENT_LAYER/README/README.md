@@ -1,6 +1,6 @@
 # AGENT_LAYER: vom Modell zum Agenten (`myl-agent`, `myl-local-agent`, `book2skill`)
 
-> **Version:** 0.74.4 (`myl-agent` 0.10.1, `myl-local-agent` 0.58.3, `book2skill` 0.7.0)
+> **Version:** 0.75.0 (`myl-agent` 0.10.1, `myl-local-agent` 0.59.0, `book2skill` 0.7.0)
 > **Datum:** 2026-12-09
 > **Status:** Der Agent auf dem eigenen Rechner läuft: Werkzeuge,
 > Werkzeugkisten, Skills, Loop, Notaus, Gedächtnis, und Befehle wie
@@ -81,6 +81,12 @@ umbenannt, weil er in jedem `use` steht.
   was die Ausgabe eines Schritts einer geltenden Kette ist.
 
 ## Changelog
+
+### v0.75.0 (2026-12-15): Ein Modell kann ohne Hausregel laufen (`myl-local-agent` 0.59.0)
+
+- ⚑ **`Modellweg::hausregel`** (Vorgabe ja): Sagt ein Modell nein, fährt `lauf::fahren_im_gespraech` ohne den vorgegebenen Systemprompt, mit nur der Werkzeugvorlage, und der Debug-Log nennt es (`Systemprompt: aus`). Den Schalter legt das Modell um, keine Einstellung; der Client sagt nein nur bei einem experimentellen privaten Modell (Festlegung des Projektinhabers). `gespraech::ansage_mit` zählt die Ansage für die Kontextanzeige mit oder ohne Hausregel.
+- ⚑ **Aufrufe in der XML-Form der neueren Qwen-Linie** (`werkzeug::xml_lesen`, nachsichtige Form Nummer elf): `<function=name>`, je Argument `<parameter=schluessel>wert</parameter>`. Das Modell mit vier Strömen schrieb seine Aufrufe ohne Hausregel so, jeder galt als unlesbar, und der Agent blieb nach drei Versuchen stecken. Ein Wert ist JSON, wenn er sich als Zahl, Wahrheitswert, Liste oder Objekt liest, sonst Text; gelesen wird weiter nur zwischen den Marken in der Antwort des Modells. Probe `die_xml_form_wird_gelesen`.
+- ⚑ **Kein Doppel im Verlauf** (`schleife::ohne_doppel`): Ein Werkzeugergebnis ab 400 Zeichen, das wortgleich schon sichtbar im Verlauf steht (etwa dieselbe Datei zweimal gelesen), kommt als kurzer Verweis auf die frühere Ausgabe statt als Inhalt. Ersetzt wird das neue, nicht das alte, damit der Anfang des Verlaufs gleich bleibt und der KV-Speicher ihn fortsetzt; ein ausgeblendetes altes Ergebnis ist nicht mehr wortgleich, dann kommt das neue ganz. Die Erkennung von Schleifen sieht weiter die vollen Ergebnisse. Probe `doppelte_ergebnisse_werden_verweise`.
 
 ### v0.74.4 (2026-12-09): `serde` 1.0.230 (`myl-local-agent` 0.58.3, `myl-agent` 0.10.1)
 

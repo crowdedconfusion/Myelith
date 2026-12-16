@@ -7,6 +7,7 @@
 #   sh installieren-nixos.sh --pruefen       sagt nur, was fehlt, und baut nicht
 #   sh installieren-nixos.sh --in-der-shell  ueberspringt `nix develop`, weil man schon drin ist
 #   sh installieren-nixos.sh --ohne-karten   baut ohne CUDA/ROCm, auch wenn eine Karte da ist
+#   sh installieren-nixos.sh --ohne-pfad     traegt ~/.local/bin nicht in die Startdateien der Shell ein
 #
 # ⚑ **Es ruft sich selbst in `nix develop` noch einmal auf.** Der Bau
 # braucht WebKitGTK und den halben GTK-Stapel, und auf NixOS liegt
@@ -36,14 +37,16 @@ AKTUALISIEREN=nein
 NUR_PRUEFEN=nein
 IN_DER_SHELL=nein
 OHNE_KARTEN=nein
+OHNE_PFAD=nein
 for a in "$@"; do
   case "$a" in
     --aktualisieren) AKTUALISIEREN=ja ;;
     --pruefen)       NUR_PRUEFEN=ja ;;
     --in-der-shell)  IN_DER_SHELL=ja ;;
     --ohne-karten)   OHNE_KARTEN=ja ;;
+    --ohne-pfad)     OHNE_PFAD=ja ;;
     -h|--hilfe|--help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *) echo "unbekannter Schalter: $a" >&2; exit 2 ;;
   esac
@@ -74,6 +77,8 @@ if [ "$IN_DER_SHELL" = nein ]; then
   ARGUMENTE="--in-der-shell"
   [ "$AKTUALISIEREN" = ja ] && ARGUMENTE="$ARGUMENTE --aktualisieren"
   [ "$NUR_PRUEFEN" = ja ] && ARGUMENTE="$ARGUMENTE --pruefen"
+  [ "$OHNE_KARTEN" = ja ] && ARGUMENTE="$ARGUMENTE --ohne-karten"
+  [ "$OHNE_PFAD" = ja ] && ARGUMENTE="$ARGUMENTE --ohne-pfad"
   # ⚑ **Ohne Netz aus dem Werkzeugvorrat**, wenn er fuer dieses System da
   # ist (2026-10-21). Er traegt die Quellen der Eingaben aus `flake.lock` und
   # jede Abhaengigkeit der Umgebung; eingespielt wird er einmal als root.
@@ -206,6 +211,8 @@ fi
 # ⚑ Karten erkennen (`karten-merkmale.sh`): mit einer Karte von NVIDIA oder
 # AMD baut jede Kiste, die es kann, mit `cuda` bzw. `rocm`.
 . "$WURZEL/SYSTEM/install/karten-merkmale.sh"
+# shellcheck source=pfad-eintragen.sh
+. "$WURZEL/SYSTEM/install/pfad-eintragen.sh"
 KARTEN=""
 [ "$OHNE_KARTEN" = ja ] || karten_erkennen
 echo "── Karten: ${KARTEN:-keine erkannt oder abgeschaltet, alles auf der CPU}"
@@ -288,10 +295,14 @@ done
 IFS=$ALTES_IFS
 echo "   Menueeintrag: $ANWENDUNGEN/myelith.desktop"
 
+[ "$OHNE_PFAD" = ja ] || pfad_eintragen "$BIN"
 case ":$PATH:" in
   *":$BIN:"*) ;;
   *)
     echo
-    echo "⚠️  $BIN steht nicht in deinem PATH. Fuer die Shell-Datei:"
+    echo "⚠️  In diesem Terminal steht $BIN noch nicht im PATH; neu oeffnen oder:"
     echo "      export PATH=\"$BIN:\$PATH\"" ;;
 esac
+# Fuer alle Nutzer (das Skript fasst /etc/nixos nicht an): in der
+# Systemkonfiguration `environment.localBinInPath = true;`.
+echo "   Fuer alle Nutzer: environment.localBinInPath = true; in /etc/nixos (nicht von diesem Skript)"

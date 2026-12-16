@@ -375,6 +375,31 @@ int main(int argc, char** argv) {
                                         (const myl_i32*)p[6], (myl_i16*)p[7], (myl_i32*)p[8], z[0], z[1], z[2], z[3],
                                         z[4], z[5], z[6], z[7], z[8], z[9], z[10]);
                     break;
+                case 64:
+                    myl_index_vorbereiten((const myl_i16*)p[0], (const myl_i16*)p[1], (const myl_i8*)p[2],
+                                          (const myl_u8*)p[3], (const myl_i8*)p[4], (const myl_u8*)p[5],
+                                          (const myl_i16*)p[6], (const myl_i16*)p[7], (const myl_i16*)p[8],
+                                          (myl_i16*)p[9], (myl_i16*)p[10], (myl_i16*)p[11], (const myl_i32*)p[12],
+                                          z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8], z[9], z[10], z[11],
+                                          z[12], z[13]);
+                    break;
+                case 65:
+                    myl_index_wertung((const myl_i16*)p[0], (const myl_i16*)p[1], (myl_i64*)p[2], (const myl_i32*)p[3],
+                                      z[0], z[1], z[2], z[3]);
+                    break;
+                case 66:
+                    myl_index_waehlen((const myl_i64*)p[0], (myl_i32*)p[1], (const myl_i32*)p[2], z[0], z[1]);
+                    break;
+                case 67:
+                    myl_index_sammeln((const myl_i32*)p[0], (const myl_i16*)p[1], (const myl_i16*)p[2], (myl_i16*)p[3],
+                                      (myl_i16*)p[4], (const myl_i32*)p[5], z[0], z[1], z[2], z[3], z[4], z[5]);
+                    break;
+                case 68:
+                    myl_aufmerksamkeit_wahl((const myl_i16*)p[0], (const myl_i16*)p[1], (const myl_i16*)p[2],
+                                            (const myl_i16*)p[3], (const myl_i16*)p[4], (const myl_i16*)p[5],
+                                            (myl_i32*)p[6], (myl_i16*)p[7], (const myl_i32*)p[8], z[0], z[1], z[2],
+                                            z[3], z[4], z[5], z[6], z[7], z[8], z[9], z[10], z[11]);
+                    break;
                 default:
                     bekannt = false;
                 }

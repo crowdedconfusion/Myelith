@@ -127,6 +127,7 @@ pub(super) fn kernproben() -> Vec<Kernprobe> {
     strom_proben(&mut z, &mut f);
     zustand_spalten_proben_art(&mut z, &mut f, true);
     rmsnorm_breit_proben(&mut z, &mut f);
+    blockauswahl_proben(&mut z, &mut f);
     f
 }
 
@@ -2164,5 +2165,196 @@ fn mma_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
             (32, 1),
             vec![(2, b32(&c))],
         ));
+    }
+}
+
+/// **Die Blockauswahl auf der Karte**, alle fuenf Kerne hintereinander gegen
+/// die CPU (`blockmittel`, `blockwertung`, `blockauswahl`, die Norm mit eps,
+/// die Drehung, die Aufmerksamkeit ueber die zusammengelegten Positionen).
+/// Faelle: ueber der Grenze mit angebrochenem Block, ueber der Grenze mit eben
+/// vollem Block (die Karte bildet seinen Schluessel), Gleichstand an der
+/// Schwelle (viele Wertungen null: die frueheren Bloecke gewinnen) und unter
+/// der Grenze (die Auswahl ruht, die Aufmerksamkeit liest alle).
+fn blockauswahl_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::vierstrom::{blockauswahl, blockmittel, blockwertung};
+    let (koepfe_i, kd, r, k, halb) = (2usize, 32usize, 4usize, 3usize, 8usize);
+    let (koepfe, kvn, d, kap) = (4usize, 2usize, 64usize, 40usize);
+    let kap2 = (k + 1) * r;
+    let max_b = kap / r;
+    let (q_frac, k_frac, q_out, k_out, rope_frac, lut_ein, lut_aus) = (11u8, 12u8, 13u8, 12u8, 14u8, 14u8, 13u8);
+    let eps: i64 = 1_099_512;
+    let (lut_schieb, frac, punkt_schieb) = (4u8, 15u8, 20u8);
+    let mult = crate::fixed_point::inv_sqrt_q15(d);
+    for (pos, nullen, name) in [
+        (22usize, false, "ueber der Grenze, Block angebrochen"),
+        (23, false, "ueber der Grenze, Block eben voll"),
+        (22, true, "Gleichstand an der Schwelle"),
+        (10, false, "unter der Grenze"),
+    ] {
+        let rsqrt = tafel(z, 1024);
+        let lut = tafel(z, 1024);
+        let cos = werte(z, kap * halb, 32767);
+        let sin = werte(z, kap * halb, 32767);
+        let iq = werte(z, koepfe_i * kd, 32767);
+        let kroh = werte(z, kd, 32767);
+        let qg: Vec<i8> = (0..kd).map(|_| z.naechste() as i8).collect();
+        let qgs: Vec<u8> = (0..kd).map(|_| z.bereich(0, 6) as u8).collect();
+        let kg: Vec<i8> = (0..kd).map(|_| z.naechste() as i8).collect();
+        let kgs: Vec<u8> = (0..kd).map(|_| z.bereich(0, 6) as u8).collect();
+        let ring_vorher = werte(z, r * kd, 32767);
+        let mut bloecke_vorher = werte(z, max_b * kd, 3000);
+        if nullen {
+            // Alle Bloecke null bis auf einen: die Wertungen sind null, die
+            // Schwelle ist null, und die vordersten Nullen gewinnen.
+            bloecke_vorher.iter_mut().for_each(|x| *x = 0);
+            for j in 0..kd {
+                bloecke_vorher[3 * kd + j] = 2000;
+            }
+        }
+        let kp = werte(z, kvn * kap * d, 3000);
+        let vp = werte(z, kvn * kap * d, 32767);
+        let q = werte(z, koepfe * d, 3000);
+        let inv = crate::rmsnorm::inv_n_q20(kd);
+        let norm_dreh = |x: &[i16], g: &[i8], gs: &[u8], fr: u8, aus: u8, an: usize| -> Vec<i16> {
+            let n = crate::rmsnorm::rmsnorm_i16_mit_eps(x, &vec![fr; kd], g, gs, &rsqrt, lut_ein, lut_aus, inv, aus, eps);
+            crate::rope::rotate_half_split_i16(&n, &cos[an * halb..(an + 1) * halb], &sin[an * halb..(an + 1) * halb], rope_frac)
+        };
+        // Die CPU.
+        let iqn: Vec<i16> = (0..koepfe_i).flat_map(|h| norm_dreh(&iq[h * kd..(h + 1) * kd], &qg, &qgs, q_frac, q_out, pos)).collect();
+        let mut ring = ring_vorher.clone();
+        ring[(pos % r) * kd..(pos % r + 1) * kd].copy_from_slice(&kroh);
+        let mut bloecke = bloecke_vorher.clone();
+        let n = pos + 1;
+        if n % r == 0 {
+            let b = n / r - 1;
+            let zeilen: Vec<&[i16]> = (0..r).map(|j| &ring[j * kd..(j + 1) * kd]).collect();
+            let mittel = blockmittel(&zeilen);
+            bloecke[b * kd..(b + 1) * kd].copy_from_slice(&norm_dreh(&mittel, &kg, &kgs, k_frac, k_out, b * r));
+        }
+        let voll = n / r;
+        let mut wertung = vec![0i64; max_b];
+        let mut wahl = vec![0i32; kap2];
+        let mut kc = vec![0i16; kvn * kap2 * d];
+        let mut vc = vec![0i16; kvn * kap2 * d];
+        let positionen: Vec<usize> = if voll > k {
+            for (b, w) in wertung.iter_mut().enumerate().take(voll) {
+                *w = blockwertung(&iqn, kd, &bloecke[b * kd..(b + 1) * kd]);
+            }
+            let mut p: Vec<usize> = blockauswahl(&wertung[..voll], k).into_iter().flat_map(|b| b * r..(b + 1) * r).collect();
+            p.extend(voll * r..n);
+            for (i, &x) in p.iter().enumerate() {
+                wahl[i] = x as i32;
+                for h in 0..kvn {
+                    kc[(h * kap2 + i) * d..(h * kap2 + i + 1) * d].copy_from_slice(&kp[(h * kap + x) * d..(h * kap + x + 1) * d]);
+                    vc[(h * kap2 + i) * d..(h * kap2 + i + 1) * d].copy_from_slice(&vp[(h * kap + x) * d..(h * kap + x + 1) * d]);
+                }
+            }
+            p
+        } else {
+            (0..n).collect()
+        };
+        let mut aus = vec![0i16; koepfe * d];
+        for h in 0..koepfe {
+            let g = h / (koepfe / kvn);
+            let ks: Vec<i16> = positionen.iter().flat_map(|&x| kp[(g * kap + x) * d..(g * kap + x + 1) * d].to_vec()).collect();
+            let vs: Vec<i16> = positionen.iter().flat_map(|&x| vp[(g * kap + x) * d..(g * kap + x + 1) * d].to_vec()).collect();
+            let a = crate::attention::aufmerksamkeit_einer_abfrage(&q[h * d..(h + 1) * d], &ks, &vs, mult, punkt_schieb, &lut, lut_schieb, frac, None);
+            aus[h * d..(h + 1) * d].copy_from_slice(&a);
+        }
+        // Die Karte.
+        let puffer = vec![
+            b16(&iq),                                   // 0
+            b16(&kroh),                                 // 1
+            b8(&qg),                                    // 2
+            qgs,                                        // 3
+            b8(&kg),                                    // 4
+            kgs,                                        // 5
+            b16(&rsqrt),                                // 6
+            b16(&cos),                                  // 7
+            b16(&sin),                                  // 8
+            vec![0u8; koepfe_i * kd * 2],               // 9 iqn
+            b16(&ring_vorher),                          // 10
+            b16(&bloecke_vorher),                       // 11
+            b32(&[pos as i32, 0, 0, 0]),                // 12 Position
+            vec![0u8; max_b * 8],                       // 13 Wertung
+            vec![0u8; kap2 * 4],                        // 14 Wahl
+            b16(&kp),                                   // 15
+            b16(&vp),                                   // 16
+            vec![0u8; kvn * kap2 * d * 2],              // 17 kc
+            vec![0u8; kvn * kap2 * d * 2],              // 18 vc
+            b16(&q),                                    // 19
+            b16(&lut),                                  // 20
+            vec![0u8; koepfe * kap * 4],                // 21 Ablage
+            vec![0u8; koepfe * d * 2],                  // 22 aus
+        ];
+        let schritt = |kern, adressen: Vec<usize>, zahlen: Vec<i32>, gitter: (u32, u32), gruppe: (u32, u32)| Kernschritt { kern, adressen, zahlen, gitter, gruppe, z: 1 };
+        f.push(Kernprobe {
+            name: format!("Blockauswahl auf der Karte, {name}"),
+            puffer,
+            schritte: vec![
+                schritt(
+                    Allgemein::IndexVorbereiten,
+                    vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+                    vec![
+                        koepfe_i as i32,
+                        kd as i32,
+                        r as i32,
+                        i32::from(q_frac),
+                        i32::from(k_frac),
+                        i32::from(q_out),
+                        i32::from(k_out),
+                        halb as i32,
+                        i32::from(rope_frac),
+                        rsqrt.len() as i32,
+                        i32::from(lut_ein),
+                        i32::from(lut_aus),
+                        inv as i32,
+                        eps as i32,
+                    ],
+                    ((koepfe_i + 1) as u32, 1),
+                    (256, 1),
+                ),
+                schritt(Allgemein::IndexWertung, vec![9, 11, 13, 12], vec![koepfe_i as i32, kd as i32, r as i32, k as i32], (max_b.div_ceil(8) as u32, 1), (256, 1)),
+                schritt(Allgemein::IndexWaehlen, vec![13, 14, 12], vec![r as i32, k as i32], (1, 1), (256, 1)),
+                schritt(
+                    Allgemein::IndexSammeln,
+                    vec![14, 15, 16, 17, 18, 12],
+                    vec![kvn as i32, d as i32, kap as i32, kap2 as i32, r as i32, k as i32],
+                    (kap2 as u32, 1),
+                    (256, 1),
+                ),
+                schritt(
+                    Allgemein::AufmerksamkeitWahl,
+                    vec![19, 15, 16, 17, 18, 20, 21, 22, 12],
+                    vec![
+                        d as i32,
+                        (koepfe / kvn) as i32,
+                        d as i32,
+                        kap as i32,
+                        kap2 as i32,
+                        mult as i32,
+                        i32::from(punkt_schieb),
+                        lut.len() as i32,
+                        i32::from(lut_schieb),
+                        i32::from(frac),
+                        r as i32,
+                        k as i32,
+                    ],
+                    (koepfe as u32, 1),
+                    (1024, 1),
+                ),
+            ],
+            erwartet: vec![
+                (9, b16(&iqn)),
+                (10, b16(&ring)),
+                (11, b16(&bloecke)),
+                (13, b64(&wertung)),
+                (14, b32(&wahl)),
+                (17, b16(&kc)),
+                (18, b16(&vc)),
+                (22, b16(&aus)),
+            ],
+            adressen: Vec::new(),
+        });
     }
 }

@@ -270,11 +270,11 @@ impl LmHead {
                 match integer_llm_kernels::ressourcen::karten::Kopfkarte::anlegen(&self.data, &self.shifts, zeilen, spalten) {
                     None => None,
                     Some(Ok(k)) => {
-                        eprintln!("Grafikkarte: der Kopf ({zeilen} x {spalten}) liegt auf {} Karten", k.karten());
+                        crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Kopf { zeilen, spalten, karten: k.karten() });
                         Some((abbild.as_ptr() as usize, abbild.len(), k))
                     }
                     Some(Err(e)) => {
-                        eprintln!("⚠️ Grafikkarte: der Kopf bleibt auf der CPU: {e}");
+                        crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!("⚠️ Grafikkarte: der Kopf bleibt auf der CPU: {e}")));
                         None
                     }
                 }
@@ -286,7 +286,7 @@ impl LmHead {
     /// Schaltet die Karte fuer diesen Kopf ab, nach einem Fehler.
     pub fn karte_abschalten(&self, grund: &str) {
         if !self.karte_aus.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            eprintln!("⚠️ Grafikkarte: der Kopf rechnet ab jetzt auf der CPU: {grund}");
+            crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!("⚠️ Grafikkarte: der Kopf rechnet ab jetzt auf der CPU: {grund}")));
         }
     }
 }

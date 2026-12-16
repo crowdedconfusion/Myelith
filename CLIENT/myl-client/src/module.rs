@@ -615,7 +615,7 @@ pub fn modell_fragen(
 ) -> Result<String, String> {
     use myl_local_agent::Modellweg;
     let sprache = crate::Einstellungen::lesen(&crate::Einstellungen::vorgabepfad()).map(|e| e.oberflaeche.sprache).unwrap_or_default();
-    let grundsaetze = myl_local_agent::systemprompt::grundsaetze(sprache)?;
+    let grundsaetze = modell.grundsaetze(sprache)?;
     let (grenze, denken_vorher, gierig_vorher) = (modell.grenze, modell.denken, modell.gierig);
     modell.grenze = grenze_token;
     if let Some(d) = denken {
@@ -624,7 +624,7 @@ pub fn modell_fragen(
     modell.gierig = gierig_vorher || gierig;
     // Ohne eigenen Beobachter bleibt der vorhandene, wie er ist.
     let vorher = beobachter.map(|b| modell.beobachter.replace(b));
-    let mut nachrichten = vec![crate::Nachricht::system(grundsaetze)];
+    let mut nachrichten: Vec<crate::Nachricht> = grundsaetze.map(crate::Nachricht::system).into_iter().collect();
     if !vorspann.trim().is_empty() {
         nachrichten.push(crate::Nachricht::nutzer(vorspann.to_string()));
     }

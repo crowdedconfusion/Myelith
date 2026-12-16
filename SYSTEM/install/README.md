@@ -48,6 +48,7 @@ Gewichte, dafür sind sie zu gross. Wie eines dazukommt, steht unter
 | `--ohne-fenster` (nur Linux) | | alles bauen ausser dem Fenster |
 | `--nix` (nur Linux) | | die Nix-Umgebung nehmen, auch ausserhalb von NixOS |
 | `--ohne-karten` (nur Linux) | | ohne CUDA und ROCm bauen, auch wenn eine Karte da ist |
+| `--ohne-pfad` (nur Linux) | | `~/.local/bin` nicht in `~/.profile` und `~/.bashrc` eintragen (Vorgabe: eintragen, einmal, mit Marke) |
 | | `-Ziel <ordner>` | anderer Zielordner als `%LOCALAPPDATA%\Programs\Myelith` |
 
 ⚑ **Rechenkarten (Linux):** Erkennt das Skript eine Karte von NVIDIA
@@ -179,7 +180,7 @@ Informationen*, dann *Trotzdem ausführen*.
 | **Das macOS-Skript** | ✅ von Anfang bis Ende gemessen (2026-09-17): frischer Klon, leerer Cargo-Vorrat, Netz blockiert, alle fünf Programme samt Bündel in 1 Minute 57 |
 | **Das Linux-Skript** | ✅ am 2026-10-21 aus einer entpackten Sicherheitskopie in einem frischen Debian 12 ohne Netz: ohne Fensterpakete vier Programme in 65 s, mit ihnen alle fünf in 103 s samt Menüeintrag. Andere Distributionen: nur die Paketnamen, nicht gefahren |
 | **Das Nix-Skript ohne Netz** | ✅ am 2026-10-21 der Werkzeugvorrat in einem frischen `nixos/nix`-Behälter ohne Netz eingespielt, `nix develop --offline` mit Rust 1.98, WebKitGTK 2.52, Python 3.12 (x86_64); der Bau aus der Kopie steht im Changelog. Auf einem echten NixOS noch nicht |
-| **Das Nix-Skript** | ✅ am 2026-12-13 auf einer echten NixOS-Anlage (26.11, x86_64, nix-ld, zwei NVIDIA-Karten, Wayland): alle sechs Programme unter `~/.local/bin` samt Menüeintrag, die Konsole beantwortet eine Frage am 0,6B. ⚠️ Offen: Das Fenster bricht unter Wayland mit NVIDIA ab (`Error 71`), mit `WEBKIT_DISABLE_DMABUF_RENDERER=1` läuft es; das installierte Programm findet den Klon erst, nachdem es einmal aus ihm gestartet wurde |
+| **Das Nix-Skript** | ✅ am 2026-12-13 auf einer echten NixOS-Anlage (26.11, x86_64, nix-ld, zwei NVIDIA-Karten, Wayland): alle sechs Programme unter `~/.local/bin` samt Menüeintrag, die Konsole beantwortet eine Frage am 0,6B. Das Fenster brach unter Wayland mit NVIDIA ab (`Error 71`); seit `myl-oberflaeche` 0.96.1 setzt es `WEBKIT_DISABLE_DMABUF_RENDERER=1` dort selbst; das installierte Programm findet den Klon erst, nachdem es einmal aus ihm gestartet wurde |
 | **Das Aktualisieren** | ✅ am 2026-11-18 mit dem echten Skript von GitHub, je ein frischer Klon auf einem Stand mit Schlüsselliste: unter macOS (eigenes `HOME`) und in einem Debian 12 (arm64, Behälter, mit den Fensterpaketen) „Signatur des neuen Stands: gueltig“, vorwärts auf den signierten Stand, alle sechs Programme samt Fenster gebaut und gelegt; ein unsignierter Folgestand abgewiesen (macOS). Unter Windows noch nicht von Hand |
 | **Das Windows-Skript** | ⚠️ **noch nicht auf Windows gelaufen**. Bis zum 2026-09-29 nannte es zwei Ordner, die es seit einem Umzug nicht mehr gab; eine Probe prüft seitdem auf jedem System, dass jeder Pfad in den drei Skripten im Klon liegt |
 

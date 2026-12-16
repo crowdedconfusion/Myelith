@@ -29,42 +29,104 @@
 use crate::design::Rollen;
 
 /// Setzt eine Antwort; ohne `farbig` kommt sie unveraendert zurueck.
+///
+/// ⚑ **Ueber denselben [`Zeilensetzer`] wie die Live-Ausgabe**: Was im
+/// Lauf Zeile fuer Zeile erscheint, ist genau das, was hier am Stueck
+/// entsteht.
 pub fn setzen(text: &str, r: &Rollen, farbig: bool) -> String {
     let text = &*crate::design::steuerfrei(text);
     if !farbig {
         return text.to_string();
     }
-    let mut aus: Vec<String> = Vec::new();
-    let mut im_block = false;
-    for zeile in text.lines() {
+    let mut s = Zeilensetzer::default();
+    let mut aus = s.schluck(text, r);
+    aus.extend(s.ende(r));
+    aus.join("\n")
+}
+
+/// **Setzt eine Antwort, waehrend sie entsteht** (Auftrag des
+/// Projektinhabers, 2026-12-16: die Antwort live statt als Block am Ende).
+///
+/// ⚑ **Zeilenweise genau**: Gesetzt wird nur innerhalb einer Zeile, und der
+/// einzige Zustand ueber Zeilen hinweg ist, ob ein Codeblock offen ist.
+/// Eine fertige Zeile steht also schon so da, wie sie am Ende stuende; nur
+/// die angefangene ist eine Vorschau ([`Self::vorschau`]).
+#[derive(Debug, Default)]
+pub struct Zeilensetzer {
+    im_block: bool,
+    rest: String,
+    /// Ohne Farbe: die Zeilen, wie sie kamen ([`crate::design::farbig`]).
+    pub roh: bool,
+}
+
+impl Zeilensetzer {
+    /// Nimmt ein Stueck Text und gibt die fertig gesetzten Zeilen zurueck.
+    pub fn schluck(&mut self, stueck: &str, r: &Rollen) -> Vec<String> {
+        self.rest.push_str(stueck);
+        let mut aus = Vec::new();
+        while let Some(i) = self.rest.find('\n') {
+            let zeile: String = self.rest[..i].trim_end_matches('\r').to_string();
+            self.rest.drain(..=i);
+            aus.extend(self.zeile(&zeile, r));
+        }
+        aus
+    }
+
+    /// Die angefangene Zeile, gesetzt wie eine fertige (ohne die Zeile zu
+    /// verbrauchen); leer, solange nichts angefangen ist.
+    pub fn vorschau(&self, r: &Rollen) -> String {
+        if self.roh || self.rest.is_empty() || self.rest.trim_start().starts_with("```") {
+            return self.rest.clone();
+        }
+        if self.im_block {
+            format!("{} {}", r.kante.faerben("│", true), r.code.faerben(&self.rest, true))
+        } else {
+            zeile_setzen(&self.rest, r)
+        }
+    }
+
+    /// Das Ende: die angefangene Zeile und, falls ein Codeblock offen ist,
+    /// sein Abschluss. Danach beginnt der Setzer von vorn.
+    pub fn ende(&mut self, r: &Rollen) -> Vec<String> {
+        let mut aus = Vec::new();
+        if !self.rest.is_empty() {
+            let zeile = std::mem::take(&mut self.rest);
+            aus.extend(self.zeile(zeile.trim_end_matches('\r'), r));
+        }
+        // Ein Block, der nicht geschlossen wurde, bekommt trotzdem sein Ende:
+        // Sonst stuende der Balken offen da wie ein abgeschnittener Rahmen.
+        if self.im_block && !self.roh {
+            aus.push(r.kante.faerben("└─", true));
+        }
+        self.im_block = false;
+        aus
+    }
+
+    fn zeile(&mut self, zeile: &str, r: &Rollen) -> Option<String> {
+        if self.roh {
+            return Some(zeile.to_string());
+        }
         let rumpf = zeile.trim_start();
         if let Some(sprache) = rumpf.strip_prefix("```") {
-            if im_block {
-                aus.push(r.kante.faerben("└─", true));
+            let z = if self.im_block {
+                r.kante.faerben("└─", true)
             } else {
                 let kopf = r.kante.faerben("┌─", true);
                 let sprache = sprache.trim();
-                aus.push(if sprache.is_empty() {
+                if sprache.is_empty() {
                     kopf
                 } else {
                     format!("{kopf} {}", r.beiwerk.faerben(sprache, true))
-                });
-            }
-            im_block = !im_block;
-            continue;
+                }
+            };
+            self.im_block = !self.im_block;
+            return Some(z);
         }
-        if im_block {
-            aus.push(format!("{} {}", r.kante.faerben("│", true), r.code.faerben(zeile, true)));
-            continue;
+        if self.im_block {
+            return Some(format!("{} {}", r.kante.faerben("│", true), r.code.faerben(zeile, true)));
         }
-        aus.push(zeile_setzen(zeile, r));
+        Some(zeile_setzen(zeile, r))
     }
-    // Ein Block, der nicht geschlossen wurde, bekommt trotzdem sein Ende:
-    // Sonst stuende der Balken offen da wie ein abgeschnittener Rahmen.
-    if im_block {
-        aus.push(r.kante.faerben("└─", true));
-    }
-    aus.join("\n")
 }
 
 /// **Die Eingabe des Menschen als Kaestchen** (Auftrag des
@@ -305,6 +367,48 @@ mod tests {
 
     fn r() -> Rollen {
         crate::design::rollen(Konsolendesign::Tiefsee)
+    }
+
+    /// ⚑ **Live gesetzt ist dasselbe wie am Stueck gesetzt** (2026-12-16),
+    /// gleich wie der Strom zerstueckelt ankommt: in Stuecken zu einem bis
+    /// sieben Zeichen, mit offenem Codeblock am Ende, mit `\r\n`.
+    #[test]
+    fn live_gesetzt_ist_dasselbe_wie_am_stueck() {
+        let texte = [
+            "# Titel\n\nEin Satz mit `code` und **fett**.\n- eins\n- zwei\n1. drei\n> Zitat\n---\n```rust\nfn main() {}\n```\nEnde",
+            "Vor dem Block\n```\noffen bis zum Schluss",
+            "Zeile eins\r\nZeile zwei\r\n\n\nLetzte ohne Umbruch",
+            "nur eine Zeile",
+            "",
+        ];
+        for text in texte {
+            let soll = setzen(text, &r(), true);
+            for groesse in 1..=7 {
+                let zeichen: Vec<char> = text.chars().collect();
+                let mut z = Zeilensetzer::default();
+                let mut zeilen = Vec::new();
+                // Wie im Lauf: jedes Stueck entschaerft (`Stromgriff::stueck`).
+                for stueck in zeichen.chunks(groesse) {
+                    let stueck: String = stueck.iter().collect();
+                    zeilen.extend(z.schluck(&crate::design::steuerfrei(&stueck), &r()));
+                }
+                zeilen.extend(z.ende(&r()));
+                assert_eq!(zeilen.join("\n"), soll, "Stuecke zu {groesse}: {text:?}");
+            }
+        }
+    }
+
+    /// Die Vorschau einer angefangenen Zeile ist gesetzt wie die fertige
+    /// Zeile, und ohne Farbe roh.
+    #[test]
+    fn die_vorschau() {
+        let mut z = Zeilensetzer::default();
+        assert!(z.schluck("# Halb", &r()).is_empty());
+        assert_eq!(sichtbar(&z.vorschau(&r())), "Halb");
+        let mut roh = Zeilensetzer { roh: true, ..Default::default() };
+        assert_eq!(roh.schluck("# a\n", &r()), vec!["# a".to_string()]);
+        assert_eq!(roh.schluck("# b", &r()), Vec::<String>::new());
+        assert_eq!(roh.vorschau(&r()), "# b");
     }
 
     /// **Ohne Farbe bleibt die Antwort Zeichen fuer Zeichen, wie sie

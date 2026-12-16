@@ -538,13 +538,20 @@ pub(super) enum Allgemein {
     StromEinspeisen,
     /// Der Ausgang der Zustandsschicht mit Sigmoid-Tor (`myl_zustand_aus_sig`).
     ZustandAusSig,
+    /// Die Blockauswahl auf der Karte (`myl_index_*`) und die Aufmerksamkeit
+    /// ueber ihre Positionen (`myl_aufmerksamkeit_wahl`).
+    IndexVorbereiten,
+    IndexWertung,
+    IndexWaehlen,
+    IndexSammeln,
+    AufmerksamkeitWahl,
 }
 
 /// Ein Start einer Folge: Kern, Gitter, Fadengruppe ([`Allgemein::folge_starts`]).
 pub(super) type Folgestart = (Allgemein, (u32, u32), (u32, u32));
 
 impl Allgemein {
-    pub(super) const ALLE: [Allgemein; 64] = [
+    pub(super) const ALLE: [Allgemein; 69] = [
         Allgemein::Zustandsschritt,
         Allgemein::Rmsnorm,
         Allgemein::Residual,
@@ -609,6 +616,11 @@ impl Allgemein {
         Allgemein::StromTor,
         Allgemein::StromEinspeisen,
         Allgemein::ZustandAusSig,
+        Allgemein::IndexVorbereiten,
+        Allgemein::IndexWertung,
+        Allgemein::IndexWaehlen,
+        Allgemein::IndexSammeln,
+        Allgemein::AufmerksamkeitWahl,
     ];
 
     /// Der Name in `kerne.cu`.
@@ -678,6 +690,11 @@ impl Allgemein {
             Allgemein::StromTor => c"myl_strom_tor",
             Allgemein::StromEinspeisen => c"myl_strom_einspeisen",
             Allgemein::ZustandAusSig => c"myl_zustand_aus_sig",
+            Allgemein::IndexVorbereiten => c"myl_index_vorbereiten",
+            Allgemein::IndexWertung => c"myl_index_wertung",
+            Allgemein::IndexWaehlen => c"myl_index_waehlen",
+            Allgemein::IndexSammeln => c"myl_index_sammeln",
+            Allgemein::AufmerksamkeitWahl => c"myl_aufmerksamkeit_wahl",
         }
     }
 

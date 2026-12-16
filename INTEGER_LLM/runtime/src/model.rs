@@ -537,7 +537,7 @@ impl QTensor {
                 match Dauermatrix::anlegen(w, zeilen, spalten)? {
                     Ok(m) => Some((std::sync::Arc::downgrade(&self.data), m)),
                     Err(e) => {
-                        eprintln!("⚠️ Grafikkarte: eine Matrix ({zeilen} x {spalten}) bleibt auf der CPU: {e}");
+                        crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Warnung(format!("⚠️ Grafikkarte: eine Matrix ({zeilen} x {spalten}) bleibt auf der CPU: {e}")));
                         None
                     }
                 }
@@ -1920,6 +1920,14 @@ impl IntegerModel {
         //   wie das Dekodieren. Zurueck kommt je Token der Eingang des Kopfes
         //   (es gibt keine Schlussnorm); `logits_stapel` weiss das.
         if self.vierstrom.is_some() {
+            // ⚑ **Im Fliessband ueber zwei Karten**, wenn der Stromweg steht
+            //   (2026-12-16); sonst Token fuer Token, dieselben Zahlen.
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            if let Some(weg) = self.stromweg.get_or_init(|| crate::stromweg::Stromweg::bauen(self)) {
+                if let Some(eins) = weg.stapel(self, token_ids, pos_start, cache) {
+                    return eins;
+                }
+            }
             return token_ids
                 .iter()
                 .enumerate()
@@ -2601,6 +2609,21 @@ impl IntegerModel {
 
     /// **Baut den Kartenweg jetzt** (sonst beim ersten Token), damit er seine
     /// Matrizen auf leere Karten legt; `true`, wenn es ihn gibt.
+    /// **Legt den Weg auf die Karten schon vorab an** (2026-12-16): den
+    /// Stromweg bei der Bauart mit vier Stroemen, sonst den Kartenweg oder den
+    /// Plan. Der Client ruft das nach dem Laden in einem eigenen Faden; ein
+    /// Token, der vorher kommt, wartet auf denselben Aufbau.
+    pub fn wege_vorbereiten(&self) {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            if self.vierstrom.is_some() {
+                self.stromweg.get_or_init(|| crate::stromweg::Stromweg::bauen(self));
+            } else {
+                self.kartenweg.get_or_init(|| self.weg_oder_plan());
+            }
+        }
+    }
+
     pub fn kartenweg_bereit(&self) -> bool {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {

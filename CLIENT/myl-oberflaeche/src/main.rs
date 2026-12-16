@@ -1763,6 +1763,8 @@ fn modell_aus(e: &myl_client::Einstellungen) -> Result<myl_client::Oertlichesmod
         .map_err(|f| mit_zugriffshinweis(f, &pfad))?;
     // Laenge, Denkmodus und, falls gesetzt, die Saat.
     m.uebernehmen(&e.modell);
+    // ⚑ Der Weg auf die Karten entsteht im Hintergrund (2026-12-16).
+    m.karten_vorbereiten();
     Ok(m)
 }
 
@@ -2046,7 +2048,7 @@ async fn agent_fahren(
         // meldete dieser Lauf in den naechsten hinein.
         m.beobachter = None;
         let gespraech = myl_local_agent::gespraech::Gespraech::aus(ergebnis.nachrichten.clone());
-        let ansage = myl_local_agent::gespraech::ansage(&ruestung);
+        let ansage = myl_local_agent::gespraech::ansage_mit(&ruestung, myl_local_agent::Modellweg::hausregel(&*m));
         let kontext = myl_local_agent::gespraech::anzeige(&*m, Some(&ansage), &gespraech);
         Ok((ergebnis, gespraech, kontext))
     })
@@ -2401,7 +2403,7 @@ async fn frage(
             let mut danach: Vec<myl_client::Nachricht> = n.clone();
             danach.push(myl_client::Nachricht::modell(text.clone()));
             let gespraech = myl_local_agent::gespraech::Gespraech::aus(danach);
-            let ansage = myl_local_agent::gespraech::ansage(&ruestung);
+            let ansage = myl_local_agent::gespraech::ansage_mit(&ruestung, myl_local_agent::Modellweg::hausregel(&*m));
             let kontext = myl_local_agent::gespraech::anzeige(m, Some(&ansage), &gespraech);
             Ok::<_, String>((text, kontext))
         })
@@ -2433,14 +2435,17 @@ async fn frage(
         // zur Nutzerrolle und nicht stillschweigend verworfen: Ein
         // verschluckter Beitrag waere ein Gespraech mit einer Luecke.
         // ⛔️ **Auch der Chat ohne Werkzeuge steht unter den Grundsaetzen**
-        //    des vorgegebenen Systemprompts (`myl_local_agent::systemprompt`).
-        let mut n: Vec<myl_client::Nachricht> = vec![myl_client::Nachricht::system(
-            myl_local_agent::systemprompt::grundsaetze(if sprache == "en" {
+        //    des vorgegebenen Systemprompts (`myl_local_agent::systemprompt`),
+        //    ausser bei einem experimentellen privaten Modell.
+        let mut n: Vec<myl_client::Nachricht> = m
+            .grundsaetze(if sprache == "en" {
                 myl_client::einstellungen::Sprache::En
             } else {
                 myl_client::einstellungen::Sprache::De
-            })?,
-        )];
+            })?
+            .map(myl_client::Nachricht::system)
+            .into_iter()
+            .collect();
         n.extend(verlauf.iter().map(|(rolle, inhalt)| {
             if rolle == "modell" {
                 myl_client::Nachricht::modell(inhalt.clone())
@@ -3558,7 +3563,29 @@ fn zeit_melden(was: String, ms: u64) {
     zeit_schreiben(&format!("Fenster: {was}"), ms);
 }
 
+/// **WebKitGTK unter Wayland mit einer Karte von NVIDIA** (2026-12-15): Der
+/// Renderer ueber DMA-BUF bricht dort mit `Error 71 (Protokollfehler)
+/// dispatching to Wayland display` ab, das Fenster geht gar nicht erst auf
+/// (gesehen auf NixOS 26.11 mit zwei RTX 3090 Ti). Mit
+/// `WEBKIT_DISABLE_DMABUF_RENDERER=1` zeichnet es ohne ihn und laeuft.
+///
+/// ⚑ **Nur dort, und nie gegen den Nutzer:** Linux, eine Wayland-Sitzung, der
+/// Treiber von NVIDIA geladen (`/proc/driver/nvidia`), und die Variable ist
+/// noch nicht gesetzt. Andere Anlagen zeichnen wie bisher.
+#[cfg(target_os = "linux")]
+fn webkit_unter_wayland_mit_nvidia() {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland");
+    let nvidia = std::path::Path::new("/proc/driver/nvidia").exists();
+    if wayland && nvidia && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // Ganz am Anfang von `main`: Noch laeuft kein zweiter Faden, der
+        // die Umgebung liest (`set_var` ist nur dann ohne Wettlauf).
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    webkit_unter_wayland_mit_nvidia();
     startzeit();
     // ⚑ Der Debug-Log folgt der Einstellung `debug.log` (2026-10-12).
     if let Ok(e) = myl_client::Einstellungen::lesen(&myl_client::Einstellungen::vorgabepfad()) {

@@ -194,6 +194,15 @@ pub fn fahren_im_gespraech(
     //    war, ist es weiter (`secure_flow::label_aus_verlauf`).
     let (bisher, privat) = crate::secure_flow::label_aus_verlauf(verlauf);
     ruestung.fluss.fortsetzen(bisher, privat);
+    // ⚑ **Ein experimentelles privates Modell laeuft ohne Hausregel**
+    //   (Festlegung des Projektinhabers, 2026-12-15): nur die
+    //   Werkzeugvorlage, damit sich ein solches Modell so zeigt, wie es ist.
+    //   Den Schalter legt das Modell um ([`Modellweg::hausregel`]), keine
+    //   Einstellung.
+    if !modell.hausregel() {
+        crate::debuglog::eintrag("Systemprompt", "aus: experimentelles privates Modell");
+        return fahren_mit_hausregel(modell, ruestung, schritte, bezeugtes, max_tokens, verlauf, auftrag, melder, None);
+    }
     let (datei, text) = crate::systemprompt::fassung(ruestung.form);
     let regel = match crate::systemprompt::geprueft(ruestung.form) {
         Ok(t) => t,

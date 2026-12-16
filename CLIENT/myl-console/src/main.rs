@@ -57,6 +57,9 @@ fn main() {
         eprintln!("{f}");
         std::process::exit(1);
     }
+    // ⚑ **Meldungen ueber die Karten gehen an die Anzeige** (2026-12-16),
+    //   nicht als rohe Zeile mitten in den Lauf.
+    myl_client::kartentext::ziel_setzen(Some(std::sync::Arc::new(anzeige::kartenmeldung)));
     let rc = sitzung::fahren();
     // ⚑ **Nach einem gelungenen `/update` startet die Konsole neu**, und
     //   zwar erst hier: Die Sitzung hat ihren Schirm schon aufgeraeumt.
