@@ -1,6 +1,6 @@
 # INTEGER_LLM: Inferenz ganz ohne Gleitkomma (`kernels`, `runtime`, `pipeline`, θ_v)
 
-> **Version:** 0.163.0 (θ_v 0.22.0; kernels 0.101.0, runtime 0.115.0, pipeline 0.16.1)
+> **Version:** 0.163.1 (θ_v 0.22.0; kernels 0.101.0, runtime 0.115.0, pipeline 0.16.1)
 > **Datum:** 2026-12-14
 > **Status:** Rechnet die Modelle des Katalogs bitgleich auf der CPU
 > (`reference`, `cpu-simd` mit NEON und AVX2), auf Apple-Grafik (`metal`)
@@ -671,6 +671,10 @@ aber die numerische Validierung erfolgt ausschließlich auf GPU-Hardware
   volle Paritätstests nur auf GPU-Runnern (nightly oder PR-basiert)
 
 ## Changelog
+
+### v0.163.1 (2026-12-17): Der Gleitkomma-Audit kennt die Kartenmeldungen
+
+- `tests/audit/test_no_float.py`: `runtime/src/kartenmeldung.rs` (die Meldungen über die Karten, seit v0.162.0) steht im Inferenz-Heißpfad. Die Vorprüfung im CI verlangt jede Datei einer Konsens-Kiste in einer Liste und schlug seit v0.162.0 fehl; die Datei rechnet ganzzahlig (`verteilung::dezimal`), der Audit findet kein Gleitkomma.
 
 ### v0.163.0 (2026-12-16, `integer-llm-kernels` 0.101.0, `integer-llm-runtime` 0.115.0): Die Blockwahl für langen Kontext, dichte Modelle auf dem Kartenweg, bitgleich
 

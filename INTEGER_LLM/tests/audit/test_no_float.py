@@ -188,6 +188,7 @@ HOT_PATH = [
     # (`verteilung::dezimal`).
     REPO / "runtime" / "src" / "stromweg.rs",
     REPO / "runtime" / "src" / "verteilung.rs",
+    REPO / "runtime" / "src" / "kartenmeldung.rs",
     REPO / "runtime" / "src" / "generate.rs",
     REPO / "runtime" / "src" / "lib.rs",
     REPO / "runtime" / "src" / "main.rs",
