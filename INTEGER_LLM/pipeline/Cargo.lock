@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.100.0"
+version = "0.101.0"
 dependencies = [
  "itertools 0.13.0",
  "serde",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-runtime"
-version = "0.114.0"
+version = "0.115.0"
 dependencies = [
  "integer-llm-kernels",
  "libc",

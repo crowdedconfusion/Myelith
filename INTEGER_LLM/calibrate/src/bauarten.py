@@ -209,7 +209,13 @@ BAUARTEN = (
     Bauart("Qwen3, Expertengemisch", ("qwen3_moe",), "qwen3-moe", "korpus", ".venv", True, erzeuge_qwen3_moe, True),
     Bauart("Qwen3.5/3.6, hybrid mit Expertengemisch", ("qwen3_5_moe", "qwen3_5_moe_text"),
            "qwen3_5-moe-hybrid", "korpus", ".venv", True, erzeuge_qwen3_5_moe, True),
-    Bauart("Qwen3.8-Flash-Next, vier Stroeme", ("qwen4_exp", "qwen4_exp_text"),
+    # ⚑ `qwen4_moe` (2026-12-16): dieselbe Bauart unter dem Namen, den neuere
+    #   Fassungen von transformers schreiben (5.26). Die Felder der
+    #   Textkonfiguration und die Namen der Gewichte sind dieselben wie bei
+    #   `qwen4_exp`, nur die Masse anders (etwa ein 35B-A3B mit 40 Ebenen);
+    #   gerechnet wird mit der Vorlage `qwen4_exp`, der Feldabgleich haelt den
+    #   Eintrag gegen die Quelle. Der Sichtturm wird nicht exportiert.
+    Bauart("Qwen3.8-Flash-Next, vier Stroeme", ("qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"),
            "qwen4-exp", "ebenenweise", ".venv", True, erzeuge_qwen4_exp, True),
     # ⚑ Freigegeben am 2026-10-21: Erzeuger gegen den Eintrag `crow-27b-int8`
     #   gehalten (`tests/test_bauarten.py`), der ganze Weg aus BF16 am

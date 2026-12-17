@@ -68,7 +68,10 @@ fn main() {
     let ids = tokenizer.encode(prompt);
     // ⚑ Den Kontext dieses Laufs auf den Karten einplanen, wie es der Client
     //   mit seinem Arbeitskontext tut (2026-12-16).
-    integer_llm_runtime::verteilung::kontext_vorsehen(ids.len() + decode_tokens + 1);
+    //   `MYL_BENCH_KONTEXT` plant mehr ein (etwa das ganze Fenster, wie der
+    //   Client ohne Grenze des Arbeitskontexts).
+    let vorgesehen = std::env::var("MYL_BENCH_KONTEXT").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+    integer_llm_runtime::verteilung::kontext_vorsehen((ids.len() + decode_tokens + 1).max(vorgesehen));
     let mut cache = KVCache::new(model.num_layers, model.num_kv_heads);
 
     // Prefill: alle Prompt-Tokens, Zeitmessung ohne Ladung. Mit
@@ -84,6 +87,25 @@ fn main() {
         let beginn = Instant::now();
         let (gelegt, alle) = model.alle_auf_karten();
         println!("auf_karten {gelegt} von {alle} in {:.1} s", beginn.elapsed().as_secs_f64());
+    }
+    // Nur zur Fehlersuche: der Vorlauf in Fenstern zu 512 wie
+    // `prompt_vorbereiten`, je Fenster ein Abdruck der Zustaende.
+    if std::env::var("MYL_BENCH_FENSTER").is_ok_and(|v| v.trim() == "1") {
+        let mut c2 = KVCache::new(model.num_layers, model.num_kv_heads);
+        for (i, f) in ids.chunks(512).enumerate() {
+            let z = model.vorbereiten_stapel(f, i * 512, &mut c2);
+            let mut h = 0xcbf29ce484222325u64;
+            for (j, e) in z.iter().enumerate() {
+                for &v in e {
+                    h = (h ^ (v as u16 as u64)).wrapping_mul(0x100000001b3);
+                }
+                if j % 64 == 63 || j + 1 == z.len() {
+                    print!("{:04x} ", h & 0xffff);
+                }
+            }
+            println!(" Fenster {i}: {h:016x}");
+        }
+        return;
     }
     let t0 = Instant::now();
     let letzte = ids.len().saturating_sub(1);
@@ -139,6 +161,12 @@ fn main() {
     //   langem Kontext nicht nebeneinander; der zweite Durchlauf rechnete
     //   sonst auf der CPU.
     drop(cache);
+    // ⚑ `MYL_BENCH_EIN_DURCHLAUF=1`: nur messen, ohne den zweiten Durchlauf
+    //   (bei sehr langem Kontext eine Stunde und mehr); `decode_hash` steht oben.
+    if std::env::var("MYL_BENCH_EIN_DURCHLAUF").is_ok_and(|v| v.trim() == "1") {
+        println!("decode_digest (ohne zweiten Durchlauf)");
+        return;
+    }
     let (out2, digest) = dekodieren_mit_digest(&model, &ids, decode_tokens, 42, true);
     assert_eq!(out, out2, "zweiter Durchlauf erzeugt andere Token");
     println!("decode_digest {}", digest);

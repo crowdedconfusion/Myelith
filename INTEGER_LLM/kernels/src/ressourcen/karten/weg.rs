@@ -15,6 +15,98 @@
 
 use super::treiber;
 
+/// ⛔️ **Das Tor der Aufnahme** (2026-12-16): Welcher Faden auf welcher Karte
+/// gerade einen Graphen aufnimmt. Seit dichte Modelle den Kartenweg nehmen,
+/// rechnen die Tests des Ankers in mehreren Faeden auf derselben Karte; belegte,
+/// kopierte oder gab ein Faden frei, waehrend ein anderer aufnahm, scheiterte
+/// dessen Aufnahme (Fehler 901, „previous error during capture“) oder hing.
+/// Die Stroeme gehoeren der Karte, nicht dem Weg: Kerne eines anderen Fadens
+/// landeten im aufgenommenen Strom. Jeder Aufruf unter der Sperre einer Karte
+/// (Kerne, Kopien, Belegen, Freigeben, Warten, hier und im Verteiler) geht
+/// durch das Tor: Er wartet, solange ein anderer Faden dort aufnimmt, und eine
+/// Aufnahme beginnt erst, wenn kein anderer Faden einen Aufruf laufen hat.
+/// Im Client gibt es je Prozess ein Modell; dort ist das Tor immer offen.
+static AUFNAHMEN: (std::sync::Mutex<Vec<(i32, std::thread::ThreadId)>>, std::sync::Condvar) =
+    (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+/// ⚑ **Der schnelle Weg**: wie viele Aufnahmen gerade laufen (alle Karten),
+/// und je Karte wie viele Aufrufe. Ohne Aufnahme kostet ein Aufruf zwei
+/// atomare Schritte; die erste Fassung nahm je Kern eine Sperre und weckte
+/// alle Wartenden (der grosse Stromweg verlor so 47 auf 36 Token/s).
+static AUFNAHME_ZAHL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAUFEND: [std::sync::atomic::AtomicUsize; 16] = [const { std::sync::atomic::AtomicUsize::new(0) }; 16];
+
+fn laufend(nummer: i32) -> &'static std::sync::atomic::AtomicUsize {
+    &LAUFEND[(nummer.max(0) as usize).min(LAUFEND.len() - 1)]
+}
+
+/// Ein laufender Aufruf auf einer Karte; solange er lebt, beginnt kein
+/// anderer Faden dort eine Aufnahme.
+pub(super) struct Torschein(i32);
+
+impl Drop for Torschein {
+    fn drop(&mut self) {
+        laufend(self.0).fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Wartet, bis auf der Karte `nummer` kein anderer Faden aufnimmt, und haelt
+/// das Tor fuer die Dauer des Aufrufs.
+pub(super) fn tor(nummer: i32) -> Torschein {
+    use std::sync::atomic::Ordering::SeqCst;
+    // Erst zaehlen, dann nachsehen (die Aufnahme zaehlt erst sich, dann die
+    // Aufrufe): so sieht mindestens einer der beiden den anderen.
+    laufend(nummer).fetch_add(1, SeqCst);
+    if AUFNAHME_ZAHL.load(SeqCst) == 0 {
+        return Torschein(nummer);
+    }
+    laufend(nummer).fetch_sub(1, SeqCst);
+    let ich = std::thread::current().id();
+    let (liste, signal) = &AUFNAHMEN;
+    let mut l = liste.lock().unwrap_or_else(|e| e.into_inner());
+    while l.iter().any(|&(n, f)| n == nummer && f != ich) {
+        l = signal.wait(l).unwrap_or_else(|e| e.into_inner());
+    }
+    laufend(nummer).fetch_add(1, SeqCst);
+    Torschein(nummer)
+}
+
+/// Traegt diesen Faden als aufnehmend ein, sobald auf der Karte `nummer`
+/// kein anderer Faden aufnimmt oder einen Aufruf laufen hat.
+fn tor_zu(nummer: i32) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let ich = std::thread::current().id();
+    let (liste, signal) = &AUFNAHMEN;
+    let mut l = liste.lock().unwrap_or_else(|e| e.into_inner());
+    while l.iter().any(|&(n, f)| n == nummer && f != ich) {
+        l = signal.wait(l).unwrap_or_else(|e| e.into_inner());
+    }
+    if !l.contains(&(nummer, ich)) {
+        l.push((nummer, ich));
+        AUFNAHME_ZAHL.fetch_add(1, SeqCst);
+    }
+    drop(l);
+    // Aufrufe anderer Faeden zu Ende laufen lassen (dieser Faden hat hier
+    // keinen offen); neue warten jetzt im langsamen Weg.
+    while laufend(nummer).load(SeqCst) != 0 {
+        std::thread::yield_now();
+    }
+}
+
+/// Traegt diesen Faden auf der Karte `nummer` aus und weckt die Wartenden.
+fn tor_auf(nummer: i32) {
+    let ich = std::thread::current().id();
+    let (liste, signal) = &AUFNAHMEN;
+    let mut l = liste.lock().unwrap_or_else(|e| e.into_inner());
+    let vorher = l.len();
+    l.retain(|&(n, f)| !(n == nummer && f == ich));
+    if l.len() < vorher {
+        AUFNAHME_ZAHL.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    drop(l);
+    signal.notify_all();
+}
+
 pub use super::Sammelauftrag as Wegauftrag;
 
 /// Die Kerne des Kartenwegs (dieselben wie in den Proben).
@@ -175,17 +267,31 @@ impl Wegkarte {
 
     /// **Ein Puffer von `bytes` Bytes** auf dieser Karte, mit Nullen.
     pub fn puffer(&self, bytes: usize) -> Result<Wegpuffer, String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         let n = bytes.max(8);
         let zeiger = self.karte.belegen(n)?;
         let p = Wegpuffer { karte: self.karte, zeiger, bytes: n };
         self.karte.hoch(zeiger, &vec![0u8; n])?;
+        // ⛔️ **Erst wenn die Nullen auf der Karte sind** (2026-12-16): Das
+        //   Hinauf aus nicht festgehaltenem Speicher kehrt zurueck, bevor es
+        //   fertig ist, und laeuft im alten Standardstrom weiter; die Stroeme
+        //   der Wege warten nicht auf ihn. Wuchs ein Puffer mitten in einem
+        //   Token (die geteilte Aufmerksamkeit des Kartenwegs bei laengerem
+        //   Kontext), schrieben die Nullen ueber die Ergebnisse der Kerne:
+        //   zwei Karten rechneten im Vorlauf anders als die CPU (35B bei 25 k,
+        //   0,6B bei 1672 Token), eine Karte nur zufaellig richtig. Belegt
+        //   wird selten, das Warten kostet nichts Messbares. Gewartet wird nur
+        //   auf den Standardstrom: ein Warten auf die ganze Karte brach die
+        //   Aufnahme eines anderen Fadens ab.
+        self.karte.standardstrom_abwarten()?;
         Ok(p)
     }
 
     /// Wartet, bis alles auf dieser Karte fertig ist.
     pub fn warten(&self) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.warten()
@@ -206,6 +312,7 @@ impl Wegkarte {
         gitter: (u32, u32),
         gruppe: (u32, u32),
     ) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.starten_allgemein(kern.allgemein(), adressen, zahlen, gitter, gruppe)
@@ -219,6 +326,7 @@ impl Wegkarte {
     /// Die Tabelle und jede Adresse darin zeigen in lebende Puffer dieser
     /// Karte, wie bei [`Wegkarte::starten`].
     pub unsafe fn sammel(&self, tabelle: u64, anzahl: usize, bloecke: usize) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.starten_sammel(tabelle, anzahl, bloecke)
@@ -226,6 +334,7 @@ impl Wegkarte {
 
     /// Gibt ein Ereignis aus [`Wegkarte::ereignis_anlegen`] frei.
     pub fn ereignis_freigeben(&self, e: usize) {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         if self.karte.aktivieren().is_ok() {
             self.karte.ereignis_freigeben(e);
@@ -236,6 +345,7 @@ impl Wegkarte {
     /// NVLink oder PCIe); danach duerfen Adressen der anderen Karte in Kernen
     /// dieser Karte stehen.
     pub fn fremdzugriff(&self, andere: &Wegkarte) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.fremdzugriff(andere.karte)
@@ -243,6 +353,7 @@ impl Wegkarte {
 
     /// Ein wiederverwendbares Ereignis dieser Karte.
     pub fn ereignis_anlegen(&self) -> Result<usize, String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.ereignis_anlegen()
@@ -250,6 +361,7 @@ impl Wegkarte {
 
     /// Der Wirt wartet, bis `e` erreicht ist (nicht die ganze Karte).
     pub fn ereignis_abwarten(&self, e: usize) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.ereignis_abwarten(e)
@@ -258,6 +370,7 @@ impl Wegkarte {
     /// Setzt das Ereignis `e` (dieser Karte) in den Strom `strom` (0: der
     /// alte Standardstrom, sonst aus [`Wegkarte::strom`]).
     pub fn ereignis_setzen(&self, e: usize, strom: usize) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.ereignis_setzen(e, strom)
@@ -266,6 +379,7 @@ impl Wegkarte {
     /// Der Strom `strom` dieser Karte wartet auf `e` (auch das einer anderen
     /// Karte), ohne den Wirt anzuhalten.
     pub fn warte_auf(&self, e: usize, strom: usize) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.warte_auf(e, strom)
@@ -275,6 +389,7 @@ impl Wegkarte {
     /// [`Wegkarte::starten_in`] und Ereignisse. Vor dem Lesen von Ergebnissen
     /// wartet der Aufrufer mit [`Wegkarte::warten`].
     pub fn strom(&self, nr: usize) -> Result<usize, String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.strom(nr)
@@ -294,6 +409,7 @@ impl Wegkarte {
         gitter: (u32, u32),
         gruppe: (u32, u32),
     ) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.starten_allgemein_in(strom, kern.allgemein(), adressen, zahlen, gitter, gruppe)
@@ -305,6 +421,7 @@ impl Wegkarte {
     ///
     /// Wie [`Wegkarte::sammel`].
     pub unsafe fn sammel_in(&self, strom: usize, tabelle: u64, anzahl: usize, bloecke: usize) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.starten_sammel_in(strom, tabelle, anzahl, bloecke)
@@ -358,6 +475,7 @@ impl Wegkarte {
         gitter: (u32, u32, u32),
         gruppe: (u32, u32),
     ) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.starten_allgemein_z_in(strom, kern.allgemein(), adressen, zahlen, gitter, gruppe)
@@ -383,6 +501,7 @@ impl Wegkarte {
         let z = kern.allgemein().z().ok_or_else(|| format!("{kern:?} hat keine Huelle in z"))?;
         let zeile = i32::try_from(zeile).map_err(|_| "zu lange Zeile".to_string())?;
         let token = u32::try_from(token).map_err(|_| "zu viele Token".to_string())?;
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.starten_allgemein_z_in(strom, z, &[tafel], &[zeile], (gitter.0, gitter.1, token), gruppe)
@@ -407,6 +526,7 @@ impl Wegkarte {
         let f = kern.allgemein().folge().ok_or_else(|| format!("{kern:?} hat keinen Kern fuer eine Folge"))?;
         let zeile = i32::try_from(zeile).map_err(|_| "zu lange Zeile".to_string())?;
         let token = i32::try_from(token).map_err(|_| "zu viele Token".to_string())?;
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         for (k, gitter, gruppe) in f.folge_starts(gitter, gruppe, token as u32) {
@@ -423,6 +543,7 @@ impl Wegkarte {
     /// **Festgehaltener Speicher des Wirts** fuer [`Wegpuffer::hoch_im_strom`];
     /// `None`, wenn der Treiber das nicht kann (dann synchron hinauf).
     pub fn wirtspuffer(&self, bytes: usize) -> Option<Wirtspuffer> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren().ok()?;
         let zeiger = self.karte.wirt_neu(bytes)?;
@@ -432,16 +553,29 @@ impl Wegkarte {
     /// **Beginnt die Aufnahme** des Stroms `strom` (CUDA Graph); `false`,
     /// wenn der Treiber das nicht kann. Beenden mit
     /// [`Wegkarte::aufnahme_beenden`], im selben Strom.
+    /// Schliesst das Tor der Aufnahme fuer andere Faeden dieser Karte, bis
+    /// [`Wegkarte::aufnahme_beenden`] (auch wenn es scheitert).
     pub fn aufnahme_beginnen(&self, strom: usize) -> Result<bool, String> {
+        tor_zu(self.karte.nummer);
+        let r = {
+            let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
-        self.karte.aktivieren()?;
-        self.karte.aufnahme_beginnen(strom)
+            self.karte.aktivieren().and_then(|()| self.karte.aufnahme_beginnen(strom))
+        };
+        if !matches!(r, Ok(true)) {
+            tor_auf(self.karte.nummer);
+        }
+        r
     }
 
     pub fn aufnahme_beenden(&self, strom: usize) -> Result<Weggraph, String> {
+        let r = {
+            let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
-        self.karte.aktivieren()?;
-        let (graph, instanz) = self.karte.aufnahme_beenden(strom)?;
+            self.karte.aktivieren().and_then(|()| self.karte.aufnahme_beenden(strom))
+        };
+        tor_auf(self.karte.nummer);
+        let (graph, instanz) = r?;
         Ok(Weggraph { karte: self.karte, graph, instanz })
     }
 
@@ -531,6 +665,7 @@ impl std::fmt::Debug for Weggraph {
 impl Weggraph {
     /// Startet den Ablauf im Strom `strom`.
     pub fn starten(&self, strom: usize) -> Result<(), String> {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.graph_starten(self.instanz, strom)
@@ -539,6 +674,7 @@ impl Weggraph {
 
 impl Drop for Weggraph {
     fn drop(&mut self) {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         if self.karte.aktivieren().is_ok() {
             self.karte.graph_freigeben(self.graph, self.instanz);
@@ -614,6 +750,7 @@ impl Wegpuffer {
         if versatz + daten.len() > self.bytes {
             return Err(format!("{} Byte ab {versatz} passen nicht in {}", daten.len(), self.bytes));
         }
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.hoch(self.zeiger + versatz as u64, daten)
@@ -631,6 +768,7 @@ impl Wegpuffer {
         if versatz + n > self.bytes || w_versatz + n > w.bytes {
             return Err(format!("{n} Byte passen nicht ({versatz} in {}, {w_versatz} in {})", self.bytes, w.bytes));
         }
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         // SAFETY: Bereiche oben geprueft; das Uebrige verbuergt der Aufrufer.
@@ -642,6 +780,7 @@ impl Wegpuffer {
         if versatz + ziel.len() > self.bytes {
             return Err(format!("{} Byte ab {versatz} liegen nicht in {}", ziel.len(), self.bytes));
         }
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         self.karte.runter(ziel, self.zeiger + versatz as u64)
@@ -650,6 +789,7 @@ impl Wegpuffer {
 
 impl Drop for Wegpuffer {
     fn drop(&mut self) {
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         if self.karte.aktivieren().is_ok() {
             self.karte.freigeben(self.zeiger);
@@ -704,6 +844,7 @@ impl super::Dauermatrix {
         if bytes != self.bytes {
             return Err(format!("{bytes} Byte passen nicht in {}", self.bytes));
         }
+        let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         for (z, d) in teile {

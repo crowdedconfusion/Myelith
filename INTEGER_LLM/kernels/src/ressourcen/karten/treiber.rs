@@ -545,13 +545,19 @@ pub(super) enum Allgemein {
     IndexWaehlen,
     IndexSammeln,
     AufmerksamkeitWahl,
+    MischenTeilZ,
+    StromSiluZ,
+    StromTorZ,
+    StromEinspeisenZ,
+    MischenZ,
+    ZustandAusSigZ,
 }
 
 /// Ein Start einer Folge: Kern, Gitter, Fadengruppe ([`Allgemein::folge_starts`]).
 pub(super) type Folgestart = (Allgemein, (u32, u32), (u32, u32));
 
 impl Allgemein {
-    pub(super) const ALLE: [Allgemein; 69] = [
+    pub(super) const ALLE: [Allgemein; 75] = [
         Allgemein::Zustandsschritt,
         Allgemein::Rmsnorm,
         Allgemein::Residual,
@@ -621,6 +627,12 @@ impl Allgemein {
         Allgemein::IndexWaehlen,
         Allgemein::IndexSammeln,
         Allgemein::AufmerksamkeitWahl,
+        Allgemein::MischenTeilZ,
+        Allgemein::StromSiluZ,
+        Allgemein::StromTorZ,
+        Allgemein::StromEinspeisenZ,
+        Allgemein::MischenZ,
+        Allgemein::ZustandAusSigZ,
     ];
 
     /// Der Name in `kerne.cu`.
@@ -695,6 +707,12 @@ impl Allgemein {
             Allgemein::IndexWaehlen => c"myl_index_waehlen",
             Allgemein::IndexSammeln => c"myl_index_sammeln",
             Allgemein::AufmerksamkeitWahl => c"myl_aufmerksamkeit_wahl",
+            Allgemein::MischenTeilZ => c"myl_mischen_teil_z",
+            Allgemein::StromSiluZ => c"myl_strom_silu_z",
+            Allgemein::StromTorZ => c"myl_strom_tor_z",
+            Allgemein::StromEinspeisenZ => c"myl_strom_einspeisen_z",
+            Allgemein::MischenZ => c"myl_mischen_z",
+            Allgemein::ZustandAusSigZ => c"myl_zustand_aus_sig_z",
         }
     }
 
@@ -714,6 +732,12 @@ impl Allgemein {
             Allgemein::AchtungExp => Allgemein::AchtungExpZ,
             Allgemein::AchtungPv => Allgemein::AchtungPvZ,
             Allgemein::AchtungSumme => Allgemein::AchtungSummeZ,
+            Allgemein::MischenTeil => Allgemein::MischenTeilZ,
+            Allgemein::StromSilu => Allgemein::StromSiluZ,
+            Allgemein::StromTor => Allgemein::StromTorZ,
+            Allgemein::StromEinspeisen => Allgemein::StromEinspeisenZ,
+            Allgemein::Mischen => Allgemein::MischenZ,
+            Allgemein::ZustandAusSig => Allgemein::ZustandAusSigZ,
             _ => return None,
         })
     }
@@ -1463,6 +1487,24 @@ impl Karte {
                 unsafe { loeschen(e as *mut c_void) };
             }
         }
+    }
+
+    /// **Wartet nur auf den alten Standardstrom** (Strom 0), mit einem
+    /// Ereignis darin; ohne Ereignisse (AMD, nachgebildet) auf die ganze Karte.
+    ///
+    /// ⚑ Nicht `warten`: Das wartet auf den ganzen Kontext und bricht eine
+    /// Aufnahme ab, die ein anderer Faden gerade in einem Strom der Wege
+    /// macht (gesehen: Fehler 901 und ein Haengen in den Tests). Die Stroeme
+    /// der Wege sind nicht blockierend; der Standardstrom wartet nicht auf sie.
+    pub(super) fn standardstrom_abwarten(&self) -> Result<(), String> {
+        let mit_ereignis = matches!(self.api, Schnittstelle::Cuda(c) if c.ereignis_anlegen.is_some() && c.ereignis_setzen.is_some() && c.ereignis_abwarten.is_some());
+        if !mit_ereignis {
+            return self.warten();
+        }
+        let e = self.ereignis_anlegen()?;
+        let r = self.ereignis_setzen(e, 0).and_then(|()| self.ereignis_abwarten(e));
+        self.ereignis_freigeben(e);
+        r
     }
 
     /// Wartet, bis alles auf dieser Karte fertig ist.

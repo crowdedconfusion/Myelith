@@ -755,6 +755,8 @@ fn auf_karte(k: &treiber::Karte, teile: &[verteiler::Teil], jobs: &[Job<'_>]) ->
         go += ausgerichtet(j.xs.len() * n * 2);
     }
 
+    let _tor = weg::tor(k.nummer);
+
     let mut vorrat = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
     k.aktivieren()?;
     let v = &mut *vorrat;
@@ -1072,6 +1074,7 @@ impl Kopfkarte {
             .collect::<Result<_, _>>()?;
         for (s, (adresse, strom)) in self.stuecke.iter().zip(passend) {
             let k = s.karte;
+            let _tor = weg::tor(k.nummer);
             let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
             k.aktivieren()?;
             match (s.se, s.ereignisse.len() == KOPF_TEILE) {
@@ -1119,6 +1122,7 @@ impl Kopfkarte {
         let mut o = 0usize;
         for s in &self.stuecke {
             let k = s.karte;
+            let _tor = weg::tor(k.nummer);
             let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
             k.aktivieren()?;
             let n = s.bis - s.von;
@@ -1158,6 +1162,7 @@ impl Kopfkarte {
 impl Drop for Kopfkarte {
     fn drop(&mut self) {
         for s in &self.stuecke {
+            let _tor = weg::tor(s.karte.nummer);
             let _sperre = s.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
             if s.karte.aktivieren().is_ok() {
                 for z in [s.w, s.x, s.a, s.o].into_iter().chain(s.se) {
@@ -1184,6 +1189,7 @@ fn kopfstueck(
     packen: bool,
 ) -> Result<Kopfstueck, String> {
     let gepackt = if packen { kopf12_packen(w, spalten) } else { None };
+    let _tor = weg::tor(k.nummer);
     let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
     k.aktivieren()?;
     let n = bis - von;
@@ -1241,6 +1247,7 @@ fn kopfstueck(
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 fn kopfstueck_starten(s: &Kopfstueck, x: &[i16], zusatz: i32) -> Result<(), String> {
     let k = s.karte;
+    let _tor = weg::tor(k.nummer);
     let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
     k.aktivieren()?;
     k.hoch(s.x, bytes_i16(x))?;
@@ -1272,6 +1279,7 @@ fn kopfstueck_rechnen(s: &Kopfstueck, strom: usize, x: treiber::Zeiger, spalten:
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 fn kopfstueck_abholen(s: &Kopfstueck, ziel: &mut [i32]) -> Result<(), String> {
     let k = s.karte;
+    let _tor = weg::tor(k.nummer);
     let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
     k.aktivieren()?;
     k.warten()?;
@@ -1467,6 +1475,7 @@ impl Dauermatrix {
                 let mut buch = DAUERBYTES.lock().unwrap_or_else(|e| e.into_inner());
                 buchen(&mut buch, index, -(bytes as isize));
             };
+            let _tor = weg::tor(k.nummer);
             let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = k.aktivieren() {
                 zurueck(neu);
@@ -1510,6 +1519,7 @@ impl Dauermatrix {
     #[cfg(any(feature = "cuda", feature = "rocm"))]
     pub fn anlegen_auf(w: Gewichte<'_>, zeilen: usize, spalten: usize, karte: &Wegkarte) -> Result<Dauermatrix, String> {
         let k = karte.karte;
+        let _tor = weg::tor(k.nummer);
         let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
         k.aktivieren()?;
         let mut belegt: Vec<treiber::Zeiger> = Vec::new();
@@ -1559,6 +1569,7 @@ impl Dauermatrix {
 impl Drop for Dauermatrix {
     fn drop(&mut self) {
         let k = self.karte;
+        let _tor = weg::tor(k.nummer);
         let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
         if k.aktivieren().is_ok() {
             match self.art {
@@ -1684,6 +1695,7 @@ fn dauer_auf_karte(
         lagen.push((x, ab, gaus));
         gaus += ausgerichtet(a.matrix.zeilen * 2);
     }
+    let _tor = weg::tor(k.nummer);
     let mut vorrat = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
     k.aktivieren()?;
     let v = &mut *vorrat;
@@ -1836,6 +1848,7 @@ impl Zustandskarte {
             if wd == 0 || wd > 1024 || sd == 0 || zustaende.iter().any(|z| z.schluessel_dim != sd || z.wert_dim != wd) {
                 return None;
             }
+            let _tor = weg::tor(k.nummer);
             let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = k.aktivieren() {
                 return Some(Err(e));
@@ -1905,6 +1918,7 @@ impl Zustandskarte {
             let n = self.sd * self.wd * 8;
             let mut roh = vec![0u8; self.koepfe * n];
             {
+                let _tor = weg::tor(self.karte.nummer);
                 let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
                 self.karte.aktivieren()?;
                 self.karte.runter(&mut roh, self.werte)?;
@@ -1945,6 +1959,7 @@ impl Zustandskarte {
                 }
                 roh.extend_from_slice(bytes_i16(&f.werte()[a * breite..(a + n) * breite]));
             }
+            let _tor = weg::tor(self.karte.nummer);
             let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
             self.karte.aktivieren()?;
             let z = self.karte.belegen(roh.len().max(2))?;
@@ -1988,6 +2003,7 @@ impl Zustandskarte {
                 return Ok(());
             };
             self.fenster_lesen(f)?;
+            let _tor = weg::tor(self.karte.nummer);
             let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
             self.karte.aktivieren()?;
             self.karte.freigeben(z);
@@ -2013,6 +2029,7 @@ impl Zustandskarte {
             let n: usize = bereiche.iter().map(|&(_, n)| n).sum();
             let mut roh = vec![0i16; n * breite];
             {
+                let _tor = weg::tor(self.karte.nummer);
                 let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
                 self.karte.aktivieren()?;
                 self.karte.runter(bytes_i16_mut(&mut roh), *z)?;
@@ -2079,6 +2096,7 @@ fn zustand_schritt_auf(
         let la = ausgerichtet(h * wd * 2);
         let gaus = la + ausgerichtet(h * 4);
         let ganz = |n: u32| n as i32;
+        let _tor = weg::tor(k_.nummer);
         let mut vorrat = k_.sperre.lock().unwrap_or_else(|e| e.into_inner());
         k_.aktivieren()?;
         let vr = &mut *vorrat;
@@ -2127,6 +2145,7 @@ fn zustand_schritt_auf(
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 impl Drop for Zustandskarte {
     fn drop(&mut self) {
+        let _tor = weg::tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         if self.karte.aktivieren().is_ok() {
             self.karte.freigeben(self.werte);

@@ -1,6 +1,6 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.261.0 (`myl-client` 0.154.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0, `myl-senses` 0.47.3, `myl-module` 0.7.2, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
+> **Version:** 0.262.0 (`myl-client` 0.155.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0, `myl-senses` 0.47.3, `myl-module` 0.7.2, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
 > **Datum:** 2026-12-09
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
@@ -210,6 +210,10 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.262.0 (2026-12-16): Der Kontext nur so lang, wie die Karten ihn fassen (`myl-client` 0.155.0)
+
+- ⚑ **Vierte Grenze des Arbeitskontexts** (`Oertlichesmodell::arbeitsgrenze`): neben Einstellung, Modell und Arbeitsspeicher jetzt, was der Weg auf den Karten fasst (`kontext_auf_karten` der Laufzeit), sobald er steht. Vorher rechnete darüber jeder Token auf der CPU, und der Tokenstrom brach ein, ohne dass der Kontextbalken es zeigte.
 
 ### v0.261.0 (2026-12-16): Die Antwort live in der Konsole, Meldungen über die Karten als Sätze, experimentelle private Modelle ohne Hausregel, ohne Antwort nennt die Konsole den Grund (`myl-client` 0.154.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0)
 

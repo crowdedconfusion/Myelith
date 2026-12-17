@@ -128,6 +128,7 @@ pub(super) fn kernproben() -> Vec<Kernprobe> {
     zustand_spalten_proben_art(&mut z, &mut f, true);
     rmsnorm_breit_proben(&mut z, &mut f);
     blockauswahl_proben(&mut z, &mut f);
+    blockwahl_gross_proben(&mut z, &mut f);
     f
 }
 
@@ -1711,6 +1712,7 @@ pub(super) fn kernproben_pruefen(k: &super::treiber::Karte) -> Result<(), String
     for p in kernproben() {
         let mut belegt = Vec::new();
         let ergebnis = (|| -> Result<(), String> {
+            let _tor = super::weg::tor(k.nummer);
             let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
             k.aktivieren()?;
             for b in &p.puffer {
@@ -2315,7 +2317,7 @@ fn blockauswahl_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                     (256, 1),
                 ),
                 schritt(Allgemein::IndexWertung, vec![9, 11, 13, 12], vec![koepfe_i as i32, kd as i32, r as i32, k as i32], (max_b.div_ceil(8) as u32, 1), (256, 1)),
-                schritt(Allgemein::IndexWaehlen, vec![13, 14, 12], vec![r as i32, k as i32], (1, 1), (256, 1)),
+                schritt(Allgemein::IndexWaehlen, vec![13, 14, 12], vec![r as i32, k as i32], (1, 1), (1024, 1)),
                 schritt(
                     Allgemein::IndexSammeln,
                     vec![14, 15, 16, 17, 18, 12],
@@ -2354,6 +2356,38 @@ fn blockauswahl_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 (18, b16(&vc)),
                 (22, b16(&aus)),
             ],
+            adressen: Vec::new(),
+        });
+    }
+}
+
+/// **Die Wahl bei langem Kontext**: viele Bloecke, Wertungen ueber mehrere
+/// Ziffern, viele Gleichstaende (auch an der Schwelle), gegen `blockauswahl`.
+/// Faelle: weit gestreut, wenige Werte (viele Gleichstaende), alle gleich,
+/// alle null.
+fn blockwahl_gross_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::vierstrom::blockauswahl;
+    let (r, k) = (4usize, 512usize);
+    for (voll, art) in [(6000usize, 0u8), (6000, 1), (2500, 2), (1500, 3)] {
+        let wertung: Vec<i64> = (0..voll)
+            .map(|_| match art {
+                0 => (z.naechste() >> 22) as i64,
+                1 => (z.naechste() % 7) as i64 * 1_000_000_007,
+                2 => 123_456,
+                _ => 0,
+            })
+            .collect();
+        let pos = voll * r + 2;
+        let n = pos + 1;
+        let mut soll: Vec<i32> = blockauswahl(&wertung, k).into_iter().flat_map(|b| (b * r..(b + 1) * r).map(|p| p as i32)).collect();
+        soll.extend((voll * r..n).map(|p| p as i32));
+        let kap2 = (k + 1) * r;
+        soll.resize(kap2, 0);
+        f.push(Kernprobe {
+            name: format!("Blockwahl bei langem Kontext, {voll} Bloecke, Art {art}"),
+            puffer: vec![b64(&wertung), vec![0u8; kap2 * 4], b32(&[pos as i32, 0, 0, 0])],
+            schritte: vec![Kernschritt { kern: Allgemein::IndexWaehlen, adressen: vec![0, 1, 2], zahlen: vec![r as i32, k as i32], gitter: (1, 1), gruppe: (1024, 1), z: 1 }],
+            erwartet: vec![(1, b32(&soll))],
             adressen: Vec::new(),
         });
     }

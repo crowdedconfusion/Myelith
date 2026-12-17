@@ -687,6 +687,10 @@ impl Oertlichesmodell {
     pub fn arbeitsgrenze(&self) -> usize {
         let grenze = self.modell.kontextgrenze();
         let grenze = self.kontext_tragbar.map_or(grenze, |t| t.min(grenze));
+        // ⚑ **Und hoechstens, was der Weg auf den Karten fasst** (2026-12-16):
+        //   Darueber rechnete der Speicher auf der CPU, und der Tokenstrom brach
+        //   ein. Bekannt, sobald der Weg steht (`karten_vorbereiten`).
+        let grenze = self.modell.kontext_auf_karten().filter(|&k| k > 0).map_or(grenze, |k| k.min(grenze));
         self.kontextbudget.map_or(grenze, |b| b.min(grenze))
     }
 

@@ -1672,56 +1672,27 @@ impl IntegerModel {
     /// ⚑ **Alle Expertenmatrizen einer Runde in einem Auftrag**
     /// (`linear_w8a16_stapel_viele`): auf der GPU ein Befehlspuffer, auf der
     /// CPU eine Poolrunde. Einzeln waeren es 384 Aufrufe je Ebene.
-    pub(crate) fn moe_gruppiert(
+    /// **Die Experten `benutzt` je fuer ihre Eingaben** (`eingaben[i]` die
+    /// Token des Experten `benutzt[i]`): gate und up aller zugleich, das
+    /// SiLU-Produkt, down; zurueck je Experte je Token die Ausgabe auf `acc`.
+    /// Aus [`Self::moe_gruppiert`] herausgezogen (2026-12-16), damit der
+    /// gebuendelte Vorlauf des Stromwegs seine fehlenden Experten ebenso
+    /// rechnet: jede Gewichtszeile einmal fuer alle Token.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn experten_fuer_gruppen(
         &self,
         moe: &MoeLayer,
-        normen: &[&[i16]],
         sc: &LayerScales,
         cfg: &ModelConfig,
         acc: &[u8],
-    ) -> Vec<Vec<i16>> {
+        benutzt: &[usize],
+        eingaben: &[Vec<&[i16]>],
+        faeden: usize,
+    ) -> Vec<Vec<Vec<i16>>> {
         use integer_llm_kernels::linear::{linear_w8a16_stapel_viele, Ausgangsskala, Stapelauftrag};
-        let n = normen.len();
-        if n == 0 {
+        if benutzt.is_empty() {
             return Vec::new();
         }
-        let faeden = vorbereitungsfaeden(n);
-
-        // 1. Der Router fuer alle Token, dann die Auswahl je Token; dieselbe
-        //    Rechnung wie `moe_routing`.
-        let logits = linear_fuer_alle(
-            normen,
-            moe.router.matrix(),
-            moe.router.cols(),
-            &moe.router.shifts,
-            sc.norm_mlp_frac,
-            moe.router_frac,
-        );
-        let exp_lut_shift = moe.router_frac.saturating_sub(cfg.exp_input_frac);
-        let auswahl: Vec<integer_llm_kernels::moe::Routing> = logits
-            .iter()
-            .map(|l| {
-                let l32: Vec<i32> = l.iter().map(|v| *v as i32).collect();
-                route_top_k(&l32, moe.top_k, &self.exp_lut, exp_lut_shift, cfg.prob_frac_bits, moe.norm_topk_prob)
-            })
-            .collect();
-
-        // 2. Je Experte seine Token, als (Token, Platz in dessen Auswahl).
-        let mut je_experte: Vec<Vec<(usize, usize)>> = vec![Vec::new(); moe.experts.len()];
-        for (b, r) in auswahl.iter().enumerate() {
-            moe.wahl.zaehlen(&r.experten);
-            for (platz, e) in r.experten.iter().enumerate() {
-                je_experte[*e as usize].push((b, platz));
-            }
-        }
-        let benutzt: Vec<usize> = (0..moe.experts.len()).filter(|e| !je_experte[*e].is_empty()).collect();
-        if benutzt.is_empty() {
-            return vec![vec![0i16; acc.len()]; n];
-        }
-        // ⚑ **Einmal je Experte und Ebene angekuendigt**, nicht einmal je
-        // Token (Fund 331), **und parallel**. Siehe
-        // [`ANKUENDIGUNGSFAEDEN`]: Die Vorbereitung eines Gemischs auf
-        // 24 GiB wartet sonst mehr auf die Platte, als sie rechnet.
         let je = benutzt.len().div_ceil(ANKUENDIGUNGSFAEDEN);
         std::thread::scope(|s| {
             for teil in benutzt.chunks(je) {
@@ -1732,12 +1703,6 @@ impl IntegerModel {
                 });
             }
         });
-        let eingaben: Vec<Vec<&[i16]>> = benutzt
-            .iter()
-            .map(|e| je_experte[*e].iter().map(|(b, _)| normen[*b]).collect())
-            .collect();
-
-        // 3. gate und up aller benutzten Experten in einem Auftrag.
         let mut vorne: Vec<Stapelauftrag<'_>> = Vec::with_capacity(2 * benutzt.len());
         for (i, e) in benutzt.iter().enumerate() {
             let ex = &moe.experts[*e];
@@ -1802,7 +1767,65 @@ impl IntegerModel {
                 }
             })
             .collect();
-        let hinten_aus = linear_w8a16_stapel_viele(&hinten);
+        linear_w8a16_stapel_viele(&hinten)
+    }
+
+    pub(crate) fn moe_gruppiert(
+        &self,
+        moe: &MoeLayer,
+        normen: &[&[i16]],
+        sc: &LayerScales,
+        cfg: &ModelConfig,
+        acc: &[u8],
+    ) -> Vec<Vec<i16>> {
+        let n = normen.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let faeden = vorbereitungsfaeden(n);
+
+        // 1. Der Router fuer alle Token, dann die Auswahl je Token; dieselbe
+        //    Rechnung wie `moe_routing`.
+        let logits = linear_fuer_alle(
+            normen,
+            moe.router.matrix(),
+            moe.router.cols(),
+            &moe.router.shifts,
+            sc.norm_mlp_frac,
+            moe.router_frac,
+        );
+        let exp_lut_shift = moe.router_frac.saturating_sub(cfg.exp_input_frac);
+        let auswahl: Vec<integer_llm_kernels::moe::Routing> = logits
+            .iter()
+            .map(|l| {
+                let l32: Vec<i32> = l.iter().map(|v| *v as i32).collect();
+                route_top_k(&l32, moe.top_k, &self.exp_lut, exp_lut_shift, cfg.prob_frac_bits, moe.norm_topk_prob)
+            })
+            .collect();
+
+        // 2. Je Experte seine Token, als (Token, Platz in dessen Auswahl).
+        let mut je_experte: Vec<Vec<(usize, usize)>> = vec![Vec::new(); moe.experts.len()];
+        for (b, r) in auswahl.iter().enumerate() {
+            moe.wahl.zaehlen(&r.experten);
+            for (platz, e) in r.experten.iter().enumerate() {
+                je_experte[*e as usize].push((b, platz));
+            }
+        }
+        let benutzt: Vec<usize> = (0..moe.experts.len()).filter(|e| !je_experte[*e].is_empty()).collect();
+        if benutzt.is_empty() {
+            return vec![vec![0i16; acc.len()]; n];
+        }
+        // ⚑ **Einmal je Experte und Ebene angekuendigt**, nicht einmal je
+        // Token (Fund 331), **und parallel**. Siehe
+        // [`ANKUENDIGUNGSFAEDEN`]: Die Vorbereitung eines Gemischs auf
+        // 24 GiB wartet sonst mehr auf die Platte, als sie rechnet.
+        let eingaben: Vec<Vec<&[i16]>> = benutzt
+            .iter()
+            .map(|e| je_experte[*e].iter().map(|(b, _)| normen[*b]).collect())
+            .collect();
+
+        // 3. gate und up aller benutzten Experten in einem Auftrag.
+        let hinten_aus = self.experten_fuer_gruppen(moe, sc, cfg, acc, &benutzt, &eingaben, faeden);
 
         // 6. Je Token die Ausgaben in der Reihenfolge seiner Auswahl, dann
         //    die Mischung wie `mische_experten`.
@@ -2609,6 +2632,23 @@ impl IntegerModel {
 
     /// **Baut den Kartenweg jetzt** (sonst beim ersten Token), damit er seine
     /// Matrizen auf leere Karten legt; `true`, wenn es ihn gibt.
+    /// **Wie viele Positionen der Weg auf den Karten hoechstens fasst**
+    /// (2026-12-16), oder `None`, solange keiner steht. Darueber rechnete der
+    /// Speicher auf der CPU; der Client nimmt es als Grenze des Kontexts.
+    pub fn kontext_auf_karten(&self) -> Option<usize> {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            if self.vierstrom.is_some() {
+                return self.stromweg.get()?.as_ref().map(|w| w.kontext_auf_karten());
+            }
+            self.kartenweg.get()?.as_ref().map(|w| w.kontext_auf_karten())
+        }
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            None
+        }
+    }
+
     /// **Legt den Weg auf die Karten schon vorab an** (2026-12-16): den
     /// Stromweg bei der Bauart mit vier Stroemen, sonst den Kartenweg oder den
     /// Plan. Der Client ruft das nach dem Laden in einem eigenen Faden; ein
@@ -4634,7 +4674,7 @@ where
     aus
 }
 
-fn vorbereitungsfaeden(n: usize) -> usize {
+pub(crate) fn vorbereitungsfaeden(n: usize) -> usize {
     if n < 2 {
         1
     } else {

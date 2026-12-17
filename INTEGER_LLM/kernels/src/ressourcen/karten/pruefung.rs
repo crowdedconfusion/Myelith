@@ -278,6 +278,7 @@ fn vektoren_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<
     for (f, cpu) in faelle.iter().zip(erwartet) {
         let mut belegt = Vec::new();
         let ergebnis = (|| -> Result<(), String> {
+            let _tor = super::weg::tor(k.nummer);
             let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
             k.aktivieren()?;
             let mut neu = |daten: &[u8]| -> Result<super::treiber::Zeiger, String> {
@@ -321,6 +322,7 @@ fn vektoren_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<
 fn sammel_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<Vec<i16>>]) -> Result<(), String> {
     let mut belegt = Vec::new();
     let ergebnis = (|| -> Result<(), String> {
+        let _tor = super::weg::tor(k.nummer);
         let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
         k.aktivieren()?;
         let mut neu = |daten: &[u8]| -> Result<super::treiber::Zeiger, String> {
@@ -483,6 +485,7 @@ fn zustand_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
         }
     }
     let werte = {
+        let _tor = super::weg::tor(k.nummer);
         let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
         k.aktivieren()?;
         let p = k.belegen(roh.len())?;
@@ -506,6 +509,7 @@ fn zustand_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
         let n = f.sd * f.wd * 8;
         let mut roh = vec![0u8; f.koepfe * n];
         {
+            let _tor = super::weg::tor(k.nummer);
             let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
             k.aktivieren()?;
             k.runter(&mut roh, werte)?;
@@ -523,6 +527,7 @@ fn zustand_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
         Ok(())
     })();
     {
+        let _tor = super::weg::tor(k.nummer);
         let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
         if k.aktivieren().is_ok() {
             k.freigeben(werte);
@@ -573,6 +578,7 @@ fn kopf_pruefen_mit(k: &super::treiber::Karte, zeilen: usize, spalten: usize) ->
     let (w, x, abstaende, zeilen, spalten) = kopffall(zeilen, spalten);
     let mut belegt = Vec::new();
     let ergebnis = (|| -> Result<(), String> {
+        let _tor = super::weg::tor(k.nummer);
         let _sperre = k.sperre.lock().unwrap_or_else(|e| e.into_inner());
         k.aktivieren()?;
         let mut neu = |bytes: usize| -> Result<super::treiber::Zeiger, String> {

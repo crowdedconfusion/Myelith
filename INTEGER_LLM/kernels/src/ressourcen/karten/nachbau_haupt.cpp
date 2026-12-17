@@ -400,6 +400,24 @@ int main(int argc, char** argv) {
                                             (myl_i32*)p[6], (myl_i16*)p[7], (const myl_i32*)p[8], z[0], z[1], z[2],
                                             z[3], z[4], z[5], z[6], z[7], z[8], z[9], z[10], z[11]);
                     break;
+                case 69:
+                    myl_mischen_teil_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 70:
+                    myl_strom_silu_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 71:
+                    myl_strom_tor_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 72:
+                    myl_strom_einspeisen_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 73:
+                    myl_mischen_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 74:
+                    myl_zustand_aus_sig_z((const myl_u64*)p[0], z[0]);
+                    break;
                 default:
                     bekannt = false;
                 }
