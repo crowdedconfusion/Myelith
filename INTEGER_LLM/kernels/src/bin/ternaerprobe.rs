@@ -34,9 +34,18 @@ const MATRIZEN: usize = 4;
 const STAPEL: usize = 64;
 
 fn main() {
-    let wdh: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(20);
-    let zeilen: usize = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(ZEILEN);
-    let spalten: usize = std::env::args().nth(3).and_then(|s| s.parse().ok()).unwrap_or(SPALTEN);
+    let wdh: usize = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20);
+    let zeilen: usize = std::env::args()
+        .nth(2)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(ZEILEN);
+    let spalten: usize = std::env::args()
+        .nth(3)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(SPALTEN);
     let kernliste: Vec<usize> = std::env::args()
         .nth(4)
         .map(|s| s.split(',').filter_map(|k| k.parse().ok()).collect())
@@ -69,12 +78,21 @@ fn main() {
                 .collect()
         })
         .collect();
-    let gepackt: Vec<_> = int8.iter().map(|w| packen(w, spalten).expect("ternaer")).collect();
+    let gepackt: Vec<_> = int8
+        .iter()
+        .map(|w| packen(w, spalten).expect("ternaer"))
+        .collect();
     let ternaer: Vec<Gewichtsmatrix<'_>> = gepackt
         .iter()
-        .map(|p| Ternaermatrix::neu(&p.muster, &p.betraege, zeilen, spalten).unwrap().into())
+        .map(|p| {
+            Ternaermatrix::neu(&p.muster, &p.betraege, zeilen, spalten)
+                .unwrap()
+                .into()
+        })
         .collect();
-    let eingabe: Vec<i16> = (0..spalten).map(|_| (zufall() % 8192) as i16 - 4096).collect();
+    let eingabe: Vec<i16> = (0..spalten)
+        .map(|_| (zufall() % 8192) as i16 - 4096)
+        .collect();
     let shifts = vec![7u8; zeilen];
 
     for (w8, t) in int8.iter().zip(&ternaer) {
@@ -88,7 +106,9 @@ fn main() {
     let gewichte = (zeilen * spalten) as f64;
     let bytes_int8 = gewichte;
     let bytes_ternaer = gewichte / 4.0 + gewichte / GRUPPE as f64 * 2.0;
-    println!("[ternaerprobe] {zeilen} x {spalten}, {MATRIZEN} Matrizen im Wechsel, {wdh} Durchgaenge");
+    println!(
+        "[ternaerprobe] {zeilen} x {spalten}, {MATRIZEN} Matrizen im Wechsel, {wdh} Durchgaenge"
+    );
     for kerne in kernliste {
         kerngrenze_setzen(kerne);
         let name = match kerne {
@@ -122,8 +142,13 @@ fn main() {
     //   eines Prompts: Gewichte mal Eingaben je Sekunde, einkernig und
     //   verteilt. Die Zahl ist mit den Zeilen oben vergleichbar, denn auch
     //   dort ist es ein Produkt je Gewicht und Eingabe.
-    let eingaben: Vec<Vec<i16>> =
-        (0..STAPEL).map(|_| (0..spalten).map(|_| (zufall2() % 8192) as i16 - 4096).collect()).collect();
+    let eingaben: Vec<Vec<i16>> = (0..STAPEL)
+        .map(|_| {
+            (0..spalten)
+                .map(|_| (zufall2() % 8192) as i16 - 4096)
+                .collect()
+        })
+        .collect();
     let scheiben: Vec<&[i16]> = eingaben.iter().map(Vec::as_slice).collect();
     for kerne in [1usize, 0] {
         kerngrenze_setzen(kerne);
@@ -131,7 +156,14 @@ fn main() {
         let runden = wdh.div_ceil(4).max(1);
         let t0 = Instant::now();
         for i in 0..runden {
-            let y = integer_llm_kernels::linear::linear_matrix_stapel(&scheiben, ternaer[i % MATRIZEN], spalten, &shifts, 6, 4);
+            let y = integer_llm_kernels::linear::linear_matrix_stapel(
+                &scheiben,
+                ternaer[i % MATRIZEN],
+                spalten,
+                &shifts,
+                6,
+                4,
+            );
             std::hint::black_box(y);
         }
         let s = t0.elapsed().as_secs_f64() / runden as f64;

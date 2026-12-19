@@ -102,8 +102,16 @@ pub fn rmsnorm_i16(
     out_frac_bits: u8,
 ) -> Vec<i16> {
     rmsnorm_i16_mit_eps(
-        x, x_shifts, gamma, gamma_shifts, rsqrt_lut, lut_input_shift, lut_output_frac,
-        inv_n_q20, out_frac_bits, 0,
+        x,
+        x_shifts,
+        gamma,
+        gamma_shifts,
+        rsqrt_lut,
+        lut_input_shift,
+        lut_output_frac,
+        inv_n_q20,
+        out_frac_bits,
+        0,
     )
 }
 
@@ -149,8 +157,17 @@ pub fn rmsnorm_i16_mit_eps(
     eps_q40: i64,
 ) -> Vec<i16> {
     rmsnorm_kern(
-        x, x_shifts, gamma, gamma_shifts, rsqrt_lut, lut_input_shift, lut_output_frac,
-        inv_n_q20, out_frac_bits, eps_q40, None,
+        x,
+        x_shifts,
+        gamma,
+        gamma_shifts,
+        rsqrt_lut,
+        lut_input_shift,
+        lut_output_frac,
+        inv_n_q20,
+        out_frac_bits,
+        eps_q40,
+        None,
     )
 }
 
@@ -181,8 +198,17 @@ pub fn rmsnorm_i16_mit_spur(
     spur: Option<&mut Rmsnormspur>,
 ) -> Vec<i16> {
     rmsnorm_kern(
-        x, x_shifts, gamma, gamma_shifts, rsqrt_lut, lut_input_shift, lut_output_frac,
-        inv_n_q20, out_frac_bits, 0, spur,
+        x,
+        x_shifts,
+        gamma,
+        gamma_shifts,
+        rsqrt_lut,
+        lut_input_shift,
+        lut_output_frac,
+        inv_n_q20,
+        out_frac_bits,
+        0,
+        spur,
     )
 }
 
@@ -208,8 +234,17 @@ pub fn rmsnorm_i16_mit_eps_und_spur(
     spur: Option<&mut Rmsnormspur>,
 ) -> Vec<i16> {
     rmsnorm_kern(
-        x, x_shifts, gamma, gamma_shifts, rsqrt_lut, lut_input_shift, lut_output_frac,
-        inv_n_q20, out_frac_bits, eps_q40, spur,
+        x,
+        x_shifts,
+        gamma,
+        gamma_shifts,
+        rsqrt_lut,
+        lut_input_shift,
+        lut_output_frac,
+        inv_n_q20,
+        out_frac_bits,
+        eps_q40,
+        spur,
     )
 }
 
@@ -297,10 +332,25 @@ fn rmsnorm_kern(
     spur: Option<&mut Rmsnormspur>,
 ) -> Vec<i16> {
     let n = x.len();
-    assert_eq!(n, gamma.len(), "rmsnorm_i16: x und gamma muessen gleich lang sein");
-    assert_eq!(n, gamma_shifts.len(), "rmsnorm_i16: ein Gamma-Shift je Element (theta_v 0.7.0)");
-    assert_eq!(n, x_shifts.len(), "rmsnorm_i16: ein Eingangs-Shift je Kanal (Fund 20, theta_v 0.11.0)");
-    assert!(lut_input_shift.is_multiple_of(2), "rmsnorm_i16: lut_input_shift muss gerade sein (Halb-Bit-Faktor)");
+    assert_eq!(
+        n,
+        gamma.len(),
+        "rmsnorm_i16: x und gamma muessen gleich lang sein"
+    );
+    assert_eq!(
+        n,
+        gamma_shifts.len(),
+        "rmsnorm_i16: ein Gamma-Shift je Element (theta_v 0.7.0)"
+    );
+    assert_eq!(
+        n,
+        x_shifts.len(),
+        "rmsnorm_i16: ein Eingangs-Shift je Kanal (Fund 20, theta_v 0.11.0)"
+    );
+    assert!(
+        lut_input_shift.is_multiple_of(2),
+        "rmsnorm_i16: lut_input_shift muss gerade sein (Halb-Bit-Faktor)"
+    );
 
     // **Fund 24 (2026-08-19): Ausrichtung nach OBEN statt nach unten.**
     //
@@ -320,7 +370,10 @@ fn rmsnorm_kern(
     // Linksshift: dabei geht kein Bit verloren. Der Akkumulator ist
     // i128, damit die Verschiebung nicht ueberlaeuft (sq <= 2^30,
     // Linksshift bis 2*Spanne, Summe ueber n Kanaele).
-    let ref_shift = *x_shifts.iter().max().expect("rmsnorm_i16: x_shifts darf nicht leer sein");
+    let ref_shift = *x_shifts
+        .iter()
+        .max()
+        .expect("rmsnorm_i16: x_shifts darf nicht leer sein");
 
     // ⚑ **Je Ausrichtung eine Summe in i64, zusammengefuehrt in i128.**
     //   Dieselbe ganze Zahl wie `sum (x_i^2 << align_i)`, nur geklammert
@@ -481,7 +534,11 @@ pub fn qk_norm_heads_mit_spur(
     let x_shifts = vec![x_frac; head_dim];
     let mut spuren = Vec::with_capacity(heads.len());
     for kopf in heads.iter_mut() {
-        debug_assert_eq!(kopf.len(), head_dim, "qk_norm_heads: jeder Kopf traegt head_dim");
+        debug_assert_eq!(
+            kopf.len(),
+            head_dim,
+            "qk_norm_heads: jeder Kopf traegt head_dim"
+        );
         let mut spur = Rmsnormspur::Leer;
         *kopf = rmsnorm_i16_mit_spur(
             kopf,
@@ -585,7 +642,10 @@ mod tests {
             a[0], b[0],
             "Kopf 0 darf nicht davon abhaengen, was in Kopf 1 steht"
         );
-        assert_ne!(a[1], b[1], "Kopf 1 selbst muss sich sehr wohl unterscheiden");
+        assert_ne!(
+            a[1], b[1],
+            "Kopf 1 selbst muss sich sehr wohl unterscheiden"
+        );
     }
 
     /// Gegenprobe zur Gegenprobe: Ueber den flachen Vektor normiert,
@@ -601,8 +661,28 @@ mod tests {
         let gamma = vec![64i8; 8];
         let gshift = vec![6u8; 8];
 
-        let out_a = rmsnorm_i16(&flach_a, &shifts, &gamma, &gshift, &lut, 8, 8, inv_n_q20(8), 6);
-        let out_b = rmsnorm_i16(&flach_b, &shifts, &gamma, &gshift, &lut, 8, 8, inv_n_q20(8), 6);
+        let out_a = rmsnorm_i16(
+            &flach_a,
+            &shifts,
+            &gamma,
+            &gshift,
+            &lut,
+            8,
+            8,
+            inv_n_q20(8),
+            6,
+        );
+        let out_b = rmsnorm_i16(
+            &flach_b,
+            &shifts,
+            &gamma,
+            &gshift,
+            &lut,
+            8,
+            8,
+            inv_n_q20(8),
+            6,
+        );
 
         assert_ne!(
             out_a[..4],
@@ -674,7 +754,10 @@ mod tests {
                 geprueft += 1;
             }
         }
-        assert!(geprueft > 4_000, "der Generator waehlte nur {geprueft} Koepfe");
+        assert!(
+            geprueft > 4_000,
+            "der Generator waehlte nur {geprueft} Koepfe"
+        );
     }
 
     #[test]
@@ -710,7 +793,17 @@ mod tests {
     #[test]
     fn test_rmsnorm_zero_input() {
         let lut = spec_lut(1024);
-        let out = rmsnorm_i16(&[0, 0, 0], &[0, 0, 0], &[64, 64, 64], &[6, 6, 6], &lut, 8, 8, inv_n_q20(3), 6);
+        let out = rmsnorm_i16(
+            &[0, 0, 0],
+            &[0, 0, 0],
+            &[64, 64, 64],
+            &[6, 6, 6],
+            &lut,
+            8,
+            8,
+            inv_n_q20(3),
+            6,
+        );
         assert_eq!(out, vec![0, 0, 0]);
     }
 
@@ -719,9 +812,29 @@ mod tests {
         // Alle x gleich -> mean(x^2) = x^2 -> normalisierter Wert ±1.
         // gamma = 1.0 (shift 6 -> 64), out_frac 6 -> erwartet ±64.
         let lut = spec_lut(32768);
-        let out = rmsnorm_i16(&[16, 16], &[0, 0], &[64, 64], &[6, 6], &lut, 8, 8, inv_n_q20(2), 6);
+        let out = rmsnorm_i16(
+            &[16, 16],
+            &[0, 0],
+            &[64, 64],
+            &[6, 6],
+            &lut,
+            8,
+            8,
+            inv_n_q20(2),
+            6,
+        );
         assert_eq!(out, vec![64, 64]);
-        let out_neg = rmsnorm_i16(&[-16, -16], &[0, 0], &[64, 64], &[6, 6], &lut, 8, 8, inv_n_q20(2), 6);
+        let out_neg = rmsnorm_i16(
+            &[-16, -16],
+            &[0, 0],
+            &[64, 64],
+            &[6, 6],
+            &lut,
+            8,
+            8,
+            inv_n_q20(2),
+            6,
+        );
         assert_eq!(out_neg, vec![-64, -64]);
     }
 
@@ -730,7 +843,17 @@ mod tests {
         // x = 12000 -> M = 1.44e8 > 32767 -> q > 0 noetig. Ergebnis muss
         // trotzdem ±1 * gamma sein (Normalisierung), innerhalb LUT-Rundung.
         let lut = spec_lut(32768);
-        let out = rmsnorm_i16(&[12000, 12000], &[0, 0], &[32, 32], &[5, 5], &lut, 8, 8, inv_n_q20(2), 3);
+        let out = rmsnorm_i16(
+            &[12000, 12000],
+            &[0, 0],
+            &[32, 32],
+            &[5, 5],
+            &lut,
+            8,
+            8,
+            inv_n_q20(2),
+            3,
+        );
         // ±1.0 bei frac 3 = ±8; LUT-/Indexrundung erlaubt ±1 Abweichung.
         assert!((out[0] - 8).abs() <= 1, "out[0] = {}", out[0]);
         assert!((out[1] - 8).abs() <= 1, "out[1] = {}", out[1]);
@@ -742,7 +865,17 @@ mod tests {
         // normalisiert: [16/11.3137, 0] = [1.4142, 0]; gamma 1.0 (shift 5: 32)
         // out_frac 6: [round(1.4142*64), 0] = [90 oder 91, 0]
         let lut = spec_lut(32768);
-        let out = rmsnorm_i16(&[16, 0], &[0, 0], &[32, 32], &[5, 5], &lut, 8, 8, inv_n_q20(2), 6);
+        let out = rmsnorm_i16(
+            &[16, 0],
+            &[0, 0],
+            &[32, 32],
+            &[5, 5],
+            &lut,
+            8,
+            8,
+            inv_n_q20(2),
+            6,
+        );
         assert!(out[0] == 90 || out[0] == 91, "out[0] = {}", out[0]);
         assert_eq!(out[1], 0);
     }
@@ -752,8 +885,28 @@ mod tests {
         // gamma 2.0 (shift 5 -> 64) verdoppelt das Ergebnis gegenueber 1.0.
         // (i16-Ausgang: 2.0 bei frac 6 = 128, kein i8-Clamping mehr.)
         let lut = spec_lut(32768);
-        let one = rmsnorm_i16(&[16, 16], &[0, 0], &[32, 32], &[5, 5], &lut, 8, 8, inv_n_q20(2), 6);
-        let two = rmsnorm_i16(&[16, 16], &[0, 0], &[64, 64], &[5, 5], &lut, 8, 8, inv_n_q20(2), 6);
+        let one = rmsnorm_i16(
+            &[16, 16],
+            &[0, 0],
+            &[32, 32],
+            &[5, 5],
+            &lut,
+            8,
+            8,
+            inv_n_q20(2),
+            6,
+        );
+        let two = rmsnorm_i16(
+            &[16, 16],
+            &[0, 0],
+            &[64, 64],
+            &[5, 5],
+            &lut,
+            8,
+            8,
+            inv_n_q20(2),
+            6,
+        );
         assert_eq!(one, vec![64, 64]);
         assert_eq!(two, vec![128, 128]);
     }
@@ -764,8 +917,18 @@ mod tests {
         // gamma[0] = 32 mit Shift 5 (= 1.0), gamma[1] = 32 mit Shift 4 (= 2.0)
         // -> Element 1 wird verdoppelt.
         let lut = spec_lut(32768);
-        let out = rmsnorm_i16(&[16, 16], &[0, 0], &[32, 32], &[5, 4], &lut, 8, 8, inv_n_q20(2), 6);
-        assert_eq!(out[0], 64);  // 1.0 * 1.0
+        let out = rmsnorm_i16(
+            &[16, 16],
+            &[0, 0],
+            &[32, 32],
+            &[5, 4],
+            &lut,
+            8,
+            8,
+            inv_n_q20(2),
+            6,
+        );
+        assert_eq!(out[0], 64); // 1.0 * 1.0
         assert_eq!(out[1], 128); // 1.0 * 2.0
     }
 
@@ -777,11 +940,29 @@ mod tests {
         // kalibrierten (und weiterhin per-tensor behandelten) Artefakte
         // beruht.
         let lut = spec_lut(32768);
-        let referenz = rmsnorm_i16(&[3000, -500, 7, 12000], &[0, 0, 0, 0],
-            &[32, 40, 20, 8], &[5, 5, 5, 5], &lut, 8, 8, inv_n_q20(4), 6);
+        let referenz = rmsnorm_i16(
+            &[3000, -500, 7, 12000],
+            &[0, 0, 0, 0],
+            &[32, 40, 20, 8],
+            &[5, 5, 5, 5],
+            &lut,
+            8,
+            8,
+            inv_n_q20(4),
+            6,
+        );
         for s in [1u8, 5, 9, 14] {
-            let out = rmsnorm_i16(&[3000, -500, 7, 12000], &[s, s, s, s],
-                &[32, 40, 20, 8], &[5, 5, 5, 5], &lut, 8, 8, inv_n_q20(4), 6);
+            let out = rmsnorm_i16(
+                &[3000, -500, 7, 12000],
+                &[s, s, s, s],
+                &[32, 40, 20, 8],
+                &[5, 5, 5, 5],
+                &lut,
+                8,
+                8,
+                inv_n_q20(4),
+                6,
+            );
             assert_eq!(out, referenz, "uniform shift {} weicht ab", s);
         }
     }
@@ -800,8 +981,17 @@ mod tests {
         let x = vec![9600i16, 1024, -2048, 3072];
         let x_shifts = vec![1u8, 12, 12, 12];
         let lut = spec_lut(32768);
-        let out = rmsnorm_i16(&x, &x_shifts, &[64, 64, 64, 64], &[6, 6, 6, 6],
-            &lut, 8, 8, inv_n_q20(4), 8);
+        let out = rmsnorm_i16(
+            &x,
+            &x_shifts,
+            &[64, 64, 64, 64],
+            &[6, 6, 6, 6],
+            &lut,
+            8,
+            8,
+            inv_n_q20(4),
+            8,
+        );
 
         let real0 = out[0] as f64 / 256.0; // out_frac_bits = 8
         assert!((real0.abs() - 2.0).abs() < 0.1, "Kanal 0 real={}", real0);
@@ -826,10 +1016,28 @@ mod tests {
         let gamma = [64i8, 64, 64, 64];
         let gamma_shifts = [6u8, 6, 6, 6];
 
-        let out_a = rmsnorm_i16(&[9600, 1024, -2048, 3072], &[1, 12, 12, 12],
-            &gamma, &gamma_shifts, &lut, 8, 8, inv_n_q20(4), 8);
-        let out_b = rmsnorm_i16(&[19200, 256, -512, 768], &[2, 10, 10, 10],
-            &gamma, &gamma_shifts, &lut, 8, 8, inv_n_q20(4), 8);
+        let out_a = rmsnorm_i16(
+            &[9600, 1024, -2048, 3072],
+            &[1, 12, 12, 12],
+            &gamma,
+            &gamma_shifts,
+            &lut,
+            8,
+            8,
+            inv_n_q20(4),
+            8,
+        );
+        let out_b = rmsnorm_i16(
+            &[19200, 256, -512, 768],
+            &[2, 10, 10, 10],
+            &gamma,
+            &gamma_shifts,
+            &lut,
+            8,
+            8,
+            inv_n_q20(4),
+            8,
+        );
 
         assert_eq!(out_a, out_b,
             "gleiche Realwerte, verschiedene Shift-Kodierung -> muss gleiches Ergebnis liefern: {:?} vs {:?}",
@@ -858,15 +1066,30 @@ mod tests {
         // bzw. Shift 2 kodiert. Kanal 0 ist der Ausreisser (Realwert 2400).
         let x = vec![9600i16, 1024, 4800, 4];
         let x_shifts = vec![2u8, 10, 1, 2];
-        let out = rmsnorm_i16(&x, &x_shifts, &gamma, &gamma_shifts,
-            &lut, 8, 8, inv_n_q20(4), 8);
+        let out = rmsnorm_i16(
+            &x,
+            &x_shifts,
+            &gamma,
+            &gamma_shifts,
+            &lut,
+            8,
+            8,
+            inv_n_q20(4),
+            8,
+        );
 
         // Realwerte: 2400, 1.0, 2400, 1.0 -> Kanal 1 und 3 muessen gleich
         // normalisieren, ebenso Kanal 0 und 2.
-        assert_eq!(out[1], out[3],
-            "gleicher Realwert, andere Shift-Kodierung -> muss gleich sein: {:?}", out);
-        assert_eq!(out[0], out[2],
-            "gleicher Realwert, andere Shift-Kodierung -> muss gleich sein: {:?}", out);
+        assert_eq!(
+            out[1], out[3],
+            "gleicher Realwert, andere Shift-Kodierung -> muss gleich sein: {:?}",
+            out
+        );
+        assert_eq!(
+            out[0], out[2],
+            "gleicher Realwert, andere Shift-Kodierung -> muss gleich sein: {:?}",
+            out
+        );
         // Hinweis: dass die feinen Kanaele hier auf 0 runden, ist KORREKT
         // und kein Fehler — ihr Realwert (1,0) ist gegenueber dem RMS
         // (~1697) tatsaechlich vernachlaessigbar. Geprueft wird deshalb
@@ -887,13 +1110,26 @@ mod tests {
         let x_shifts = vec![0u8, 20, 0, 20];
         let gamma = [127i8; 4];
         let gamma_shifts = [20u8; 4];
-        let out = rmsnorm_i16(&x, &x_shifts, &gamma, &gamma_shifts,
-            &lut, 8, 8, inv_n_q20(4), 0);
+        let out = rmsnorm_i16(
+            &x,
+            &x_shifts,
+            &gamma,
+            &gamma_shifts,
+            &lut,
+            8,
+            8,
+            inv_n_q20(4),
+            0,
+        );
         // Positive Eingaenge mit positivem Gamma duerfen nie negativ
         // herauskommen — ein Vorzeichenwechsel waere die Signatur eines
         // Wraps. Der Wertebereich selbst ist durch den i16-Rueckgabetyp
         // bereits garantiert; geprueft wird also das Vorzeichen.
-        assert!(out.iter().all(|v| *v >= 0), "Vorzeichenwechsel deutet auf Wrap: {:?}", out);
+        assert!(
+            out.iter().all(|v| *v >= 0),
+            "Vorzeichenwechsel deutet auf Wrap: {:?}",
+            out
+        );
     }
 }
 
@@ -912,7 +1148,11 @@ mod exaktheit_der_schnellen_wege {
                     z ^= z << 13;
                     z ^= z >> 7;
                     z ^= z << 17;
-                    if i % 97 == 0 { i16::MIN } else { z as u16 as i16 }
+                    if i % 97 == 0 {
+                        i16::MIN
+                    } else {
+                        z as u16 as i16
+                    }
                 })
                 .collect();
             let x_shifts: Vec<u8> = (0..n).map(|i| 3 + (i * 7 % 13) as u8).collect();
@@ -932,11 +1172,28 @@ mod exaktheit_der_schnellen_wege {
     #[test]
     fn der_ausgabewert_ist_der_alte() {
         let grenze = 32768i64 * 32767 * 128;
-        let mut werte = vec![0i64, 1, -1, 2, -2, 3, -3, 12345, -12345, grenze, -grenze, grenze - 1, 1 << 36, -(1 << 36) - 7];
+        let mut werte = vec![
+            0i64,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            -3,
+            12345,
+            -12345,
+            grenze,
+            -grenze,
+            grenze - 1,
+            1 << 36,
+            -(1 << 36) - 7,
+        ];
         // Genau die Haelfte, knapp darunter und darueber, bei geradem und
         // ungeradem Quotienten, positiv und negativ.
         for s in [1u32, 2, 7, 20, 36] {
-            for q in [0i64, 1, 2, 3, -1, -2, -3, 32766, 32767, 32768, -32768, -32769] {
+            for q in [
+                0i64, 1, 2, 3, -1, -2, -3, 32766, 32767, 32768, -32768, -32769,
+            ] {
                 for d in [-1i64, 0, 1] {
                     let w = (q << s) + (1i64 << (s - 1)) + d;
                     // ⚠️ Nur innerhalb der Vorbedingung: Das Produkt der
@@ -956,7 +1213,11 @@ mod exaktheit_der_schnellen_wege {
                     i128::from(prod) << (-shift) as u32
                 };
                 let soll = clamp_i16(alt.clamp(i32::MIN as i128, i32::MAX as i128) as i32);
-                assert_eq!(ausgabe_skalieren(prod, shift), soll, "prod {prod}, shift {shift}");
+                assert_eq!(
+                    ausgabe_skalieren(prod, shift),
+                    soll,
+                    "prod {prod}, shift {shift}"
+                );
             }
         }
     }
@@ -973,17 +1234,33 @@ mod exaktheit_der_schnellen_wege {
                         z ^= z << 13;
                         z ^= z >> 7;
                         z ^= z << 17;
-                        if i % 89 == 0 { i16::MIN } else { z as u16 as i16 }
+                        if i % 89 == 0 {
+                            i16::MIN
+                        } else {
+                            z as u16 as i16
+                        }
                     })
                     .collect();
-                let x_shifts: Vec<u8> = (0..n).map(|i| 5 + if spanne == 0 { 0 } else { (i * 11 % (spanne as usize + 1)) as u8 }).collect();
+                let x_shifts: Vec<u8> = (0..n)
+                    .map(|i| {
+                        5 + if spanne == 0 {
+                            0
+                        } else {
+                            (i * 11 % (spanne as usize + 1)) as u8
+                        }
+                    })
+                    .collect();
                 let ref_shift = *x_shifts.iter().max().unwrap();
                 let mut alt: i128 = 0;
                 for i in 0..n {
                     let align = 2 * (ref_shift - x_shifts[i]) as u32;
                     alt += ((x[i] as i128) * (x[i] as i128)) << align;
                 }
-                assert_eq!(quadratsumme(&x, &x_shifts, ref_shift), alt, "n = {n}, Spanne {spanne}");
+                assert_eq!(
+                    quadratsumme(&x, &x_shifts, ref_shift),
+                    alt,
+                    "n = {n}, Spanne {spanne}"
+                );
             }
         }
     }
@@ -993,7 +1270,21 @@ mod exaktheit_der_schnellen_wege {
     #[test]
     fn die_skalierung_ist_die_alte() {
         let grenze = 32768i64 * 32767 * 128;
-        let werte = [0i64, 1, -1, 2, -2, 3, 12345, -12345, grenze, -grenze, grenze - 1, 1 << 36, -(1 << 36) - 7];
+        let werte = [
+            0i64,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            12345,
+            -12345,
+            grenze,
+            -grenze,
+            grenze - 1,
+            1 << 36,
+            -(1 << 36) - 7,
+        ];
         for &prod in &werte {
             for shift in -40..=70 {
                 let alt: i128 = if shift >= 0 {
@@ -1001,9 +1292,12 @@ mod exaktheit_der_schnellen_wege {
                 } else {
                     i128::from(prod) << (-shift) as u32
                 };
-                assert_eq!(produkt_skalieren(prod, shift), alt, "prod {prod}, shift {shift}");
+                assert_eq!(
+                    produkt_skalieren(prod, shift),
+                    alt,
+                    "prod {prod}, shift {shift}"
+                );
             }
         }
     }
 }
-

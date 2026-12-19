@@ -24,7 +24,7 @@
 //! **Drei Rechenwege haben einen Schalter**: `metal`
 //! ([`integer_llm_kernels::ressourcen::metal::schwelle_setzen`]) und seit dem
 //! 2026-10-14 `cuda` und `rocm`
-//! ([`integer_llm_kernels::ressourcen::karten::hersteller_setzen`]), aber nur in
+//! ([`integer_llm_kernels::ressourcen::beschleunigt::hersteller_setzen`]), aber nur in
 //! einer Uebersetzung mit dem jeweiligen Feature. Jeder nimmt seine Karten
 //! aus dem Pfad, ohne ein Ergebnis zu aendern. [`setzen`] sagt mit seinem
 //! Rueckgabewert, ob es den Schalter gab; **ein stilles Ja waere die
@@ -73,7 +73,7 @@ pub fn setzen(backend: &str, an: bool) -> bool {
             true
         }
         "cuda" | "rocm" => {
-            use integer_llm_kernels::ressourcen::karten::{hersteller_setzen, uebersetzt_fuer, Hersteller};
+            use integer_llm_kernels::ressourcen::beschleunigt::{hersteller_setzen, uebersetzt_fuer, Hersteller};
             let h = if backend == "cuda" { Hersteller::Nvidia } else { Hersteller::Amd };
             if !uebersetzt_fuer(h) {
                 return false;
@@ -86,12 +86,12 @@ pub fn setzen(backend: &str, an: bool) -> bool {
 }
 
 /// **Schaltet eine einzelne Karte (CUDA, ROCm) ab oder wieder an**, ueber
-/// ihre PCI-Adresse. Siehe [`integer_llm_kernels::ressourcen::karten::karte_setzen`].
+/// ihre PCI-Adresse. Siehe [`integer_llm_kernels::ressourcen::beschleunigt::karte_setzen`].
 ///
 /// ⚑ **Je Karte, weil der Client je Karte freigibt.** Gibt zurueck, ob
 /// eine bereite Karte diese Adresse traegt.
 pub fn karte_setzen(pci: &str, an: bool) -> bool {
-    integer_llm_kernels::ressourcen::karten::karte_setzen(pci, an)
+    integer_llm_kernels::ressourcen::beschleunigt::karte_setzen(pci, an)
 }
 
 /// ⚑ **Der Freigabeplan** (Fund 705, Festlegung des Projektinhabers vom
@@ -200,13 +200,13 @@ impl Freigabeplan {
 /// **Welche Beschleuniger gerade rechnen duerfen**: vorhanden (Geraet,
 /// Uebersetzer und Selbstpruefung gegen die CPU) und nicht abgeschaltet.
 pub fn beschleuniger_an() -> Vec<&'static str> {
-    use integer_llm_kernels::ressourcen::{karten, metal};
+    use integer_llm_kernels::ressourcen::{beschleunigt, metal};
     let mut aus = Vec::new();
     if rechnet("metal") && metal::schwelle() > 0 {
         aus.push("metal");
     }
-    for (weg, h) in [("cuda", karten::Hersteller::Nvidia), ("rocm", karten::Hersteller::Amd)] {
-        if karten::uebersetzt_fuer(h) && karten::hersteller_an(h) && karten::schwelle() > 0 && karten::verfuegbar_fuer(h) {
+    for (weg, h) in [("cuda", beschleunigt::Hersteller::Nvidia), ("rocm", beschleunigt::Hersteller::Amd)] {
+        if beschleunigt::uebersetzt_fuer(h) && beschleunigt::hersteller_an(h) && beschleunigt::schwelle() > 0 && beschleunigt::verfuegbar_fuer(h) {
             aus.push(weg);
         }
     }
@@ -280,7 +280,7 @@ pub fn schwelle_aus(zeilen: &[(usize, u128, u128)]) -> usize {
 /// `messen(n)` rechnet einen Stapel von `n` Eingaben und gibt die Dauer.
 /// Ohne Beschleuniger kommt `None`, und nichts wurde gemessen.
 pub fn einmessen(stapel: &[usize], mut messen: impl FnMut(usize) -> std::time::Duration) -> Option<Einmessung> {
-    use integer_llm_kernels::ressourcen::{karten, metal};
+    use integer_llm_kernels::ressourcen::{beschleunigt, metal};
     let beschleuniger = beschleuniger_an();
     if beschleuniger.is_empty() || stapel.is_empty() {
         return None;
@@ -292,7 +292,7 @@ pub fn einmessen(stapel: &[usize], mut messen: impl FnMut(usize) -> std::time::D
             metal::schwelle_setzen(n);
         }
         if karte {
-            karten::schwelle_setzen(n);
+            beschleunigt::schwelle_setzen(n);
         }
     };
     let mut bestes = |n: usize| (0..2).map(|_| messen(n).as_micros()).min().unwrap_or(u128::MAX);
@@ -328,7 +328,7 @@ mod proben {
     /// kommt ein Nein und keine stille Zusage.
     #[test]
     fn ohne_schalter_kommt_ein_nein() {
-        use integer_llm_kernels::ressourcen::karten::{hersteller_an, uebersetzt_fuer, Hersteller};
+        use integer_llm_kernels::ressourcen::beschleunigt::{hersteller_an, uebersetzt_fuer, Hersteller};
         for (weg, h) in [("cuda", Hersteller::Nvidia), ("rocm", Hersteller::Amd)] {
             let vorher = hersteller_an(h);
             assert_eq!(setzen(weg, false), uebersetzt_fuer(h), "{weg} meldet den Schalter falsch");
@@ -376,7 +376,7 @@ mod proben {
         assert_eq!(aus, vec![format!("Karte {adresse} aus (keine bereite Karte mit dieser Adresse)")]);
         let an = Freigabeplan { wege: vec![], karten: vec![(adresse.into(), true)] }.anwenden();
         assert!(an[0].starts_with(&format!("Karte {adresse} an")), "{an:?}");
-        assert!(integer_llm_kernels::ressourcen::karten::karte_an(adresse), "die Karte blieb aus");
+        assert!(integer_llm_kernels::ressourcen::beschleunigt::karte_an(adresse), "die Karte blieb aus");
     }
 
     /// ⚑ **Die Schwelle der Einmessung**: die kleinste Groesse, ab der die

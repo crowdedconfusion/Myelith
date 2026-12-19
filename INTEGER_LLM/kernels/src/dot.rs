@@ -114,7 +114,14 @@ mod gewaehlt {
 
     /// Die Laengen hat [`super::ternaer_zeile`] geprueft.
     #[inline]
-    pub fn ternaer(muster: &[u8], betraege: &[i16], _x: &[i16], hoch: &[i8], tief: &[u8], summen: &[i64]) -> i64 {
+    pub fn ternaer(
+        muster: &[u8],
+        betraege: &[i16],
+        _x: &[i16],
+        hoch: &[i8],
+        tief: &[u8],
+        summen: &[i64],
+    ) -> i64 {
         // ⚑ Mit `dotprod` die schnellere Fassung; beide rechnen dieselbe
         //   Zahl (`beide_vektorfassungen_sind_die_skalare`).
         if crate::ternaer::neon::mit_dot() {
@@ -127,7 +134,12 @@ mod gewaehlt {
     /// Eine Zeile mal mehreren Eingaben; die Laengen hat
     /// [`super::ternaer_zeile_viele`] geprueft.
     #[inline]
-    pub fn ternaer_viele(muster: &[u8], betraege: &[i16], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [i64]) -> bool {
+    pub fn ternaer_viele(
+        muster: &[u8],
+        betraege: &[i16],
+        e: &[crate::ternaer::Eingabe<'_>],
+        aus: &mut [i64],
+    ) -> bool {
         // ⚑ Nur mit `dotprod` gibt es eine eigene Fassung; sonst rechnet
         //   der Aufrufer Eingabe fuer Eingabe.
         if crate::ternaer::neon::mit_dot() {
@@ -166,7 +178,14 @@ mod gewaehlt {
 
     /// Die Laengen hat [`super::vierbit_zeile`] geprueft.
     #[inline]
-    pub fn vierbit(codes: &[u8], gitter: &[u8], _x: &[i16], hoch: &[i8], tief: &[u8], summen: &[i64]) -> i64 {
+    pub fn vierbit(
+        codes: &[u8],
+        gitter: &[u8],
+        _x: &[i16],
+        hoch: &[i8],
+        tief: &[u8],
+        summen: &[i64],
+    ) -> i64 {
         // ⚑ Dieselbe Wahl wie beim ternaeren Kern; beide Fassungen rechnen
         //   dieselbe Zahl (`beide_vektorfassungen_sind_die_skalare` in `vierbit`).
         if crate::ternaer::neon::mit_dot() {
@@ -179,7 +198,12 @@ mod gewaehlt {
     /// Eine Zeile mal mehreren Eingaben; die Laengen hat
     /// [`super::vierbit_zeile_viele`] geprueft.
     #[inline]
-    pub fn vierbit_viele(codes: &[u8], gitter: &[u8], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [i64]) -> bool {
+    pub fn vierbit_viele(
+        codes: &[u8],
+        gitter: &[u8],
+        e: &[crate::ternaer::Eingabe<'_>],
+        aus: &mut [i64],
+    ) -> bool {
         if crate::ternaer::neon::mit_dot() {
             unsafe { crate::vierbit::neon::zeile_dot_viele(codes, gitter, e, aus) };
             true
@@ -210,7 +234,11 @@ mod gewaehlt {
         None
     }
     #[inline]
-    pub fn int8_zeile_viele(_w: &[i8], _e: &[crate::ternaer::Eingabe<'_>], _aus: &mut [i64]) -> bool {
+    pub fn int8_zeile_viele(
+        _w: &[i8],
+        _e: &[crate::ternaer::Eingabe<'_>],
+        _aus: &mut [i64],
+    ) -> bool {
         false
     }
 
@@ -233,30 +261,57 @@ mod gewaehlt {
 
     /// Einen ternaeren Vektorkern gibt es hier nicht.
     #[inline]
-    pub fn ternaer(muster: &[u8], betraege: &[i16], x: &[i16], _hoch: &[i8], _tief: &[u8], _summen: &[i64]) -> i64 {
+    pub fn ternaer(
+        muster: &[u8],
+        betraege: &[i16],
+        x: &[i16],
+        _hoch: &[i8],
+        _tief: &[u8],
+        _summen: &[i64],
+    ) -> i64 {
         crate::ternaer::zeile_skalar(muster, betraege, x)
     }
     #[inline]
-    pub fn ternaer_viele(_muster: &[u8], _betraege: &[i16], _e: &[crate::ternaer::Eingabe<'_>], _aus: &mut [i64]) -> bool {
+    pub fn ternaer_viele(
+        _muster: &[u8],
+        _betraege: &[i16],
+        _e: &[crate::ternaer::Eingabe<'_>],
+        _aus: &mut [i64],
+    ) -> bool {
         false
     }
 
     /// ⚑ Die SSE2-Fassung, die ohne Zerlegung der Eingabe auskommt
     /// ([`crate::vierbit::sse2`]); dieselbe Zahl.
     #[inline]
-    pub fn vierbit(codes: &[u8], gitter: &[u8], x: &[i16], _hoch: &[i8], _tief: &[u8], _summen: &[i64]) -> i64 {
+    pub fn vierbit(
+        codes: &[u8],
+        gitter: &[u8],
+        x: &[i16],
+        _hoch: &[i8],
+        _tief: &[u8],
+        _summen: &[i64],
+    ) -> i64 {
         // SAFETY: Die Laengen hat `super::vierbit_zeile` geprueft: je
         // Gruppe 64 Codebytes, zwei Gitterbytes und 128 Werte von `x`.
         unsafe { crate::vierbit::sse2::zeile(codes, gitter, x) }
     }
 
     #[inline]
-    pub fn vierbit_viele(_codes: &[u8], _gitter: &[u8], _e: &[crate::ternaer::Eingabe<'_>], _aus: &mut [i64]) -> bool {
+    pub fn vierbit_viele(
+        _codes: &[u8],
+        _gitter: &[u8],
+        _e: &[crate::ternaer::Eingabe<'_>],
+        _aus: &mut [i64],
+    ) -> bool {
         false
     }
 }
 
-#[cfg(not(all(feature = "cpu-simd", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+#[cfg(not(all(
+    feature = "cpu-simd",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
 mod gewaehlt {
     pub const VEKTORISIERT: bool = false;
 
@@ -270,10 +325,13 @@ mod gewaehlt {
         None
     }
     #[inline]
-    pub fn int8_zeile_viele(_w: &[i8], _e: &[crate::ternaer::Eingabe<'_>], _aus: &mut [i64]) -> bool {
+    pub fn int8_zeile_viele(
+        _w: &[i8],
+        _e: &[crate::ternaer::Eingabe<'_>],
+        _aus: &mut [i64],
+    ) -> bool {
         false
     }
-
 
     #[inline]
     pub fn laeuft() -> bool {
@@ -291,22 +349,46 @@ mod gewaehlt {
     }
 
     #[inline]
-    pub fn ternaer(muster: &[u8], betraege: &[i16], x: &[i16], _hoch: &[i8], _tief: &[u8], _summen: &[i64]) -> i64 {
+    pub fn ternaer(
+        muster: &[u8],
+        betraege: &[i16],
+        x: &[i16],
+        _hoch: &[i8],
+        _tief: &[u8],
+        _summen: &[i64],
+    ) -> i64 {
         crate::ternaer::zeile_skalar(muster, betraege, x)
     }
     /// Ohne vektorisierte Fassung gibt es auch keine gemeinsame.
     #[inline]
-    pub fn ternaer_viele(_muster: &[u8], _betraege: &[i16], _e: &[crate::ternaer::Eingabe<'_>], _aus: &mut [i64]) -> bool {
+    pub fn ternaer_viele(
+        _muster: &[u8],
+        _betraege: &[i16],
+        _e: &[crate::ternaer::Eingabe<'_>],
+        _aus: &mut [i64],
+    ) -> bool {
         false
     }
 
     #[inline]
-    pub fn vierbit(codes: &[u8], gitter: &[u8], x: &[i16], _hoch: &[i8], _tief: &[u8], _summen: &[i64]) -> i64 {
+    pub fn vierbit(
+        codes: &[u8],
+        gitter: &[u8],
+        x: &[i16],
+        _hoch: &[i8],
+        _tief: &[u8],
+        _summen: &[i64],
+    ) -> i64 {
         crate::vierbit::zeile_skalar(codes, gitter, x)
     }
 
     #[inline]
-    pub fn vierbit_viele(_codes: &[u8], _gitter: &[u8], _e: &[crate::ternaer::Eingabe<'_>], _aus: &mut [i64]) -> bool {
+    pub fn vierbit_viele(
+        _codes: &[u8],
+        _gitter: &[u8],
+        _e: &[crate::ternaer::Eingabe<'_>],
+        _aus: &mut [i64],
+    ) -> bool {
         false
     }
 }
@@ -387,7 +469,14 @@ pub fn dot16_skalar(a: &[i16], b: &[i16]) -> i64 {
 pub fn dot_i8_i8(w: &[i8], x: &[i8]) -> i64 {
     w.chunks(4096)
         .zip(x.chunks(4096))
-        .map(|(a, b)| i64::from(a.iter().zip(b).map(|(p, q)| i32::from(*p) * i32::from(*q)).sum::<i32>()))
+        .map(|(a, b)| {
+            i64::from(
+                a.iter()
+                    .zip(b)
+                    .map(|(p, q)| i32::from(*p) * i32::from(*q))
+                    .sum::<i32>(),
+            )
+        })
         .sum()
 }
 
@@ -430,9 +519,17 @@ pub fn int8_zeile(w: &[i8], e: &crate::ternaer::Eingabe<'_>) -> i64 {
 /// [`int8_zeile`] fuer `e[k]`. Die Zeile wird je 16 Werte einmal geladen und
 /// fuer bis zu vier Eingaben zugleich gerechnet.
 pub fn int8_zeile_viele(w: &[i8], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [i64]) {
-    assert_eq!(e.len(), aus.len(), "int8_zeile_viele: {} Eingaben, {} Ausgaben", e.len(), aus.len());
+    assert_eq!(
+        e.len(),
+        aus.len(),
+        "int8_zeile_viele: {} Eingaben, {} Ausgaben",
+        e.len(),
+        aus.len()
+    );
     let n = w.len();
-    let gemeinsam = int8_zerlegt_laeuft() && e.iter().all(|ein| ein.x().len() == n && ein.laengen_passen(n, 0));
+    let gemeinsam = int8_zerlegt_laeuft()
+        && e.iter()
+            .all(|ein| ein.x().len() == n && ein.laengen_passen(n, 0));
     if gemeinsam && gewaehlt::int8_zeile_viele(w, e, aus) {
         return;
     }
@@ -457,7 +554,14 @@ pub fn int8_zeile_viele(w: &[i8], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [
 /// `tief` je 128 Werte und `summen` einen Wert je Betrag. Wenige
 /// Vergleiche je Zeile.
 #[inline]
-pub fn ternaer_zeile(muster: &[u8], betraege: &[i16], x: &[i16], hoch: &[i8], tief: &[u8], summen: &[i64]) -> i64 {
+pub fn ternaer_zeile(
+    muster: &[u8],
+    betraege: &[i16],
+    x: &[i16],
+    hoch: &[i8],
+    tief: &[u8],
+    summen: &[i64],
+) -> i64 {
     assert_eq!(
         muster.len(),
         betraege.len() * crate::ternaer::BYTES_JE_GRUPPE,
@@ -501,8 +605,19 @@ pub fn ternaer_zeile(muster: &[u8], betraege: &[i16], x: &[i16], hoch: &[i8], ti
 /// ⚠️ **Die Laengen werden hier geprueft**, fuer jede Eingabe, aus
 /// demselben Grund wie in [`ternaer_zeile`].
 #[inline]
-pub fn ternaer_zeile_viele(muster: &[u8], betraege: &[i16], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [i64]) {
-    assert_eq!(e.len(), aus.len(), "ternaer_zeile_viele: {} Eingaben, {} Ausgaben", e.len(), aus.len());
+pub fn ternaer_zeile_viele(
+    muster: &[u8],
+    betraege: &[i16],
+    e: &[crate::ternaer::Eingabe<'_>],
+    aus: &mut [i64],
+) {
+    assert_eq!(
+        e.len(),
+        aus.len(),
+        "ternaer_zeile_viele: {} Eingaben, {} Ausgaben",
+        e.len(),
+        aus.len()
+    );
     let n = betraege.len() * crate::ternaer::GRUPPE;
     let gemeinsam = VEKTORISIERT
         && !SKALAR_ERZWUNGEN.load(Ordering::Relaxed)
@@ -527,15 +642,30 @@ pub fn ternaer_zeile_viele(muster: &[u8], betraege: &[i16], e: &[crate::ternaer:
 /// ohne Grenzpruefung liest: je Gruppe 64 Codebytes, zwei Gitterbytes, 128
 /// Werte in `x`, `hoch` und `tief` und eine Summe.
 #[inline]
-pub fn vierbit_zeile(codes: &[u8], gitter: &[u8], x: &[i16], hoch: &[i8], tief: &[u8], summen: &[i64]) -> i64 {
+pub fn vierbit_zeile(
+    codes: &[u8],
+    gitter: &[u8],
+    x: &[i16],
+    hoch: &[i8],
+    tief: &[u8],
+    summen: &[i64],
+) -> i64 {
     let gruppen = gitter.len() / crate::vierbit::GITTER_JE_GRUPPE;
     assert!(
-        gitter.len().is_multiple_of(crate::vierbit::GITTER_JE_GRUPPE) && codes.len() == gruppen * crate::vierbit::BYTES_JE_GRUPPE,
+        gitter
+            .len()
+            .is_multiple_of(crate::vierbit::GITTER_JE_GRUPPE)
+            && codes.len() == gruppen * crate::vierbit::BYTES_JE_GRUPPE,
         "vierbit_zeile: {} Codebytes zu {} Gitterbytes",
         codes.len(),
         gitter.len()
     );
-    assert_eq!(x.len(), gruppen * crate::vierbit::GRUPPE, "vierbit_zeile: {} Eingaben zu {gruppen} Gruppen", x.len());
+    assert_eq!(
+        x.len(),
+        gruppen * crate::vierbit::GRUPPE,
+        "vierbit_zeile: {} Eingaben zu {gruppen} Gruppen",
+        x.len()
+    );
     if VEKTORISIERT && SKALAR_ERZWUNGEN.load(Ordering::Relaxed) {
         SKALAR_GERECHNET.fetch_add(1, Ordering::Relaxed);
         return crate::vierbit::zeile_skalar(codes, gitter, x);
@@ -557,13 +687,26 @@ pub fn vierbit_zeile(codes: &[u8], gitter: &[u8], x: &[i16], hoch: &[i8], tief: 
 /// genau [`vierbit_zeile`] fuer die Eingabe `k`; dieselbe Weiche wie
 /// [`ternaer_zeile_viele`].
 #[inline]
-pub fn vierbit_zeile_viele(codes: &[u8], gitter: &[u8], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [i64]) {
-    assert_eq!(e.len(), aus.len(), "vierbit_zeile_viele: {} Eingaben, {} Ausgaben", e.len(), aus.len());
+pub fn vierbit_zeile_viele(
+    codes: &[u8],
+    gitter: &[u8],
+    e: &[crate::ternaer::Eingabe<'_>],
+    aus: &mut [i64],
+) {
+    assert_eq!(
+        e.len(),
+        aus.len(),
+        "vierbit_zeile_viele: {} Eingaben, {} Ausgaben",
+        e.len(),
+        aus.len()
+    );
     let gruppen = gitter.len() / crate::vierbit::GITTER_JE_GRUPPE;
     let n = gruppen * crate::vierbit::GRUPPE;
     let gemeinsam = VEKTORISIERT
         && !SKALAR_ERZWUNGEN.load(Ordering::Relaxed)
-        && gitter.len().is_multiple_of(crate::vierbit::GITTER_JE_GRUPPE)
+        && gitter
+            .len()
+            .is_multiple_of(crate::vierbit::GITTER_JE_GRUPPE)
         && codes.len() == gruppen * crate::vierbit::BYTES_JE_GRUPPE
         && e.iter().all(|ein| ein.laengen_passen(n, gruppen));
     if gemeinsam && gewaehlt::vierbit_viele(codes, gitter, e, aus) {
@@ -702,7 +845,8 @@ mod zerlegt {
     /// fragt einmal und merkt es sich.
     #[inline]
     pub fn verfuegbar() -> bool {
-        std::arch::is_aarch64_feature_detected!("i8mm") && std::arch::is_aarch64_feature_detected!("dotprod")
+        std::arch::is_aarch64_feature_detected!("i8mm")
+            && std::arch::is_aarch64_feature_detected!("dotprod")
     }
 
     #[inline]
@@ -752,7 +896,12 @@ mod zerlegt {
         while i + 16 <= n {
             let ende = (i + BLOCK).min(n);
             // Zwei Ketten je Teil, damit keine Runde auf die vorige wartet.
-            let (mut h0, mut h1, mut t0, mut t1) = (vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0));
+            let (mut h0, mut h1, mut t0, mut t1) = (
+                vdupq_n_s32(0),
+                vdupq_n_s32(0),
+                vdupq_n_s32(0),
+                vdupq_n_s32(0),
+            );
             while i + 32 <= ende {
                 let w0 = vld1q_s8(pw.add(i));
                 let w1 = vld1q_s8(pw.add(i + 16));
@@ -978,7 +1127,9 @@ mod tests {
     #[test]
     fn der_schalter_erzwingt_die_skalare_fassung_und_aendert_keine_zahl() {
         let w: Vec<i8> = (0..2049).map(|i| ((i * 37) % 255) as u8 as i8).collect();
-        let x: Vec<i16> = (0..2049).map(|i| ((i * 7919) % 65536) as u16 as i16).collect();
+        let x: Vec<i16> = (0..2049)
+            .map(|i| ((i * 7919) % 65536) as u16 as i16)
+            .collect();
         let gewaehlt = dot_i8_i16(&w, &x);
 
         let vorher = erzwungen_skalar_gerechnet();
@@ -991,7 +1142,10 @@ mod tests {
         assert_eq!(erzwungen, gewaehlt);
         assert_eq!(erzwungen, dot_scalar(&w, &x));
         if VEKTORISIERT {
-            assert!(erzwungen_skalar_gerechnet() > vorher, "der Schalter hat nicht gegriffen");
+            assert!(
+                erzwungen_skalar_gerechnet() > vorher,
+                "der Schalter hat nicht gegriffen"
+            );
         }
     }
 
@@ -1010,12 +1164,33 @@ mod tests {
         };
         let raender: [i16; 8] = [i16::MIN, i16::MAX, -1, 0, 255, 256, -256, 128];
         let mut lief = false;
-        for n in [0usize, 1, 15, 16, 17, 31, 32, 33, 100, 4095, 4096, 4097, 8200, 17408] {
-            let w: Vec<i8> = (0..n).map(|i| if i % 97 == 0 { i8::MIN } else { naechste() as i8 }).collect();
-            let xs: Vec<Vec<i16>> = (0..9)
-                .map(|k| (0..n).map(|i| if (i + k) % 13 == 0 { raender[(i + k) % 8] } else { naechste() as i16 }).collect())
+        for n in [
+            0usize, 1, 15, 16, 17, 31, 32, 33, 100, 4095, 4096, 4097, 8200, 17408,
+        ] {
+            let w: Vec<i8> = (0..n)
+                .map(|i| {
+                    if i % 97 == 0 {
+                        i8::MIN
+                    } else {
+                        naechste() as i8
+                    }
+                })
                 .collect();
-            let e: Vec<crate::ternaer::Eingabe<'_>> = xs.iter().map(|x| crate::ternaer::Eingabe::neu(x)).collect();
+            let xs: Vec<Vec<i16>> = (0..9)
+                .map(|k| {
+                    (0..n)
+                        .map(|i| {
+                            if (i + k) % 13 == 0 {
+                                raender[(i + k) % 8]
+                            } else {
+                                naechste() as i16
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            let e: Vec<crate::ternaer::Eingabe<'_>> =
+                xs.iter().map(|x| crate::ternaer::Eingabe::neu(x)).collect();
             for (x, ein) in xs.iter().zip(&e) {
                 let soll = dot_scalar(&w, x);
                 assert_eq!(int8_zeile(&w, ein), soll, "eine Eingabe, n = {n}");
@@ -1028,12 +1203,19 @@ mod tests {
                 let mut aus = vec![0i64; viele];
                 int8_zeile_viele(&w, &e[..viele], &mut aus);
                 for (k, a) in aus.iter().enumerate() {
-                    assert_eq!(*a, dot_scalar(&w, &xs[k]), "{viele} Eingaben, Nummer {k}, n = {n}");
+                    assert_eq!(
+                        *a,
+                        dot_scalar(&w, &xs[k]),
+                        "{viele} Eingaben, Nummer {k}, n = {n}"
+                    );
                 }
             }
         }
         if VEKTORISIERT && cfg!(target_os = "macos") && gewaehlt::int8_zerlegt() {
-            assert!(lief, "der zerlegte Kern lief nicht, obwohl er verfuegbar ist");
+            assert!(
+                lief,
+                "der zerlegte Kern lief nicht, obwohl er verfuegbar ist"
+            );
         }
     }
 
@@ -1072,7 +1254,9 @@ mod tests {
         // Laengen bis ueber die groesste Reduktion des Projekts hinaus
         // (7B: intermediate_size 18944).
         for n in [1usize, 2, 3, 7, 64, 255, 896, 4864, 18944, 20000] {
-            let w: Vec<i8> = (0..n).map(|i| (((i * 37) % 255) as i8).wrapping_sub(127)).collect();
+            let w: Vec<i8> = (0..n)
+                .map(|i| (((i * 37) % 255) as i8).wrapping_sub(127))
+                .collect();
             let x: Vec<i16> = (0..n)
                 .map(|i| (((i * 8191) % 65535) as i32 - 32767) as i16)
                 .collect();
@@ -1082,10 +1266,18 @@ mod tests {
             // Rueckwaerts.
             let rw: Vec<i8> = w.iter().rev().copied().collect();
             let rx: Vec<i16> = x.iter().rev().copied().collect();
-            assert_eq!(dot_scalar(&rw, &rx), vorwaerts, "n={n}: rueckwaerts weicht ab");
+            assert_eq!(
+                dot_scalar(&rw, &rx),
+                vorwaerts,
+                "n={n}: rueckwaerts weicht ab"
+            );
 
             // Baumreduktion, wie auf einer GPU.
-            assert_eq!(dot_baum(&w, &x), vorwaerts, "n={n}: Baumreduktion weicht ab");
+            assert_eq!(
+                dot_baum(&w, &x),
+                vorwaerts,
+                "n={n}: Baumreduktion weicht ab"
+            );
 
             // Blockweise Teilsummen, wie bei Shared-Memory-Reduktion,
             // fuer mehrere Blockgroessen.
@@ -1187,7 +1379,12 @@ mod tests {
     #[test]
     fn der_rand_ueberlebt_jede_leerung() {
         for n in [2047usize, 2048, 2049, 4096, 8192, 65536] {
-            for (a, b) in [(i8::MIN, i16::MIN), (i8::MIN, i16::MAX), (i8::MAX, i16::MIN), (i8::MAX, i16::MAX)] {
+            for (a, b) in [
+                (i8::MIN, i16::MIN),
+                (i8::MIN, i16::MAX),
+                (i8::MAX, i16::MIN),
+                (i8::MAX, i16::MAX),
+            ] {
                 let (w, x) = (vec![a; n], vec![b; n]);
                 assert_eq!(dot_i8_i16(&w, &x), dot_scalar(&w, &x), "n={n} a={a} b={b}");
             }
@@ -1205,7 +1402,11 @@ mod tests {
                 let mut r = Xorshift(seed ^ n as u64);
                 let a: Vec<i16> = (0..n).map(|_| (r.next() % 65536) as i16).collect();
                 let b: Vec<i16> = (0..n).map(|_| (r.next() % 65536) as i16).collect();
-                assert_eq!(dot_i16_i16(&a, &b), dot16_skalar(&a, &b), "n={n} seed={seed}");
+                assert_eq!(
+                    dot_i16_i16(&a, &b),
+                    dot16_skalar(&a, &b),
+                    "n={n} seed={seed}"
+                );
             }
         }
     }
@@ -1216,7 +1417,12 @@ mod tests {
     #[test]
     fn dot16_uebersteht_die_raender() {
         for n in [1usize, 2, 15, 16, 17, 4096, 65536] {
-            for (x, y) in [(i16::MIN, i16::MIN), (i16::MIN, i16::MAX), (i16::MAX, i16::MAX), (i16::MAX, i16::MIN)] {
+            for (x, y) in [
+                (i16::MIN, i16::MIN),
+                (i16::MIN, i16::MAX),
+                (i16::MAX, i16::MAX),
+                (i16::MAX, i16::MIN),
+            ] {
                 let (a, b) = (vec![x; n], vec![y; n]);
                 let erwartet = n as i64 * i64::from(x) * i64::from(y);
                 assert_eq!(dot_i16_i16(&a, &b), erwartet, "n={n} x={x} y={y}");
@@ -1238,7 +1444,10 @@ mod tests {
     /// Wer meldet, fragt die Maschine; bei NEON und AVX2 stimmt beides.
     #[test]
     fn die_maschine_und_die_uebersetzung_passen() {
-        assert!(!laeuft_vektorisiert() || VEKTORISIERT, "es läuft etwas, das nicht übersetzt ist");
+        assert!(
+            !laeuft_vektorisiert() || VEKTORISIERT,
+            "es läuft etwas, das nicht übersetzt ist"
+        );
         if cfg!(all(feature = "cpu-simd", target_arch = "aarch64")) {
             assert!(laeuft_vektorisiert());
         }

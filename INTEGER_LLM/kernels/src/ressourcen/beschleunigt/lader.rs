@@ -73,7 +73,12 @@ impl Bibliothek {
         let mut gruende = Vec::new();
         for name in namen {
             match Self::eine(name) {
-                Ok(griff) => return Ok(Bibliothek { griff, name: name.clone() }),
+                Ok(griff) => {
+                    return Ok(Bibliothek {
+                        griff,
+                        name: name.clone(),
+                    })
+                }
                 Err(grund) => gruende.push(format!("{name}: {}", kurz(&grund))),
             }
         }
@@ -154,7 +159,12 @@ impl Bibliothek {
 /// Architektur, fehlendes Symbol einer Abhaengigkeit) bleibt ganz stehen,
 /// denn genau den braucht, wer auf einer Mietmaschine nachsieht.
 fn kurz(grund: &str) -> String {
-    let fehlt = ["no such file", "No such file", "cannot open shared object file", "Fehler 126"];
+    let fehlt = [
+        "no such file",
+        "No such file",
+        "cannot open shared object file",
+        "Fehler 126",
+    ];
     if fehlt.iter().any(|f| grund.contains(f)) {
         "nicht gefunden".into()
     } else {
@@ -171,7 +181,9 @@ fn letzter_fehler() -> String {
         if p.is_null() {
             "unbekannter Fehler".into()
         } else {
-            CStr::from_ptr(p as *const c_char).to_string_lossy().into_owned()
+            CStr::from_ptr(p as *const c_char)
+                .to_string_lossy()
+                .into_owned()
         }
     }
 }
@@ -203,11 +215,20 @@ mod proben {
     /// Absturz, und jeder Versuch steht in der Meldung.
     #[test]
     fn eine_fehlende_bibliothek_nennt_jeden_versuch() {
-        let f = Bibliothek::oeffnen(&["libgibtesnicht-myl-1.so".into(), "libgibtesnicht-myl-2.so".into()])
-            .map(|b| b.name)
-            .expect_err("eine erfundene Bibliothek liess sich oeffnen");
-        assert!(f.contains("libgibtesnicht-myl-1.so") && f.contains("libgibtesnicht-myl-2.so"), "{f}");
-        assert!(f.contains("nicht gefunden") && f.len() < 200, "zu lang oder ohne Grund: {f}");
+        let f = Bibliothek::oeffnen(&[
+            "libgibtesnicht-myl-1.so".into(),
+            "libgibtesnicht-myl-2.so".into(),
+        ])
+        .map(|b| b.name)
+        .expect_err("eine erfundene Bibliothek liess sich oeffnen");
+        assert!(
+            f.contains("libgibtesnicht-myl-1.so") && f.contains("libgibtesnicht-myl-2.so"),
+            "{f}"
+        );
+        assert!(
+            f.contains("nicht gefunden") && f.len() < 200,
+            "zu lang oder ohne Grund: {f}"
+        );
     }
 
     /// ⚑ **Eine vorhandene Systembibliothek oeffnet sich, und ein
@@ -225,7 +246,8 @@ mod proben {
         let getpid: extern "C" fn() -> i32 = unsafe { b.symbol("getpid") }.expect("getpid fehlt");
         assert_eq!(getpid() as u32, std::process::id());
         // SAFETY: wird nicht aufgerufen.
-        let f = unsafe { b.symbol::<extern "C" fn()>("gibt_es_nicht_myl") }.expect_err("erfundenes Symbol");
+        let f = unsafe { b.symbol::<extern "C" fn()>("gibt_es_nicht_myl") }
+            .expect_err("erfundenes Symbol");
         assert!(f.contains("gibt_es_nicht_myl"), "{f}");
     }
 }

@@ -42,7 +42,7 @@
 //! übersprungen: Sie ist der Maßstab.
 
 use crate::logging::{sha256_hex, Event, RunLog};
-use integer_llm_kernels::ressourcen::{karten, metal};
+use integer_llm_kernels::ressourcen::{beschleunigt, metal};
 use integer_llm_kernels::{dot, linear};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -90,7 +90,7 @@ pub struct Weg {
 ///
 /// ⚑ **Aus dem, was rechnet, nicht aus dem, was übersetzt ist**: Die
 /// Angaben kommen aus `kernels` (`dot::VEKTORISIERT`, `metal::verfuegbar`,
-/// `karten::verfuegbar`). Ein Weg auf einem Kern entfällt, wenn die
+/// `beschleunigt::verfuegbar`). Ein Weg auf einem Kern entfällt, wenn die
 /// Maschine ohnehin nur einen hat; er wäre derselbe wie der auf allen.
 pub fn wege(vektorisiert: bool, gpu: bool, karten: bool, kerne: usize) -> Vec<Weg> {
     let cpu = |name, skalar, ein_kern| Weg { name, skalar, gpu: false, karten: false, ein_kern };
@@ -135,7 +135,7 @@ struct Stand {
 fn einstellen(weg: &Weg) {
     dot::skalar_erzwingen(weg.skalar);
     metal::schwelle_setzen(if weg.gpu { 1 } else { 0 });
-    karten::schwelle_setzen(if weg.karten { 1 } else { 0 });
+    beschleunigt::schwelle_setzen(if weg.karten { 1 } else { 0 });
     linear::kerngrenze_setzen(if weg.ein_kern { 1 } else { 0 });
 }
 
@@ -144,7 +144,7 @@ fn einstellen(weg: &Weg) {
 fn zuruecksetzen(stand: &Stand) {
     dot::skalar_erzwingen(false);
     metal::schwelle_setzen(stand.schwelle);
-    karten::schwelle_setzen(stand.karten_schwelle);
+    beschleunigt::schwelle_setzen(stand.karten_schwelle);
     linear::kerngrenze_setzen(0);
 }
 
@@ -187,16 +187,16 @@ pub fn laufen(log: &mut RunLog, artefakt: &Path) -> bool {
     if let Some(grund) = metal::nicht_verfuegbar_weil() {
         log.note(format!("GPU nicht dabei: {grund}"));
     }
-    let karten = karten::verfuegbar();
-    let mit_karten = karten::uebersetzt_fuer(karten::Hersteller::Nvidia) || karten::uebersetzt_fuer(karten::Hersteller::Amd);
+    let karten = beschleunigt::verfuegbar();
+    let mit_karten = beschleunigt::uebersetzt_fuer(beschleunigt::Hersteller::Nvidia) || beschleunigt::uebersetzt_fuer(beschleunigt::Hersteller::Amd);
     if mit_karten {
-        if let Some(grund) = karten::nicht_verfuegbar_weil() {
+        if let Some(grund) = beschleunigt::nicht_verfuegbar_weil() {
             log.note(format!("Karten nicht dabei: {grund}"));
         }
     }
     let wege = wege(vektorisiert, gpu, karten, kerne);
 
-    let stand = Stand { schwelle: metal::schwelle(), karten_schwelle: karten::schwelle() };
+    let stand = Stand { schwelle: metal::schwelle(), karten_schwelle: beschleunigt::schwelle() };
     let beginn = Instant::now();
     let mut dauern: Vec<(Weg, Duration)> = Vec::new();
     let mut abdruecke: Vec<(Weg, String)> = Vec::new();
@@ -219,14 +219,14 @@ pub fn laufen(log: &mut RunLog, artefakt: &Path) -> bool {
         einstellen(weg);
         let kerne_im_weg = linear::kerngrenze();
         let gpu_vorher = metal::gerechnet();
-        let karten_vorher = karten::gerechnet();
+        let karten_vorher = beschleunigt::gerechnet();
         let skalar_vorher = dot::erzwungen_skalar_gerechnet();
         let t0 = Instant::now();
         let (_, abdruck) =
             integer_llm_runtime::generate::dekodieren_mit_digest(&modell, &ids, SCHRITTE, 0, true);
         let dauer = t0.elapsed();
         let gpu_buendel = metal::gerechnet() - gpu_vorher;
-        let karten_buendel = karten::gerechnet() - karten_vorher;
+        let karten_buendel = beschleunigt::gerechnet() - karten_vorher;
         let skalar_gerechnet = dot::erzwungen_skalar_gerechnet() - skalar_vorher;
         zuruecksetzen(&stand);
 

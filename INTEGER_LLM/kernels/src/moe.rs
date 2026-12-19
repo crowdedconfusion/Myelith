@@ -129,7 +129,10 @@ pub fn route_top_k(
     let n = router_logits.len();
     let k = k.min(n);
     if k == 0 {
-        return Routing { experten: Vec::new(), gewichte: Vec::new() };
+        return Routing {
+            experten: Vec::new(),
+            gewichte: Vec::new(),
+        };
     }
 
     let experten = waehle_top_k(router_logits, k);
@@ -137,8 +140,10 @@ pub fn route_top_k(
     let gewichte = if normieren {
         // Softmax über nur die Gewählten: mathematisch identisch zur
         // Neunormierung des vollen Softmax, siehe Modulkopf.
-        let gewaehlte: Vec<i32> =
-            experten.iter().map(|e| router_logits[*e as usize]).collect();
+        let gewaehlte: Vec<i32> = experten
+            .iter()
+            .map(|e| router_logits[*e as usize])
+            .collect();
         let mut w = softmax_int(&gewaehlte, exp_lut, lut_shift, gewicht_frac_bits);
         // ⚑ **Boden vor Summenkorrektur.** Der Boden hebt an, die
         // Korrektur nimmt den Überschuss vom grössten wieder weg; so
@@ -148,10 +153,7 @@ pub fn route_top_k(
         // rutschen.
         boden_setzen(&mut w);
         korrigiere_summe(&mut w, gewicht_frac_bits);
-        debug_assert!(
-            w.iter().all(|g| *g >= 1),
-            "der Boden haelt nicht: {w:?}"
-        );
+        debug_assert!(w.iter().all(|g| *g >= 1), "der Boden haelt nicht: {w:?}");
         w
     } else {
         let alle = softmax_int(router_logits, exp_lut, lut_shift, gewicht_frac_bits);
@@ -327,11 +329,7 @@ pub fn randgleichstaende(router_logits: &[i32], k: usize) -> usize {
 ///
 /// Akkumuliert in i64. Bei k = 8, Ausgaben bis 2^15 und Gewichten bis
 /// 2^15 liegt das Zwischenergebnis bei 2^33 und spränge aus i32.
-pub fn mische_experten(
-    ausgaben: &[Vec<i16>],
-    gewichte: &[i32],
-    gewicht_frac_bits: u8,
-) -> Vec<i16> {
+pub fn mische_experten(ausgaben: &[Vec<i16>], gewichte: &[i32], gewicht_frac_bits: u8) -> Vec<i16> {
     debug_assert_eq!(
         ausgaben.len(),
         gewichte.len(),
@@ -571,10 +569,9 @@ mod tests {
     /// ohne Gleitkomma auskommt, muss die Ausnahme gar nicht erst
     /// beanspruchen.
     pub(super) const EXP_LUT: [i16; 65] = [
-        256, 240, 226, 212, 199, 187, 176, 165, 155, 146, 137, 129, 121, 114,
-        107, 100, 94, 88, 83, 78, 73, 69, 65, 61, 57, 54, 50, 47, 44, 42, 39,
-        37, 35, 33, 31, 29, 27, 25, 24, 22, 21, 20, 19, 17, 16, 15, 14, 14, 13,
-        12, 11, 11, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5,
+        256, 240, 226, 212, 199, 187, 176, 165, 155, 146, 137, 129, 121, 114, 107, 100, 94, 88, 83,
+        78, 73, 69, 65, 61, 57, 54, 50, 47, 44, 42, 39, 37, 35, 33, 31, 29, 27, 25, 24, 22, 21, 20,
+        19, 17, 16, 15, 14, 14, 13, 12, 11, 11, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5,
     ];
     const FRAC: u8 = 8;
 
@@ -610,11 +607,16 @@ mod tests {
     #[test]
     fn mit_boden_bleibt_der_routergradient_von_null_verschieden() {
         let r = route(&[0, -70], 2, true);
-        assert_eq!(r.gewichte, vec![(1 << FRAC) - 1, 1], "der Boden greift nicht: {r:?}");
+        assert_eq!(
+            r.gewichte,
+            vec![(1 << FRAC) - 1, 1],
+            "der Boden greift nicht: {r:?}"
+        );
 
         let g = vec![1000i32, -700, 400];
         let ausgaben = vec![vec![5i16, -3, 2], vec![-4i16, 6, -1]];
-        let gr = crate::backward::moe_backward(&g, &r.experten, &r.gewichte, &ausgaben, 2, FRAC, 8, 6);
+        let gr =
+            crate::backward::moe_backward(&g, &r.experten, &r.gewichte, &ausgaben, 2, FRAC, 8, 6);
         assert!(
             gr.logits.iter().any(|v| *v != 0),
             "der Gradient ist trotz Boden ueberall null: {:?}",
@@ -629,7 +631,10 @@ mod tests {
             let r = route(&[0, -abstand, -2 * abstand, -3 * abstand], 4, true);
             let summe: i32 = r.gewichte.iter().sum();
             assert_eq!(summe, 1 << FRAC, "Abstand {abstand}: Summe {summe}, {r:?}");
-            assert!(r.gewichte.iter().all(|g| *g >= 1), "Abstand {abstand}: {r:?}");
+            assert!(
+                r.gewichte.iter().all(|g| *g >= 1),
+                "Abstand {abstand}: {r:?}"
+            );
             assert!(
                 r.gewichte.iter().all(|g| *g < 1 << FRAC),
                 "Abstand {abstand}: einer traegt alles, {r:?}"
@@ -672,7 +677,11 @@ mod tests {
 
         let vorher = route(&logits, k, true);
         let y_vorher = mische_experten(
-            &vorher.experten.iter().map(|e| ausgaben[*e as usize].clone()).collect::<Vec<_>>(),
+            &vorher
+                .experten
+                .iter()
+                .map(|e| ausgaben[*e as usize].clone())
+                .collect::<Vec<_>>(),
             &vorher.gewichte,
             FRAC,
         );
@@ -684,15 +693,28 @@ mod tests {
 
         let nachher = route(&logits, k, true);
         let y_nachher = mische_experten(
-            &nachher.experten.iter().map(|e| ausgaben2[*e as usize].clone()).collect::<Vec<_>>(),
+            &nachher
+                .experten
+                .iter()
+                .map(|e| ausgaben2[*e as usize].clone())
+                .collect::<Vec<_>>(),
             &nachher.gewichte,
             FRAC,
         );
 
-        assert_eq!(vorher.experten, nachher.experten, "die Wahl hat sich geaendert");
-        assert_eq!(vorher.gewichte, nachher.gewichte, "die Gewichte haben sich geaendert");
+        assert_eq!(
+            vorher.experten, nachher.experten,
+            "die Wahl hat sich geaendert"
+        );
+        assert_eq!(
+            vorher.gewichte, nachher.gewichte,
+            "die Gewichte haben sich geaendert"
+        );
         assert_eq!(y_vorher, y_nachher, "die Ausgabe hat sich geaendert");
-        assert!(!nachher.experten.contains(&(neu as u16)), "der Neue wurde gewaehlt");
+        assert!(
+            !nachher.experten.contains(&(neu as u16)),
+            "der Neue wurde gewaehlt"
+        );
     }
 
     /// ⚑ **Der Nachweis, der Punkt 5.3 schließt: Die Wacht holt den
@@ -766,14 +788,20 @@ mod tests {
     fn ohne_hunger_und_bei_hunger_aller_ist_der_schub_null() {
         let mut satt = Expertenwacht::neu(4, 2);
         satt.segment(&[0, 1, 2, 3]);
-        assert!(satt.schub(5).iter().all(|x| *x == 0), "ohne Hunger geschoben");
+        assert!(
+            satt.schub(5).iter().all(|x| *x == 0),
+            "ohne Hunger geschoben"
+        );
 
         let mut alle = Expertenwacht::neu(4, 2);
         for _ in 0..10 {
             alle.segment(&[]);
         }
         assert_eq!(alle.hungernde(), 4, "es hungern nicht alle");
-        assert!(alle.schub(5).iter().all(|x| *x == 0), "bei Hunger aller geschoben");
+        assert!(
+            alle.schub(5).iter().all(|x| *x == 0),
+            "bei Hunger aller geschoben"
+        );
     }
 
     /// Die Wacht zählt über die Segmentfolge, nicht über einen Batch:
@@ -887,8 +915,7 @@ mod tests {
 
         let alle = softmax_int(&logits, &EXP_LUT, 0, FRAC);
         let gewaehlt = waehle_top_k(&logits, k);
-        let teilsumme: i64 =
-            gewaehlt.iter().map(|e| alle[*e as usize] as i64).sum();
+        let teilsumme: i64 = gewaehlt.iter().map(|e| alle[*e as usize] as i64).sum();
         let ueber_alle: Vec<i64> = gewaehlt
             .iter()
             .map(|e| (alle[*e as usize] as i64 * (1i64 << FRAC)) / teilsumme)
@@ -920,8 +947,7 @@ mod tests {
             "über die Logits ist die Auswahl eindeutig"
         );
 
-        let wahrscheinlichkeiten: Vec<i32> =
-            softmax_int(&logits, &EXP_LUT, 0, FRAC);
+        let wahrscheinlichkeiten: Vec<i32> = softmax_int(&logits, &EXP_LUT, 0, FRAC);
         assert!(
             randgleichstaende(&wahrscheinlichkeiten, 2) > 0,
             "über die Wahrscheinlichkeiten hängt die Auswahl am Tie-Break"

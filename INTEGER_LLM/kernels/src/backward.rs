@@ -75,8 +75,14 @@ pub type Grad = i32;
 /// dass acht genügen, aber die Aussage gilt für ein Modell und eine
 /// Lernrate.
 pub fn quantisiere_block(g: &[Grad], blockgroesse: usize, bits: u8) -> (Vec<i8>, Vec<u8>) {
-    assert!(blockgroesse > 0, "quantisiere_block: Blockgroesse muss > 0 sein");
-    assert!((2..=8).contains(&bits), "quantisiere_block: bits ausserhalb 2..=8");
+    assert!(
+        blockgroesse > 0,
+        "quantisiere_block: Blockgroesse muss > 0 sein"
+    );
+    assert!(
+        (2..=8).contains(&bits),
+        "quantisiere_block: bits ausserhalb 2..=8"
+    );
     let qmax = (1i64 << (bits - 1)) - 1;
 
     let mut werte = Vec::with_capacity(g.len());
@@ -154,9 +160,21 @@ pub fn linear_backward(
     gx_frac: u8,
 ) -> (Vec<Grad>, Vec<i64>) {
     let out_features = g.len();
-    assert_eq!(w.len(), out_features * in_features, "linear_backward: W passt nicht zu g");
-    assert_eq!(w_shifts.len(), out_features, "linear_backward: eine Skala je Ausgabezeile");
-    assert_eq!(x.len(), in_features, "linear_backward: x passt nicht zu in_features");
+    assert_eq!(
+        w.len(),
+        out_features * in_features,
+        "linear_backward: W passt nicht zu g"
+    );
+    assert_eq!(
+        w_shifts.len(),
+        out_features,
+        "linear_backward: eine Skala je Ausgabezeile"
+    );
+    assert_eq!(
+        x.len(),
+        in_features,
+        "linear_backward: x passt nicht zu in_features"
+    );
 
     // dL/dx: über die Ausgaben summieren.
     //
@@ -209,10 +227,26 @@ pub fn linear_backward_summierend(
     summe: &mut [i64],
 ) -> Vec<Grad> {
     let out_features = g.len();
-    assert_eq!(w.len(), out_features * in_features, "linear_backward_summierend: W passt nicht zu g");
-    assert_eq!(w_shifts.len(), out_features, "linear_backward_summierend: eine Skala je Ausgabezeile");
-    assert_eq!(x.len(), in_features, "linear_backward_summierend: x passt nicht zu in_features");
-    assert_eq!(summe.len(), out_features * in_features, "linear_backward_summierend: Summe passt nicht");
+    assert_eq!(
+        w.len(),
+        out_features * in_features,
+        "linear_backward_summierend: W passt nicht zu g"
+    );
+    assert_eq!(
+        w_shifts.len(),
+        out_features,
+        "linear_backward_summierend: eine Skala je Ausgabezeile"
+    );
+    assert_eq!(
+        x.len(),
+        in_features,
+        "linear_backward_summierend: x passt nicht zu in_features"
+    );
+    assert_eq!(
+        summe.len(),
+        out_features * in_features,
+        "linear_backward_summierend: Summe passt nicht"
+    );
     let gx = gx_verteilt(g, w, in_features, w_shifts, g_frac, gx_frac);
     zeilen_verteilt(summe, in_features, |i, zeile| {
         let gi = i64::from(g[i]);
@@ -239,9 +273,21 @@ pub fn linear_backward_begrenzt(
     gx_frac: u8,
 ) -> (Vec<Grad>, Vec<Grad>) {
     let out_features = g.len();
-    assert_eq!(w.len(), out_features * in_features, "linear_backward_begrenzt: W passt nicht zu g");
-    assert_eq!(w_shifts.len(), out_features, "linear_backward_begrenzt: eine Skala je Ausgabezeile");
-    assert_eq!(x.len(), in_features, "linear_backward_begrenzt: x passt nicht zu in_features");
+    assert_eq!(
+        w.len(),
+        out_features * in_features,
+        "linear_backward_begrenzt: W passt nicht zu g"
+    );
+    assert_eq!(
+        w_shifts.len(),
+        out_features,
+        "linear_backward_begrenzt: eine Skala je Ausgabezeile"
+    );
+    assert_eq!(
+        x.len(),
+        in_features,
+        "linear_backward_begrenzt: x passt nicht zu in_features"
+    );
     let gx = gx_verteilt(g, w, in_features, w_shifts, g_frac, gx_frac);
     let mut gw = vec![0 as Grad; out_features * in_features];
     zeilen_verteilt(&mut gw, in_features, |i, zeile| {
@@ -269,8 +315,16 @@ pub fn linear_backward_eingang(
     g_frac: u8,
     gx_frac: u8,
 ) -> Vec<Grad> {
-    assert_eq!(w.len(), g.len() * in_features, "linear_backward_eingang: W passt nicht zu g");
-    assert_eq!(w_shifts.len(), g.len(), "linear_backward_eingang: eine Skala je Ausgabezeile");
+    assert_eq!(
+        w.len(),
+        g.len() * in_features,
+        "linear_backward_eingang: W passt nicht zu g"
+    );
+    assert_eq!(
+        w_shifts.len(),
+        g.len(),
+        "linear_backward_eingang: eine Skala je Ausgabezeile"
+    );
     gx_verteilt(g, w, in_features, w_shifts, g_frac, gx_frac)
 }
 
@@ -281,7 +335,11 @@ pub fn linear_backward_eingang(
 /// neue `i16`-Felder zurueck, hier wird in vorhandene `i64`- und
 /// `i32`-Felder geschrieben. Der Start kostet rund 0,1 ms (gemessen in
 /// `linear.rs`) gegen Matrizen von Millionen Werten.
-pub(crate) fn zeilen_verteilt<T: Send>(ziel: &mut [T], breite: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+pub(crate) fn zeilen_verteilt<T: Send>(
+    ziel: &mut [T],
+    breite: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
     let zeilen = ziel.len().checked_div(breite).unwrap_or(0);
     let faeden = crate::linear::kerngrenze();
     if ziel.len() < (1 << 18) || faeden < 2 || zeilen < 2 {
@@ -304,9 +362,19 @@ pub(crate) fn zeilen_verteilt<T: Send>(ziel: &mut [T], breite: usize, f: impl Fn
 }
 
 /// `dL/dx` einer linearen Schicht, verteilt ueber Spaltenbloecke.
-fn gx_verteilt(g: &[Grad], w: &[i8], in_features: usize, w_shifts: &[u8], g_frac: u8, gx_frac: u8) -> Vec<Grad> {
+fn gx_verteilt(
+    g: &[Grad],
+    w: &[i8],
+    in_features: usize,
+    w_shifts: &[u8],
+    g_frac: u8,
+    gx_frac: u8,
+) -> Vec<Grad> {
     let out_features = g.len();
-    let ref_shift = *w_shifts.iter().max().expect("linear_backward: w_shifts ist leer");
+    let ref_shift = *w_shifts
+        .iter()
+        .max()
+        .expect("linear_backward: w_shifts ist leer");
 
     // ⚑ **Verteilt und in i64, seit dem 2026-09-28.** Bis hierher lief
     //   diese Funktion auf einem Kern und rechnete jedes Produkt in i128.
@@ -323,12 +391,26 @@ fn gx_verteilt(g: &[Grad], w: &[i8], in_features: usize, w_shifts: &[u8], g_frac
     //   Laufzeitfrage.
     let faeden = crate::linear::kerngrenze();
     let arbeit = out_features.saturating_mul(in_features);
-    let bloecke = if arbeit < (1 << 18) { 1 } else { (2 * faeden).min(in_features).max(1) };
+    let bloecke = if arbeit < (1 << 18) {
+        1
+    } else {
+        (2 * faeden).min(in_features).max(1)
+    };
     let breite = in_features.div_ceil(bloecke);
     let teile: Vec<Vec<Grad>> = crate::fadenpool::verteilen(bloecke, faeden, |b| {
         let anfang = (b * breite).min(in_features);
         let ende = ((b + 1) * breite).min(in_features);
-        gx_spalten(g, w, in_features, w_shifts, ref_shift, anfang, ende, g_frac, gx_frac)
+        gx_spalten(
+            g,
+            w,
+            in_features,
+            w_shifts,
+            ref_shift,
+            anfang,
+            ende,
+            g_frac,
+            gx_frac,
+        )
     });
     teile.concat()
 }
@@ -402,7 +484,11 @@ fn gx_spalten(
 /// werden. Die Summe selbst ist eine exakte i64-Addition und damit
 /// ohnehin ordnungsfrei.
 pub fn softmax_backward(g: &[Grad], p: &[Grad], frac_bits: u8) -> Vec<Grad> {
-    assert_eq!(g.len(), p.len(), "softmax_backward: g und p muessen gleich lang sein");
+    assert_eq!(
+        g.len(),
+        p.len(),
+        "softmax_backward: g und p muessen gleich lang sein"
+    );
 
     let mut summe: i64 = 0;
     for (gi, pi) in g.iter().zip(p.iter()) {
@@ -553,7 +639,12 @@ pub fn moe_backward(
         .iter()
         .map(|w| {
             g.iter()
-                .map(|gi| clamp_i32(rshift_round_i64((*gi as i64) * (*w as i64), gewicht_frac_bits)))
+                .map(|gi| {
+                    clamp_i32(rshift_round_i64(
+                        (*gi as i64) * (*w as i64),
+                        gewicht_frac_bits,
+                    ))
+                })
                 .collect()
         })
         .collect();
@@ -583,7 +674,10 @@ pub fn moe_backward(
     let mut logits = vec![0 as Grad; anzahl_experten];
     for (e, d) in experten.iter().zip(d_gewaehlte.iter()) {
         let i = *e as usize;
-        assert!(i < anzahl_experten, "moe_backward: Expertenindex ausserhalb");
+        assert!(
+            i < anzahl_experten,
+            "moe_backward: Expertenindex ausserhalb"
+        );
         logits[i] = *d;
     }
 
@@ -720,7 +814,11 @@ pub fn silu_backward(
     g_frac: u8,
     out_frac: u8,
 ) -> Vec<Grad> {
-    assert_eq!(g.len(), x.len(), "silu_backward: g und x muessen gleich lang sein");
+    assert_eq!(
+        g.len(),
+        x.len(),
+        "silu_backward: g und x muessen gleich lang sein"
+    );
     g.iter()
         .zip(x.iter())
         .map(|(gi, xi)| {
@@ -762,7 +860,9 @@ pub fn silu_ableitung_nachschlagen(x: i32, grad_lut: &[i16], offset: i16, grad_f
     } else if x < unten {
         0
     } else {
-        i64::from(crate::integer_math::lut_lookup(x as i16, grad_lut, 0, offset))
+        i64::from(crate::integer_math::lut_lookup(
+            x as i16, grad_lut, 0, offset,
+        ))
     }
 }
 
@@ -968,7 +1068,12 @@ pub fn qk_norm_heads_backward(
     let x_shifts = vec![x_frac; head_dim];
     let mut aus = Vec::with_capacity(g_heads.len());
     for ((g, x), spur) in g_heads.iter().zip(heads_ein).zip(spuren) {
-        let crate::rmsnorm::Rmsnormspur::Wert { r, norm_frac, ref_shift } = *spur else {
+        let crate::rmsnorm::Rmsnormspur::Wert {
+            r,
+            norm_frac,
+            ref_shift,
+        } = *spur
+        else {
             // ⚑ **Ein Kopf, der durchweg null war, hat kein `r`.** Die
             // Ausgabe hing von keinem Eingang ab, also ist der Gradient
             // null. Ein `r` von null einzusetzen saehe aus wie ein
@@ -982,7 +1087,14 @@ pub fn qk_norm_heads_backward(
             &x_shifts,
             gamma,
             gamma_shifts,
-            Normskalen { r, norm_frac, ref_shift, inv_n_q20, g_frac, gx_frac },
+            Normskalen {
+                r,
+                norm_frac,
+                ref_shift,
+                inv_n_q20,
+                g_frac,
+                gx_frac,
+            },
         );
         aus.push(gx);
     }
@@ -998,10 +1110,22 @@ pub fn rmsnorm_backward(
     s: Normskalen,
 ) -> (Vec<Grad>, Vec<i64>) {
     let n = x.len();
-    assert_eq!(g.len(), n, "rmsnorm_backward: g und x muessen gleich lang sein");
+    assert_eq!(
+        g.len(),
+        n,
+        "rmsnorm_backward: g und x muessen gleich lang sein"
+    );
     assert_eq!(gamma.len(), n, "rmsnorm_backward: gamma passt nicht");
-    assert_eq!(gamma_shifts.len(), n, "rmsnorm_backward: ein Shift je Gamma");
-    assert_eq!(x_shifts.len(), n, "rmsnorm_backward: ein Shift je Eingangskanal (Fund 20)");
+    assert_eq!(
+        gamma_shifts.len(),
+        n,
+        "rmsnorm_backward: ein Shift je Gamma"
+    );
+    assert_eq!(
+        x_shifts.len(),
+        n,
+        "rmsnorm_backward: ein Shift je Eingangskanal (Fund 20)"
+    );
 
     let r = i128::from(s.r);
     // Die Bruchstellen von `r` gegenueber dem **realen** Wert.
@@ -1059,8 +1183,8 @@ pub fn rmsnorm_backward(
         );
         // Zweiter Term: (r³ · x_j^real / n) · Σ
         let mit_x = verschiebe_i128(r3f * i128::from(x[j]), i32::from(x_shifts[j]));
-        let mit_n = ((mit_x * i128::from(s.inv_n_q20)) >> 20)
-            .clamp(i64::MIN as i128, i64::MAX as i128);
+        let mit_n =
+            ((mit_x * i128::from(s.inv_n_q20)) >> 20).clamp(i64::MIN as i128, i64::MAX as i128);
         let t2 = verschiebe_i128(mit_n * summe_fein, rf + 2 * SCHUTZ_BITS);
         let roh = (t1 - t2).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         gx.push(clamp_i32(rescale_i64(roh, s.g_frac, s.gx_frac)));
@@ -1105,7 +1229,11 @@ pub fn rmsnorm_backward(
 /// Rechnung ist die bisherige.
 pub fn rope_backward(g: &[Grad], cos_row: &[i16], sin_row: &[i16], frac_bits: u8) -> Vec<Grad> {
     let half = cos_row.len();
-    assert_eq!(sin_row.len(), half, "rope_backward: cos_row und sin_row verschieden lang");
+    assert_eq!(
+        sin_row.len(),
+        half,
+        "rope_backward: cos_row und sin_row verschieden lang"
+    );
     assert!(
         2 * half <= g.len(),
         "rope_backward: die Tabelle ist breiter als der Kopfvektor ({} gegen {})",
@@ -1238,7 +1366,11 @@ pub fn attention_backward(
     let head_dim = q.len();
     assert_eq!(v.len(), kv_len, "attention_backward: k und v ungleich lang");
     assert_eq!(p.len(), kv_len, "attention_backward: p passt nicht zu k");
-    assert_eq!(mask.len(), kv_len, "attention_backward: mask passt nicht zu k");
+    assert_eq!(
+        mask.len(),
+        kv_len,
+        "attention_backward: mask passt nicht zu k"
+    );
     assert_eq!(g.len(), head_dim, "attention_backward: g passt nicht zu q");
 
     // dL/dv_j = g · p_j, und dL/dp_j = Σ_d g_d · v_j[d].
@@ -1304,8 +1436,7 @@ pub fn attention_backward(
         .into_iter()
         .map(|a| {
             let mit = a * (s.score_mult as i128);
-            let geschoben =
-                crate::fixed_point::rshift_round_i128(mit, gq_shift as u32);
+            let geschoben = crate::fixed_point::rshift_round_i128(mit, gq_shift as u32);
             clamp_i32(geschoben.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
         })
         .collect();
@@ -1412,8 +1543,15 @@ pub fn embedding_backward_akkumulieren(
     g: &[Grad],
 ) {
     let hidden = g.len();
-    assert_eq!(ziel.len(), vocab_size * hidden, "embedding_backward: Zielgröße passt nicht");
-    assert!(token_id < vocab_size, "embedding_backward: token_id außerhalb des Vokabulars");
+    assert_eq!(
+        ziel.len(),
+        vocab_size * hidden,
+        "embedding_backward: Zielgröße passt nicht"
+    );
+    assert!(
+        token_id < vocab_size,
+        "embedding_backward: token_id außerhalb des Vokabulars"
+    );
     let start = token_id * hidden;
     for (d, gd) in g.iter().enumerate() {
         ziel[start + d] += *gd as i64;
@@ -1482,7 +1620,9 @@ mod tests {
         let gamma_shifts = vec![6u8; hd];
         let inv_n = crate::rmsnorm::inv_n_q20(hd);
 
-        let ein: Vec<i16> = (0..hd).map(|i| ((i as i32 * 37) % 511 - 255) as i16).collect();
+        let ein: Vec<i16> = (0..hd)
+            .map(|i| ((i as i32 * 37) % 511 - 255) as i16)
+            .collect();
         // Eine Zielrichtung, gegen die die Ableitung gemessen wird.
         let ziel: Vec<i32> = (0..hd).map(|i| ((i as i32 * 13) % 29) - 14).collect();
 
@@ -1490,15 +1630,33 @@ mod tests {
         let vorwaerts = |x: &[i16]| -> f64 {
             let mut kopf = vec![x.to_vec()];
             crate::rmsnorm::qk_norm_heads(
-                &mut kopf, x_frac, &gamma, &gamma_shifts, &lut, lut_shift, lut_frac, out_frac,
+                &mut kopf,
+                x_frac,
+                &gamma,
+                &gamma_shifts,
+                &lut,
+                lut_shift,
+                lut_frac,
+                out_frac,
             );
-            kopf[0].iter().zip(&ziel).map(|(a, b)| *a as f64 * *b as f64).sum()
+            kopf[0]
+                .iter()
+                .zip(&ziel)
+                .map(|(a, b)| *a as f64 * *b as f64)
+                .sum()
         };
 
         // Und derselbe Kernel mit Spur, dann rueckwaerts.
         let mut kopf = vec![ein.clone()];
         let spuren = crate::rmsnorm::qk_norm_heads_mit_spur(
-            &mut kopf, x_frac, &gamma, &gamma_shifts, &lut, lut_shift, lut_frac, out_frac,
+            &mut kopf,
+            x_frac,
+            &gamma,
+            &gamma_shifts,
+            &lut,
+            lut_shift,
+            lut_frac,
+            out_frac,
         );
         let g_heads: Vec<Vec<Grad>> = vec![ziel.clone()];
         // ⚑ Beide Skalen auf null: Dann ist der Rueckgabewert
@@ -1536,7 +1694,10 @@ mod tests {
                 "Stelle {j}: {mein} gegen numerisch {num}, Verhaeltnis {q:.2}"
             );
         }
-        assert!(geprueft >= hd / 2, "nur {geprueft} Stellen hatten eine messbare Ableitung");
+        assert!(
+            geprueft >= hd / 2,
+            "nur {geprueft} Stellen hatten eine messbare Ableitung"
+        );
     }
 
     /// ⚑ **Ein Kopf aus lauter Nullen gibt einen Nullgradienten**, und
@@ -1777,7 +1938,10 @@ mod tests {
             let mut ausgaben = gewaehlt.clone();
             ausgaben[0] = a0.to_vec();
             let y = crate::moe::mische_experten(&ausgaben, &gewichte, frac);
-            y.iter().zip(c.iter()).map(|(a, b)| *a as f64 * *b as f64).sum()
+            y.iter()
+                .zip(c.iter())
+                .map(|(a, b)| *a as f64 * *b as f64)
+                .sum()
         };
 
         for (j, gj) in grad.je_ausgabe[0].iter().enumerate() {
@@ -1933,7 +2097,10 @@ mod tests {
     fn der_ganzzahlpfad_saettigt_frueher_als_gleitkomma() {
         // In nats: (frac + 1) · ln2 für den Ganzzahlpfad.
         let nats = |frac: u8| (frac as f64 + 1.0) * std::f64::consts::LN_2;
-        assert!((nats(14) - 10.4).abs() < 0.1, "prob_frac_bits 14 liegt bei 10,4 nats");
+        assert!(
+            (nats(14) - 10.4).abs() < 0.1,
+            "prob_frac_bits 14 liegt bei 10,4 nats"
+        );
 
         // f32 verliert das kleinere Gewicht erst, wenn es unter die
         // kleinste subnormale Zahl faellt.
@@ -1990,7 +2157,11 @@ mod tests {
         let (logits, alle, n, k, frac) = gemisch();
         let (experten, _, gewaehlt, _) = vorwaerts(&logits, &alle, k, frac);
         let gewichte = gewichte_ohne_boden(&logits, &experten, frac);
-        assert_eq!(gewichte, vec![1 << frac, 0], "der Aufbau saettigt nicht mehr");
+        assert_eq!(
+            gewichte,
+            vec![1 << frac, 0],
+            "der Aufbau saettigt nicht mehr"
+        );
 
         let g: Vec<Grad> = vec![7, -3, 11];
         let ueber_softmax = moe_backward(&g, &experten, &gewichte, &gewaehlt, n, frac, 6, 6);
@@ -2007,8 +2178,14 @@ mod tests {
         );
         // Und sie zeigt in die richtige Richtung: Der Verlierer wird
         // hochgeschoben, der Gewinner heruntergezogen.
-        assert!(strafe[experten[1] as usize] > 0, "der Verlierer wird nicht hochgeschoben");
-        assert!(strafe[experten[0] as usize] < 0, "der Gewinner wird nicht heruntergezogen");
+        assert!(
+            strafe[experten[1] as usize] > 0,
+            "der Verlierer wird nicht hochgeschoben"
+        );
+        assert!(
+            strafe[experten[0] as usize] < 0,
+            "der Gewinner wird nicht heruntergezogen"
+        );
     }
 
     /// ⚑ **Der Ausstieg aus dem absorbierenden Zustand, als Lauf.**
@@ -2116,7 +2293,9 @@ mod tests {
         let in_f = 8usize;
         let out_f = 4usize;
         let x: Vec<i16> = (0..in_f).map(|i| (i as i16 * 37 - 100) * 8).collect();
-        let w: Vec<i8> = (0..in_f * out_f).map(|i| (((i * 13) % 97) as i32 - 48) as i8).collect();
+        let w: Vec<i8> = (0..in_f * out_f)
+            .map(|i| (((i * 13) % 97) as i32 - 48) as i8)
+            .collect();
         let shifts = vec![4u8; out_f];
         let (act_frac, out_frac) = (6u8, 6u8);
 
@@ -2124,7 +2303,10 @@ mod tests {
         let c: Vec<Grad> = vec![3, -5, 2, 7];
         let verlust = |xx: &[i16]| -> f64 {
             let y = crate::linear::linear_w8a16(xx, &w, in_f, &shifts, act_frac, out_frac);
-            y.iter().zip(c.iter()).map(|(a, b)| *a as f64 * *b as f64).sum()
+            y.iter()
+                .zip(c.iter())
+                .map(|(a, b)| *a as f64 * *b as f64)
+                .sum()
         };
 
         let (gx, gw) = linear_backward(&c, &x, &w, in_f, &shifts, out_frac, out_frac);
@@ -2168,7 +2350,10 @@ mod tests {
 
         let verlust = |zz: &[i32]| -> f64 {
             let p = crate::softmax::softmax_int(zz, &lut, 8, frac);
-            p.iter().zip(c.iter()).map(|(a, b)| *a as f64 * *b as f64).sum()
+            p.iter()
+                .zip(c.iter())
+                .map(|(a, b)| *a as f64 * *b as f64)
+                .sum()
         };
 
         let p = crate::softmax::softmax_int(&logits, &lut, 8, frac);
@@ -2231,19 +2416,32 @@ mod tests {
         let inv_n = ((1i64 << 20) as f64 / n as f64).round() as i64;
 
         let (gx, ggamma) = rmsnorm_backward(
-            &g, &x, &vec![0u8; n], &gamma, &gshifts,
-            Normskalen { r: 1 << 12, norm_frac: 12, ref_shift: 0, inv_n_q20: inv_n, g_frac: 8, gx_frac: 8 },
+            &g,
+            &x,
+            &vec![0u8; n],
+            &gamma,
+            &gshifts,
+            Normskalen {
+                r: 1 << 12,
+                norm_frac: 12,
+                ref_shift: 0,
+                inv_n_q20: inv_n,
+                g_frac: 8,
+                gx_frac: 8,
+            },
         );
         assert_eq!(gx.len(), n);
         assert_eq!(ggamma.len(), n);
 
         // Ohne den zweiten Term wäre dL/dx exakt proportional zu g.
         // Mit ihm ist es das nicht, und genau das ist zu zeigen.
-        let proportional = gx
-            .iter()
-            .zip(g.iter())
-            .all(|(a, b)| *b == 0 || (*a as f64 / *b as f64 - gx[0] as f64 / g[0] as f64).abs() < 1e-9);
-        assert!(!proportional, "der Normierungsterm fehlt: dL/dx ist proportional zu g");
+        let proportional = gx.iter().zip(g.iter()).all(|(a, b)| {
+            *b == 0 || (*a as f64 / *b as f64 - gx[0] as f64 / g[0] as f64).abs() < 1e-9
+        });
+        assert!(
+            !proportional,
+            "der Normierungsterm fehlt: dL/dx ist proportional zu g"
+        );
     }
 
     /// Ein Nullgradient darf nichts erzeugen. Klingt banal, fängt aber
@@ -2256,8 +2454,19 @@ mod tests {
         let gshifts = vec![5u8; n];
         let inv_n = ((1i64 << 20) as f64 / n as f64).round() as i64;
         let (gx, gg) = rmsnorm_backward(
-            &vec![0; n], &x, &vec![0u8; n], &gamma, &gshifts,
-            Normskalen { r: 1 << 12, norm_frac: 12, ref_shift: 0, inv_n_q20: inv_n, g_frac: 8, gx_frac: 8 },
+            &vec![0; n],
+            &x,
+            &vec![0u8; n],
+            &gamma,
+            &gshifts,
+            Normskalen {
+                r: 1 << 12,
+                norm_frac: 12,
+                ref_shift: 0,
+                inv_n_q20: inv_n,
+                g_frac: 8,
+                gx_frac: 8,
+            },
         );
         assert!(gx.iter().all(|v| *v == 0), "{gx:?}");
         assert!(gg.iter().all(|v| *v == 0), "{gg:?}");
@@ -2291,7 +2500,13 @@ mod tests {
         const N: usize = 8;
         const OUT: u8 = 13;
         let lut: Vec<i16> = (0..4096)
-            .map(|x| if x == 0 { 256 } else { (4096.0 / (x as f64).sqrt()).round() as i16 })
+            .map(|x| {
+                if x == 0 {
+                    256
+                } else {
+                    (4096.0 / (x as f64).sqrt()).round() as i16
+                }
+            })
             .collect();
         let x: Vec<i16> = vec![300, -180, 90, 240, -60, 410, -320, 150];
         // ⚑ **Absichtlich verschieden.** Der Vorwaertspass traegt eine
@@ -2304,9 +2519,23 @@ mod tests {
 
         let mut spur = crate::rmsnorm::Rmsnormspur::Leer;
         let _ = crate::rmsnorm::rmsnorm_i16_mit_spur(
-            &x, &xs, &gamma, &gs, &lut, 0, 12, inv_n, OUT, Some(&mut spur),
+            &x,
+            &xs,
+            &gamma,
+            &gs,
+            &lut,
+            0,
+            12,
+            inv_n,
+            OUT,
+            Some(&mut spur),
         );
-        let crate::rmsnorm::Rmsnormspur::Wert { r, norm_frac, ref_shift } = spur else {
+        let crate::rmsnorm::Rmsnormspur::Wert {
+            r,
+            norm_frac,
+            ref_shift,
+        } = spur
+        else {
             panic!("der Vorwaertspass hat kein r hinterlassen");
         };
         let b = 12u8;
@@ -2315,19 +2544,38 @@ mod tests {
         // 74,6), und dann traegt der zweite Term nichts zum Ergebnis
         // bei: Der Test prueft dann nur den ersten. **Eine Summe, die
         // sich aufhebt, ist eine Pruefung, die nichts auswaehlt.**
-        let g: Vec<Grad> = [3i32, -2, 5, 1, -4, 2, -6, -1].iter().map(|c| c << b).collect();
+        let g: Vec<Grad> = [3i32, -2, 5, 1, -4, 2, -6, -1]
+            .iter()
+            .map(|c| c << b)
+            .collect();
 
         let (gx, ggamma) = rmsnorm_backward(
-            &g, &x, &xs, &gamma, &gs,
-            Normskalen { r, norm_frac, ref_shift, inv_n_q20: inv_n, g_frac: b, gx_frac: b },
+            &g,
+            &x,
+            &xs,
+            &gamma,
+            &gs,
+            Normskalen {
+                r,
+                norm_frac,
+                ref_shift,
+                inv_n_q20: inv_n,
+                g_frac: b,
+                gx_frac: b,
+            },
         );
 
         let rf = i32::from(norm_frac) - i32::from(ref_shift);
         let r_real = f64::from(r) / 2f64.powi(rf);
-        let xr: Vec<f64> = (0..N).map(|i| f64::from(x[i]) / 2f64.powi(i32::from(xs[i]))).collect();
-        let gr: Vec<f64> =
-            (0..N).map(|i| f64::from(gamma[i]) / 2f64.powi(i32::from(gs[i]))).collect();
-        let gg: Vec<f64> = (0..N).map(|i| f64::from(g[i]) / 2f64.powi(i32::from(b))).collect();
+        let xr: Vec<f64> = (0..N)
+            .map(|i| f64::from(x[i]) / 2f64.powi(i32::from(xs[i])))
+            .collect();
+        let gr: Vec<f64> = (0..N)
+            .map(|i| f64::from(gamma[i]) / 2f64.powi(i32::from(gs[i])))
+            .collect();
+        let gg: Vec<f64> = (0..N)
+            .map(|i| f64::from(g[i]) / 2f64.powi(i32::from(b)))
+            .collect();
         let summe: f64 = (0..N).map(|i| gg[i] * gr[i] * xr[i]).sum();
         let bus = 2f64.powi(i32::from(b));
 
@@ -2480,7 +2728,6 @@ mod tests {
         );
     }
 
-
     // ---- RoPE --------------------------------------------------------
 
     /// **Die Rotation ist orthogonal, also ist ihr Rückwärtspass ihre
@@ -2494,8 +2741,14 @@ mod tests {
         let half = 4usize;
         // Ein Winkel je Paar, wie im Vorwärtspfad.
         let winkel = [0.3f64, 0.7, 1.1, 2.5];
-        let cos: Vec<i16> = winkel.iter().map(|a| (a.cos() * (1 << frac) as f64).round() as i16).collect();
-        let sin: Vec<i16> = winkel.iter().map(|a| (a.sin() * (1 << frac) as f64).round() as i16).collect();
+        let cos: Vec<i16> = winkel
+            .iter()
+            .map(|a| (a.cos() * (1 << frac) as f64).round() as i16)
+            .collect();
+        let sin: Vec<i16> = winkel
+            .iter()
+            .map(|a| (a.sin() * (1 << frac) as f64).round() as i16)
+            .collect();
 
         let x: Vec<i16> = vec![3000, -1200, 800, 2500, -900, 1700, -2200, 400];
         let gedreht = crate::rope::rotate_half_split_i16(&x, &cos, &sin, frac);
@@ -2507,7 +2760,8 @@ mod tests {
             assert!(
                 abw <= 4,
                 "Kanal {j}: {} statt {} (Abweichung {abw})",
-                zurueck[j], x[j]
+                zurueck[j],
+                x[j]
             );
         }
     }
@@ -2519,8 +2773,14 @@ mod tests {
     fn rope_rueckwaerts_bei_teildrehung() {
         let frac = 14u8;
         let winkel = [0.4f64, 1.3];
-        let cos: Vec<i16> = winkel.iter().map(|a| (a.cos() * (1 << frac) as f64).round() as i16).collect();
-        let sin: Vec<i16> = winkel.iter().map(|a| (a.sin() * (1 << frac) as f64).round() as i16).collect();
+        let cos: Vec<i16> = winkel
+            .iter()
+            .map(|a| (a.cos() * (1 << frac) as f64).round() as i16)
+            .collect();
+        let sin: Vec<i16> = winkel
+            .iter()
+            .map(|a| (a.sin() * (1 << frac) as f64).round() as i16)
+            .collect();
         // Kopf 8, gedreht 4 (zwei Paare), Rest 4.
         let x: Vec<i16> = vec![3000, -1200, 800, 2500, -900, 1700, -2200, 400];
         let gedreht = crate::rope::rotate_half_split_i16(&x, &cos, &sin, frac);
@@ -2528,10 +2788,19 @@ mod tests {
         let g: Vec<Grad> = gedreht.iter().map(|v| *v as Grad).collect();
         let zurueck = rope_backward(&g, &cos, &sin, frac);
         for j in 0..4 {
-            assert!((zurueck[j] - x[j] as i32).abs() <= 4, "Kanal {j}: {} statt {}", zurueck[j], x[j]);
+            assert!(
+                (zurueck[j] - x[j] as i32).abs() <= 4,
+                "Kanal {j}: {} statt {}",
+                zurueck[j],
+                x[j]
+            );
         }
         let rest: Vec<Grad> = x[4..].iter().map(|v| *v as Grad).collect();
-        assert_eq!(&zurueck[4..], rest.as_slice(), "rueckwaerts bleibt der Rest");
+        assert_eq!(
+            &zurueck[4..],
+            rest.as_slice(),
+            "rueckwaerts bleibt der Rest"
+        );
     }
 
     /// Bei Winkel null ist die Drehung die Identität, vorwärts wie
@@ -2580,10 +2849,21 @@ mod tests {
 
         let (_, gk, gv) = attention_backward(&g, &q, &k, &v, &p, &mask, probeskalen(8));
 
-        assert!(gk[2].iter().all(|x| *x == 0), "gk der maskierten Position: {:?}", gk[2]);
-        assert!(gv[2].iter().all(|x| *x == 0), "gv der maskierten Position: {:?}", gv[2]);
+        assert!(
+            gk[2].iter().all(|x| *x == 0),
+            "gk der maskierten Position: {:?}",
+            gk[2]
+        );
+        assert!(
+            gv[2].iter().all(|x| *x == 0),
+            "gv der maskierten Position: {:?}",
+            gv[2]
+        );
         // Und die unmaskierten sind es nicht.
-        assert!(gv[0].iter().any(|x| *x != 0), "gv[0] ist null, der Test misst nichts");
+        assert!(
+            gv[0].iter().any(|x| *x != 0),
+            "gv[0] ist null, der Test misst nichts"
+        );
     }
 
     /// Ohne eingehenden Gradienten kein ausgehender, über alle drei
@@ -2616,9 +2896,13 @@ mod tests {
         let c: Vec<Grad> = vec![3, -2];
 
         let verlust = |vv: &Vec<Vec<i16>>| -> f64 {
-            let out = crate::attention::attention_int(
-                &q, &k, vv, &mask, 1 << 15, 15, &lut, 0, frac);
-            out[0].iter().zip(c.iter()).map(|(a, b)| *a as f64 * *b as f64).sum()
+            let out =
+                crate::attention::attention_int(&q, &k, vv, &mask, 1 << 15, 15, &lut, 0, frac);
+            out[0]
+                .iter()
+                .zip(c.iter())
+                .map(|(a, b)| *a as f64 * *b as f64)
+                .sum()
         };
 
         // p wie im Vorwärtspfad, damit derselbe Punkt abgeleitet wird.
@@ -2629,8 +2913,7 @@ mod tests {
             })
             .collect();
         let p = crate::softmax::softmax_int(&scores, &lut, 0, frac);
-        let (_, _, gv) = attention_backward(
-            &c, &q[0], &k, &v, &p, &mask[0], probeskalen(frac));
+        let (_, _, gv) = attention_backward(&c, &q[0], &k, &v, &p, &mask[0], probeskalen(frac));
 
         for j in 0..2 {
             for d in 0..2 {
@@ -2704,15 +2987,26 @@ mod tests {
             let mut spur: Vec<Vec<i32>> = Vec::new();
             let q_zeile = [q.to_vec()];
             let out = crate::attention::attention_int_mit_spur(
-                &q_zeile, k, v, std::slice::from_ref(&mask), score_mult, score_shift,
-                &lut, lut_shift, PROB_FRAC, Some(&mut spur),
+                &q_zeile,
+                k,
+                v,
+                std::slice::from_ref(&mask),
+                score_mult,
+                score_shift,
+                &lut,
+                lut_shift,
+                PROB_FRAC,
+                Some(&mut spur),
             );
             (out[0].clone(), spur[0].clone())
         };
         // L = Σ_d c_d · out_real[d]
         let verlust = |q: &[i16], k: &[Vec<i16>], v: &[Vec<i16>]| -> f64 {
             let (out, _) = vorwaerts(q, k, v);
-            out.iter().zip(c.iter()).map(|(o, ci)| *o as f64 * *ci as f64).sum::<f64>()
+            out.iter()
+                .zip(c.iter())
+                .map(|(o, ci)| *o as f64 * *ci as f64)
+                .sum::<f64>()
                 / (1u64 << V_FRAC) as f64
         };
 
@@ -2721,7 +3015,12 @@ mod tests {
         let b = V_FRAC;
         let g: Vec<Grad> = c.iter().map(|ci| (*ci << b) as Grad).collect();
         let (gq, gk, _) = attention_backward(
-            &g, &q, &k, &v, &p, &mask,
+            &g,
+            &q,
+            &k,
+            &v,
+            &p,
+            &mask,
             Aufmerksamkeitsskalen {
                 score_mult,
                 score_mult_frac: 15,
@@ -2765,7 +3064,10 @@ mod tests {
         }
         // 📌 Ohne diese Zeile bestünde der Test auch, wenn beide Seiten
         // überall null wären.
-        assert!(gq.iter().any(|x| *x != 0), "gq ist überall null, der Test misst nichts");
+        assert!(
+            gq.iter().any(|x| *x != 0),
+            "gq ist überall null, der Test misst nichts"
+        );
     }
 
     // ---- Der Verlust ---------------------------------------------------
@@ -2778,7 +3080,10 @@ mod tests {
         let p = vec![10, 200, 46];
         let mut q = vec![0; 3];
         q[1] = 1 << frac;
-        assert_eq!(verteilungsgradient(&p, &q), kreuzentropie_gradient(&p, 1, frac));
+        assert_eq!(
+            verteilungsgradient(&p, &q),
+            kreuzentropie_gradient(&p, 1, frac)
+        );
         // Gleiche Verteilungen: nichts zu lernen.
         assert_eq!(verteilungsgradient(&p, &p), vec![0, 0, 0]);
         // Eine echte Verteilung: p minus q, und die Summe bleibt null.
@@ -2814,7 +3119,10 @@ mod tests {
 
         let g = kreuzentropie_gradient(&p, 2, frac);
         let summe: i64 = g.iter().map(|v| i64::from(*v)).sum();
-        assert_eq!(summe, 0, "der Gradient summiert sich zu {summe} statt zu null");
+        assert_eq!(
+            summe, 0,
+            "der Gradient summiert sich zu {summe} statt zu null"
+        );
     }
 
     /// ⚑ **Das Zielwort zieht nach unten, alle anderen nach oben.**
@@ -2834,7 +3142,11 @@ mod tests {
         let p: Vec<Grad> = vec![1 << 10; 4];
         assert_eq!(p.iter().map(|v| i64::from(*v)).sum::<i64>(), 1 << frac);
         let g = kreuzentropie_gradient(&p, 1, frac);
-        assert!(g[1] < 0, "das Zielwort bekam {} statt eines negativen Eintrags", g[1]);
+        assert!(
+            g[1] < 0,
+            "das Zielwort bekam {} statt eines negativen Eintrags",
+            g[1]
+        );
         for (i, v) in g.iter().enumerate() {
             if i != 1 {
                 assert!(*v > 0, "Wort {i} bekam {v} statt eines positiven Eintrags");
@@ -2867,7 +3179,6 @@ mod tests {
         assert!(ziel[..6].iter().all(|v| *v == 0));
         assert!(ziel[9..].iter().all(|v| *v == 0));
     }
-
 
     // ---- SiLU ---------------------------------------------------------
 
@@ -2954,16 +3265,22 @@ mod tests {
 
         for x in [-128i16, -64, 0, 64, 128, 154] {
             let idx = (x as i32 - min) as usize;
-            let num = (vor[idx + 1] as f64 - vor[idx - 1] as f64) / 2.0
-                * (1 << in_frac) as f64
+            let num = (vor[idx + 1] as f64 - vor[idx - 1] as f64) / 2.0 * (1 << in_frac) as f64
                 / (1 << out_frac) as f64;
 
             // Ein Gradient von 1 auf der Ausgangsskala: dann ist das
             // Ergebnis die Ableitung selbst.
             let g: Vec<Grad> = vec![1 << out_frac];
             let out = silu_backward(
-                &g, &[x], &grad_lut, in_frac, in_frac, offset, out_frac,
-                out_frac, out_frac,
+                &g,
+                &[x],
+                &grad_lut,
+                in_frac,
+                in_frac,
+                offset,
+                out_frac,
+                out_frac,
+                out_frac,
             );
             let ana = out[0] as f64 / (1 << out_frac) as f64;
             assert!(
@@ -2985,7 +3302,10 @@ mod tests {
         let max = *lut.iter().max().unwrap() as f64 / 4096.0;
         let min = *lut.iter().min().unwrap() as f64 / 4096.0;
         assert!(max > 1.05 && max < 1.15, "Maximum {max:.4}, erwartet ~1,10");
-        assert!(min < -0.05 && min > -0.15, "Minimum {min:.4}, erwartet ~-0,10");
+        assert!(
+            min < -0.05 && min > -0.15,
+            "Minimum {min:.4}, erwartet ~-0,10"
+        );
     }
 
     /// Ohne eingehenden Gradienten kein ausgehender.
@@ -2996,7 +3316,6 @@ mod tests {
         assert!(out.iter().all(|v| *v == 0), "{out:?}");
     }
 
-
     /// 📌 Fund 349: Jenseits der Tabelle ist die Ableitung 1 oben und 0
     /// unten, und sie passt zum Vorwärtspass: Die Differenz zweier
     /// Vorwärtswerte jenseits des oberen Randes ist genau eine
@@ -3005,17 +3324,35 @@ mod tests {
     fn die_silu_ableitung_jenseits_der_tabelle_passt_zum_vorwaertspass() {
         let (in_frac, out_frac) = (6u8, 8u8);
         let grad_frac = silu_grad_frac(in_frac, out_frac);
-        let lut: Vec<i16> = (0..512).map(|i: i32| (((i - 256).max(0)) << 2) as i16).collect();
+        let lut: Vec<i16> = (0..512)
+            .map(|i: i32| (((i - 256).max(0)) << 2) as i16)
+            .collect();
         let grad = silu_grad_aus_lut(&lut);
-        assert_eq!(silu_ableitung_nachschlagen(255 + 1, &grad, 256, grad_frac), 1 << grad_frac);
-        assert_eq!(silu_ableitung_nachschlagen(25_412, &grad, 256, grad_frac), 1 << grad_frac);
+        assert_eq!(
+            silu_ableitung_nachschlagen(255 + 1, &grad, 256, grad_frac),
+            1 << grad_frac
+        );
+        assert_eq!(
+            silu_ableitung_nachschlagen(25_412, &grad, 256, grad_frac),
+            1 << grad_frac
+        );
         assert_eq!(silu_ableitung_nachschlagen(-257, &grad, 256, grad_frac), 0);
         let v = |x| crate::integer_math::silu_nachschlagen(x, &lut, 256, in_frac, out_frac);
         // Steigung oberhalb: eine Eingangsstufe hebt die Ausgabe um 2^(out-in).
         assert_eq!(v(1001) - v(1000), 1 << (out_frac - in_frac));
         // Der Gradient mal eine Eingangsstufe, auf Ausgangsskala gebracht,
         // ergibt dieselbe Stufe.
-        let g = silu_backward(&[1 << out_frac], &[1000], &grad, in_frac, in_frac, 256, grad_frac, out_frac, out_frac);
+        let g = silu_backward(
+            &[1 << out_frac],
+            &[1000],
+            &grad,
+            in_frac,
+            in_frac,
+            256,
+            grad_frac,
+            out_frac,
+            out_frac,
+        );
         assert_eq!(g, vec![1 << out_frac], "Steigung 1 jenseits der Tabelle");
     }
 }
@@ -3026,7 +3363,15 @@ mod verteilt_tests {
 
     /// Die Fassung bis zum 2026-09-28, woertlich: einkernig, jedes Produkt
     /// in i128. Der Massstab fuer den verteilten Weg.
-    fn alte_fassung(g: &[Grad], x: &[i16], w: &[i8], n: usize, w_shifts: &[u8], g_frac: u8, gx_frac: u8) -> (Vec<Grad>, Vec<i64>) {
+    fn alte_fassung(
+        g: &[Grad],
+        x: &[i16],
+        w: &[i8],
+        n: usize,
+        w_shifts: &[u8],
+        g_frac: u8,
+        gx_frac: u8,
+    ) -> (Vec<Grad>, Vec<i64>) {
         let ref_shift = *w_shifts.iter().max().unwrap();
         let mut gx_acc = vec![0i128; n];
         for (i, zeile) in w.chunks_exact(n).enumerate() {
@@ -3047,7 +3392,10 @@ mod verteilt_tests {
                 clamp_i32(rescale_i64(begrenzt, g_frac, gx_frac))
             })
             .collect();
-        let gw = g.iter().flat_map(|gi| x.iter().map(move |xj| (*gi as i64) * (*xj as i64))).collect();
+        let gw = g
+            .iter()
+            .flat_map(|gi| x.iter().map(move |xj| (*gi as i64) * (*xj as i64)))
+            .collect();
         (gx, gw)
     }
 
@@ -3057,7 +3405,10 @@ mod verteilt_tests {
     #[test]
     fn verteilt_ist_die_alte_fassung() {
         let (zeilen, spalten) = (700usize, 1024usize);
-        assert!(zeilen * spalten >= 1 << 18, "die Probe muss den verteilten Weg nehmen");
+        assert!(
+            zeilen * spalten >= 1 << 18,
+            "die Probe muss den verteilten Weg nehmen"
+        );
         let mut z = 0x9E37_79B9_7F4A_7C15_u64;
         let mut r = move || {
             z ^= z << 13;
@@ -3078,18 +3429,30 @@ mod verteilt_tests {
             assert_eq!(neu.0, alt.0, "dL/dx bei {g_frac}->{gx_frac}");
             assert_eq!(neu.1, alt.1, "dL/dW");
             // Summierend: in eine vorbelegte Summe addiert.
-            let mut summe: Vec<i64> = (0..zeilen * spalten).map(|i| (i as i64 % 97) - 48).collect();
+            let mut summe: Vec<i64> = (0..zeilen * spalten)
+                .map(|i| (i as i64 % 97) - 48)
+                .collect();
             let vorher = summe.clone();
-            let gx = linear_backward_summierend(&g, &x, &w, spalten, &w_shifts, g_frac, gx_frac, &mut summe);
+            let gx = linear_backward_summierend(
+                &g, &x, &w, spalten, &w_shifts, g_frac, gx_frac, &mut summe,
+            );
             assert_eq!(gx, alt.0, "summierend dL/dx");
             let soll: Vec<i64> = vorher.iter().zip(&alt.1).map(|(a, b)| a + b).collect();
             assert_eq!(summe, soll, "summierend dL/dW");
             // Begrenzt: elementweise auf Grad gesaettigt.
-            let (gx, gw) = linear_backward_begrenzt(&g, &x, &w, spalten, &w_shifts, g_frac, gx_frac);
+            let (gx, gw) =
+                linear_backward_begrenzt(&g, &x, &w, spalten, &w_shifts, g_frac, gx_frac);
             assert_eq!(gx, alt.0, "begrenzt dL/dx");
-            let soll: Vec<Grad> = alt.1.iter().map(|&v| v.clamp(i64::from(Grad::MIN), i64::from(Grad::MAX)) as Grad).collect();
+            let soll: Vec<Grad> = alt
+                .1
+                .iter()
+                .map(|&v| v.clamp(i64::from(Grad::MIN), i64::from(Grad::MAX)) as Grad)
+                .collect();
             assert_eq!(gw, soll, "begrenzt dL/dW");
-            assert!(gw.iter().any(|&v| v == Grad::MAX || v == Grad::MIN), "die Saettigung wird nicht beruehrt");
+            assert!(
+                gw.iter().any(|&v| v == Grad::MAX || v == Grad::MIN),
+                "die Saettigung wird nicht beruehrt"
+            );
         }
     }
 }

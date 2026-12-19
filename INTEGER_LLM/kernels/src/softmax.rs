@@ -55,7 +55,11 @@ pub fn softmax_int(logits: &[i32], exp_lut: &[i16], lut_shift: u8, frac_bits: u8
             let twice = r.abs() * 2;
             let den_abs = s.abs();
             if twice > den_abs || (twice == den_abs && (q & 1) != 0) {
-                if (num > 0) == (s > 0) { q + 1 } else { q - 1 }
+                if (num > 0) == (s > 0) {
+                    q + 1
+                } else {
+                    q - 1
+                }
             } else {
                 q
             }
@@ -131,7 +135,10 @@ pub fn softmax_ueber_vokabular(
         "softmax_ueber_vokabular: Logitskala {logit_frac} ist gröber als die Tabellenskala \
          {exp_input_frac}; der Kopf muss feinere Logits liefern"
     );
-    assert!(frac_bits < 31, "softmax_ueber_vokabular: frac_bits {frac_bits} sprengt i32");
+    assert!(
+        frac_bits < 31,
+        "softmax_ueber_vokabular: frac_bits {frac_bits} sprengt i32"
+    );
     let n = logits.len();
     assert!(
         n == 0 || (1u64 << frac_bits) >= n as u64,
@@ -155,7 +162,11 @@ pub fn softmax_ueber_vokabular(
             lut_eins
         } else {
             let idx = (diff >> schieben) as u64;
-            if idx >= exp_lut.len() as u64 { 0 } else { i64::from(exp_lut[idx as usize]) }
+            if idx >= exp_lut.len() as u64 {
+                0
+            } else {
+                i64::from(exp_lut[idx as usize])
+            }
         };
         exps.push(e);
         s += e;
@@ -178,7 +189,11 @@ pub fn softmax_ueber_vokabular(
             let q = num / s;
             let r = num % s;
             let doppelt = r.abs() * 2;
-            if doppelt > s || (doppelt == s && (q & 1) != 0) { q + 1 } else { q }
+            if doppelt > s || (doppelt == s && (q & 1) != 0) {
+                q + 1
+            } else {
+                q
+            }
         })
         .map(|v| v as i32)
         .collect()
@@ -221,7 +236,11 @@ mod vokabular_tests {
         );
         // ⚑ **Der eigentliche Befund.** Mit der alten Skala waren
         // 150.064 von 151.936 Wörtern exakt null; hier ist es keines.
-        assert_eq!(p.iter().filter(|v| **v == 0).count(), 0, "ein Wort fiel auf null");
+        assert_eq!(
+            p.iter().filter(|v| **v == 0).count(),
+            0,
+            "ein Wort fiel auf null"
+        );
     }
 
     /// ⚑ **Gegenprobe zur Zusicherung**: mit der alten Skala fällt alles

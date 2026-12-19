@@ -39,7 +39,7 @@
 
 pub mod backend;
 pub mod backends;
-pub mod karten;
+pub mod beschleunigt;
 pub mod metal;
 
 use crate::linear::{Gewichtsmatrix, Stapelauftrag};
@@ -48,13 +48,17 @@ use crate::linear::{Gewichtsmatrix, Stapelauftrag};
 /// rechnen?** Fuer Aufrufer, die zwischen einem verschmolzenen Weg auf der
 /// CPU und getrennten Matrizen waehlen (der MLP der Vorbereitung).
 pub fn nimmt(eingaben: usize) -> bool {
-    metal::nimmt(eingaben) || karten::nimmt(eingaben)
+    metal::nimmt(eingaben) || beschleunigt::nimmt(eingaben)
 }
 
 /// **Ein Stapel auf einem Rechenwerk**, oder `None`: Dann rechnet die CPU
 /// dieselbe Zahl. `ziel(z)` ist die Ausgangsskala der Zeile `z`.
 #[cfg_attr(
-    not(any(all(feature = "metal", target_os = "macos"), feature = "cuda", feature = "rocm")),
+    not(any(
+        all(feature = "metal", target_os = "macos"),
+        feature = "cuda",
+        feature = "rocm"
+    )),
     allow(unused_variables)
 )]
 pub fn stapel(
@@ -70,10 +74,18 @@ pub fn stapel(
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
         let gpu = match w {
-            Gewichtsmatrix::Int8(w8) => metal::stapel(xs, w8, in_features, w_shifts, act_frac_bits, ziel),
-            Gewichtsmatrix::Ternaer(t) => {
-                metal::stapel_ternaer(xs, t.muster(), t.betraege(), in_features, w_shifts, act_frac_bits, ziel)
+            Gewichtsmatrix::Int8(w8) => {
+                metal::stapel(xs, w8, in_features, w_shifts, act_frac_bits, ziel)
             }
+            Gewichtsmatrix::Ternaer(t) => metal::stapel_ternaer(
+                xs,
+                t.muster(),
+                t.betraege(),
+                in_features,
+                w_shifts,
+                act_frac_bits,
+                ziel,
+            ),
             Gewichtsmatrix::Vierbit(v) => metal::stapel_vierbit(&[metal::Vierbitauftrag {
                 xs,
                 codes: v.codes(),
@@ -92,13 +104,27 @@ pub fn stapel(
     #[cfg(any(feature = "cuda", feature = "rocm"))]
     {
         let auf_karten = match w {
-            Gewichtsmatrix::Int8(w8) => karten::stapel(xs, w8, in_features, w_shifts, act_frac_bits, ziel),
-            Gewichtsmatrix::Ternaer(t) => {
-                karten::stapel_ternaer(xs, t.muster(), t.betraege(), in_features, w_shifts, act_frac_bits, ziel)
+            Gewichtsmatrix::Int8(w8) => {
+                beschleunigt::stapel(xs, w8, in_features, w_shifts, act_frac_bits, ziel)
             }
-            Gewichtsmatrix::Vierbit(v) => {
-                karten::stapel_vierbit(xs, v.codes(), v.gitter(), in_features, w_shifts, act_frac_bits, ziel)
-            }
+            Gewichtsmatrix::Ternaer(t) => beschleunigt::stapel_ternaer(
+                xs,
+                t.muster(),
+                t.betraege(),
+                in_features,
+                w_shifts,
+                act_frac_bits,
+                ziel,
+            ),
+            Gewichtsmatrix::Vierbit(v) => beschleunigt::stapel_vierbit(
+                xs,
+                v.codes(),
+                v.gitter(),
+                in_features,
+                w_shifts,
+                act_frac_bits,
+                ziel,
+            ),
         };
         if auf_karten.is_some() {
             return auf_karten;
@@ -109,7 +135,10 @@ pub fn stapel(
 
 /// **W8A8 auf einem Rechenwerk**, oder `None`: Dann rechnet die CPU
 /// dieselbe Zahl. ⚠️ Bisher nur Metal; auf den Steckkarten rechnet die CPU.
-#[cfg_attr(not(all(feature = "metal", target_os = "macos")), allow(unused_variables))]
+#[cfg_attr(
+    not(all(feature = "metal", target_os = "macos")),
+    allow(unused_variables)
+)]
 pub fn stapel_a8(
     xs: &[&[i8]],
     w: &[i8],
@@ -131,7 +160,11 @@ pub fn stapel_a8(
 /// **Viele Stapel auf einem Rechenwerk**, oder `None`: Dann rechnet die
 /// CPU dieselbe Zahl.
 #[cfg_attr(
-    not(any(all(feature = "metal", target_os = "macos"), feature = "cuda", feature = "rocm")),
+    not(any(
+        all(feature = "metal", target_os = "macos"),
+        feature = "cuda",
+        feature = "rocm"
+    )),
     allow(unused_variables)
 )]
 pub fn stapel_viele(auftraege: &[Stapelauftrag<'_>]) -> Option<Vec<Vec<Vec<i16>>>> {
@@ -140,13 +173,19 @@ pub fn stapel_viele(auftraege: &[Stapelauftrag<'_>]) -> Option<Vec<Vec<Vec<i16>>
     //   Gemischs) oder sind die Arten gemischt, geht das Buendel an die
     //   Steckkarten oder die CPU: dieselbe ganze Zahl je Ausgabeelement.
     #[cfg(all(feature = "metal", target_os = "macos"))]
-    if !auftraege.is_empty() && auftraege.iter().all(|a| matches!(a.w, Gewichtsmatrix::Vierbit(_))) {
+    if !auftraege.is_empty()
+        && auftraege
+            .iter()
+            .all(|a| matches!(a.w, Gewichtsmatrix::Vierbit(_)))
+    {
         let ziele = ausgangsziele(auftraege);
         let gpu: Vec<metal::Vierbitauftrag<'_>> = auftraege
             .iter()
             .zip(&ziele)
             .map(|(a, ziel)| {
-                let Gewichtsmatrix::Vierbit(v) = a.w else { unreachable!("eben geprueft") };
+                let Gewichtsmatrix::Vierbit(v) = a.w else {
+                    unreachable!("eben geprueft")
+                };
                 metal::Vierbitauftrag {
                     xs: a.xs,
                     codes: v.codes(),
@@ -172,7 +211,9 @@ pub fn stapel_viele(auftraege: &[Stapelauftrag<'_>]) -> Option<Vec<Vec<Vec<i16>>
                 xs: a.xs,
                 w: match a.w {
                     Gewichtsmatrix::Int8(w) => w,
-                    Gewichtsmatrix::Ternaer(_) | Gewichtsmatrix::Vierbit(_) => unreachable!("eben ausgeschlossen"),
+                    Gewichtsmatrix::Ternaer(_) | Gewichtsmatrix::Vierbit(_) => {
+                        unreachable!("eben ausgeschlossen")
+                    }
                 },
                 in_features: a.in_features,
                 w_shifts: a.w_shifts,
@@ -189,15 +230,21 @@ pub fn stapel_viele(auftraege: &[Stapelauftrag<'_>]) -> Option<Vec<Vec<Vec<i16>>
     #[cfg(any(feature = "cuda", feature = "rocm"))]
     {
         let ziele = ausgangsziele(auftraege);
-        let fuer_karten: Vec<karten::Auftrag<'_>> = auftraege
+        let fuer_karten: Vec<beschleunigt::Auftrag<'_>> = auftraege
             .iter()
             .zip(&ziele)
-            .map(|(a, ziel)| karten::Auftrag {
+            .map(|(a, ziel)| beschleunigt::Auftrag {
                 xs: a.xs,
                 w: match a.w {
-                    Gewichtsmatrix::Int8(w) => karten::Gewichte::Int8(w),
-                    Gewichtsmatrix::Ternaer(t) => karten::Gewichte::Ternaer { muster: t.muster(), betraege: t.betraege() },
-                    Gewichtsmatrix::Vierbit(v) => karten::Gewichte::Vierbit { codes: v.codes(), gitter: v.gitter() },
+                    Gewichtsmatrix::Int8(w) => beschleunigt::Gewichte::Int8(w),
+                    Gewichtsmatrix::Ternaer(t) => beschleunigt::Gewichte::Ternaer {
+                        muster: t.muster(),
+                        betraege: t.betraege(),
+                    },
+                    Gewichtsmatrix::Vierbit(v) => beschleunigt::Gewichte::Vierbit {
+                        codes: v.codes(),
+                        gitter: v.gitter(),
+                    },
                 },
                 in_features: a.in_features,
                 w_shifts: a.w_shifts,
@@ -205,7 +252,7 @@ pub fn stapel_viele(auftraege: &[Stapelauftrag<'_>]) -> Option<Vec<Vec<Vec<i16>>
                 ziel: ziel.as_ref(),
             })
             .collect();
-        if let Some(aus) = karten::stapel_viele(&fuer_karten) {
+        if let Some(aus) = beschleunigt::stapel_viele(&fuer_karten) {
             return Some(aus);
         }
     }
@@ -213,8 +260,14 @@ pub fn stapel_viele(auftraege: &[Stapelauftrag<'_>]) -> Option<Vec<Vec<Vec<i16>>
 }
 
 /// Die Ausgangsskala je Zeile eines jeden Auftrags, fuer die Rechenwerke.
-#[cfg(any(all(feature = "metal", target_os = "macos"), feature = "cuda", feature = "rocm"))]
-fn ausgangsziele<'a>(auftraege: &'a [Stapelauftrag<'a>]) -> Vec<Box<dyn Fn(usize) -> u8 + Sync + 'a>> {
+#[cfg(any(
+    all(feature = "metal", target_os = "macos"),
+    feature = "cuda",
+    feature = "rocm"
+))]
+fn ausgangsziele<'a>(
+    auftraege: &'a [Stapelauftrag<'a>],
+) -> Vec<Box<dyn Fn(usize) -> u8 + Sync + 'a>> {
     use crate::linear::Ausgangsskala;
     auftraege
         .iter()
@@ -238,7 +291,9 @@ mod proben {
     #[test]
     fn die_weiche_gibt_none_oder_dieselbe_zahl() {
         let w: Vec<i8> = (0..64 * 32).map(|i| (i % 251) as i8).collect();
-        let eingaben: Vec<Vec<i16>> = (0..20).map(|b| (0..32).map(|k| (b * 97 + k * 31) as i16).collect()).collect();
+        let eingaben: Vec<Vec<i16>> = (0..20)
+            .map(|b| (0..32).map(|k| (b * 97 + k * 31) as i16).collect())
+            .collect();
         let xs: Vec<&[i16]> = eingaben.iter().map(|e| e.as_slice()).collect();
         let w_shifts = vec![3u8; 64];
         let ziele = vec![7u8; 64];
@@ -248,12 +303,18 @@ mod proben {
                 (0..64)
                     .map(|z| {
                         let s = crate::dot::dot_i8_i16(&w[z * 32..(z + 1) * 32], x);
-                        crate::fixed_point::clamp_i16_from_i64(crate::fixed_point::rescale_i64(s, 3 + 5, 7))
+                        crate::fixed_point::clamp_i16_from_i64(crate::fixed_point::rescale_i64(
+                            s,
+                            3 + 5,
+                            7,
+                        ))
                     })
                     .collect()
             })
             .collect();
-        if let Some(aus) = stapel(&xs, Gewichtsmatrix::Int8(&w), 32, &w_shifts, 5, &|z| ziele[z]) {
+        if let Some(aus) = stapel(&xs, Gewichtsmatrix::Int8(&w), 32, &w_shifts, 5, &|z| {
+            ziele[z]
+        }) {
             assert_eq!(aus, cpu);
         }
         let auftrag = Stapelauftrag {

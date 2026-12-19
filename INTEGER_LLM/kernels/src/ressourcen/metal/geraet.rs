@@ -203,19 +203,34 @@ pub(super) fn bereit() -> Result<(), Ohne> {
 
 /// Rechnet ohne Schwelle und ohne Rueckfall, fuer die Pruefungen.
 #[cfg(test)]
-pub(super) fn direkt(xs: &[&[i16]], w: &[i8], in_features: usize, abstaende: &[i8]) -> Option<Result<Vec<Vec<i16>>, String>> {
+pub(super) fn direkt(
+    xs: &[&[i16]],
+    w: &[i8],
+    in_features: usize,
+    abstaende: &[i8],
+) -> Option<Result<Vec<Vec<i16>>, String>> {
     kontext().map(|k| k.rechnen(xs, w, in_features, abstaende))
 }
 
 /// [`stapel_a8`] ohne Zaehler, fuer die Pruefungen.
 #[cfg(test)]
-pub(super) fn direkt_a8(xs: &[&[i8]], w: &[i8], in_features: usize, abstaende: &[i8]) -> Option<Result<Vec<Vec<i16>>, String>> {
+pub(super) fn direkt_a8(
+    xs: &[&[i8]],
+    w: &[i8],
+    in_features: usize,
+    abstaende: &[i8],
+) -> Option<Result<Vec<Vec<i16>>, String>> {
     kontext().map(|k| k.rechnen_a8(xs, w, in_features, abstaende))
 }
 
 /// **W8A8 auf der GPU** (siehe [`Kontext::rechnen_a8`]), oder `None`: Dann
 /// rechnet die CPU dieselbe Zahl.
-pub(super) fn stapel_a8(xs: &[&[i8]], w: &[i8], in_features: usize, abstaende: &[i8]) -> Option<Vec<Vec<i16>>> {
+pub(super) fn stapel_a8(
+    xs: &[&[i8]],
+    w: &[i8],
+    in_features: usize,
+    abstaende: &[i8],
+) -> Option<Vec<Vec<i16>>> {
     let k = kontext()?;
     match k.rechnen_a8(xs, w, in_features, abstaende) {
         Ok(aus) => {
@@ -281,7 +296,9 @@ pub(super) fn stapel_vierbit(jobs: &[Vierbitjob<'_>]) -> Option<Vec<Vec<Vec<i16>
 
 /// Rechnet ohne Schwelle und ohne Rueckfall, fuer die Pruefungen.
 #[cfg(test)]
-pub(super) fn direkt_vierbit(jobs: &[Vierbitjob<'_>]) -> Option<Result<Vec<Vec<Vec<i16>>>, String>> {
+pub(super) fn direkt_vierbit(
+    jobs: &[Vierbitjob<'_>],
+) -> Option<Result<Vec<Vec<Vec<i16>>>, String>> {
     kontext().map(|k| k.rechnen_vierbit(jobs))
 }
 
@@ -291,7 +308,12 @@ pub(super) fn direkt_ternaer(job: &Ternaerjob<'_>) -> Option<Result<Vec<Vec<i16>
     kontext().map(|k| k.rechnen_ternaer(job))
 }
 
-pub(super) fn stapel(xs: &[&[i16]], w: &[i8], in_features: usize, abstaende: &[i8]) -> Option<Vec<Vec<i16>>> {
+pub(super) fn stapel(
+    xs: &[&[i16]],
+    w: &[i8],
+    in_features: usize,
+    abstaende: &[i8],
+) -> Option<Vec<Vec<i16>>> {
     let k = kontext()?;
     match k.rechnen(xs, w, in_features, abstaende) {
         Ok(aus) => {
@@ -390,12 +412,13 @@ impl Kontext {
             // Puffer wird vor dem Ende dieser Ausleihe freigegeben. Der
             // Shader schreibt nicht in Puffer 0.
             let puffer = unsafe {
-                self.geraet.newBufferWithBytesNoCopy_length_options_deallocator(
-                    zeiger,
-                    ende - basis,
-                    MTLResourceOptions::StorageModeShared,
-                    None,
-                )
+                self.geraet
+                    .newBufferWithBytesNoCopy_length_options_deallocator(
+                        zeiger,
+                        ende - basis,
+                        MTLResourceOptions::StorageModeShared,
+                        None,
+                    )
             };
             if let Some(p) = puffer {
                 return Ok((p, anfang - basis));
@@ -449,10 +472,16 @@ impl Kontext {
             }
         }
         let eingaben = 2 * stapel + 1;
-        let (kacheln_x, kacheln_y) = (zeilen.div_ceil(KACHEL_ZEILEN), eingaben.div_ceil(KACHEL_EINGABEN));
+        let (kacheln_x, kacheln_y) = (
+            zeilen.div_ceil(KACHEL_ZEILEN),
+            eingaben.div_ceil(KACHEL_EINGABEN),
+        );
         let zu_gross = |n: usize| n > i32::MAX as usize;
-        if zu_gross(eingaben * spalten) || zu_gross(eingaben * zeilen) || zu_gross(zeilen * spalten) {
-            return Err(format!("{zeilen} x {spalten} bei {stapel} Eingaben sprengt die Indizes des Shaders"));
+        if zu_gross(eingaben * spalten) || zu_gross(eingaben * zeilen) || zu_gross(zeilen * spalten)
+        {
+            return Err(format!(
+                "{zeilen} x {spalten} bei {stapel} Eingaben sprengt die Indizes des Shaders"
+            ));
         }
 
         let mut vorrat = self.sperre.lock().unwrap_or_else(|e| e.into_inner());
@@ -462,8 +491,10 @@ impl Kontext {
             std::slice::from_raw_parts(job.betraege.as_ptr() as *const u8, job.betraege.len() * 2)
         })?;
         let codes = self.arbeitspuffer(&mut vorrat.codes, zeilen * spalten)?;
-        let zwischen =
-            self.arbeitspuffer(&mut vorrat.zwischen, kacheln_x * kacheln_y * KACHEL_ZEILEN * KACHEL_EINGABEN * 4)?;
+        let zwischen = self.arbeitspuffer(
+            &mut vorrat.zwischen,
+            kacheln_x * kacheln_y * KACHEL_ZEILEN * KACHEL_EINGABEN * 4,
+        )?;
         let summen = self.arbeitspuffer(&mut vorrat.summen, eingaben * zeilen * 8)?;
         let x = self.neuer_puffer(eingaben * spalten)?;
         let abst = self.neuer_puffer(zeilen)?;
@@ -472,7 +503,10 @@ impl Kontext {
         // SAFETY: `x` und `abst` sind frisch und gehoeren nur diesem Aufruf;
         // geschrieben werden genau `eingaben * spalten` und `zeilen` Byte.
         unsafe {
-            let ziel = std::slice::from_raw_parts_mut(x.contents().as_ptr() as *mut i8, eingaben * spalten);
+            let ziel = std::slice::from_raw_parts_mut(
+                x.contents().as_ptr() as *mut i8,
+                eingaben * spalten,
+            );
             let (hoch, rest) = ziel.split_at_mut(stapel * spalten);
             let (niedrig, einsen) = rest.split_at_mut(stapel * spalten);
             for (b, eingabe) in job.xs.iter().enumerate() {
@@ -483,13 +517,20 @@ impl Kontext {
                 }
             }
             einsen.fill(1);
-            std::ptr::copy_nonoverlapping(job.abstaende.as_ptr(), abst.contents().as_ptr() as *mut i8, zeilen);
+            std::ptr::copy_nonoverlapping(
+                job.abstaende.as_ptr(),
+                abst.contents().as_ptr() as *mut i8,
+                zeilen,
+            );
         }
 
         let puffer = self.schlange.commandBuffer().ok_or("kein Befehlspuffer")?;
         let kodierer = puffer.computeCommandEncoder().ok_or("kein Kodierer")?;
         let breite = self.gruppenprodukt.threadExecutionWidth() * SIMD_GRUPPEN;
-        let entpackform = Entpackform { zeilen: zeilen as i32, spalten: spalten as i32 };
+        let entpackform = Entpackform {
+            zeilen: zeilen as i32,
+            spalten: spalten as i32,
+        };
         let gruppenform = Gruppenform {
             zeilen: zeilen as i32,
             spalten: spalten as i32,
@@ -497,7 +538,10 @@ impl Kontext {
             kacheln_x: kacheln_x as i32,
             breite: breite as i32,
         };
-        let nachlaufform = Nachlaufform { zeilen: zeilen as i32, stapel: stapel as i32 };
+        let nachlaufform = Nachlaufform {
+            zeilen: zeilen as i32,
+            stapel: stapel as i32,
+        };
         // SAFETY: Die Indizes entsprechen den `[[buffer(n)]]` des Shaders, die
         // Versaetze liegen innerhalb der Puffer, und `setBytes` kopiert die
         // Formen. Der Shader schreibt weder in die Muster noch in die
@@ -506,43 +550,84 @@ impl Kontext {
             kodierer.setComputePipelineState(&self.entpacken);
             kodierer.setBuffer_offset_atIndex(Some(&muster), muster_versatz, 0);
             kodierer.setBuffer_offset_atIndex(Some(&codes), 0, 1);
-            kodierer.setBytes_length_atIndex(NonNull::from(&entpackform).cast(), std::mem::size_of::<Entpackform>(), 2);
+            kodierer.setBytes_length_atIndex(
+                NonNull::from(&entpackform).cast(),
+                std::mem::size_of::<Entpackform>(),
+                2,
+            );
             kodierer.dispatchThreads_threadsPerThreadgroup(
-                MTLSize { width: spalten / 4, height: zeilen, depth: 1 },
-                MTLSize { width: 32, height: 8.min(zeilen), depth: 1 },
+                MTLSize {
+                    width: spalten / 4,
+                    height: zeilen,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 32,
+                    height: 8.min(zeilen),
+                    depth: 1,
+                },
             );
 
             kodierer.setComputePipelineState(&self.gruppenprodukt);
             kodierer.setBuffer_offset_atIndex(Some(&codes), 0, 0);
             kodierer.setBuffer_offset_atIndex(Some(&x), 0, 1);
             kodierer.setBuffer_offset_atIndex(Some(&zwischen), 0, 2);
-            kodierer.setBytes_length_atIndex(NonNull::from(&gruppenform).cast(), std::mem::size_of::<Gruppenform>(), 3);
+            kodierer.setBytes_length_atIndex(
+                NonNull::from(&gruppenform).cast(),
+                std::mem::size_of::<Gruppenform>(),
+                3,
+            );
             kodierer.setBuffer_offset_atIndex(Some(&betraege), betraege_versatz, 4);
             kodierer.setBuffer_offset_atIndex(Some(&summen), 0, 5);
             kodierer.dispatchThreadgroups_threadsPerThreadgroup(
-                MTLSize { width: kacheln_x, height: kacheln_y, depth: 1 },
-                MTLSize { width: breite, height: 1, depth: 1 },
+                MTLSize {
+                    width: kacheln_x,
+                    height: kacheln_y,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: breite,
+                    height: 1,
+                    depth: 1,
+                },
             );
 
             kodierer.setComputePipelineState(&self.nachlauf_breit);
             kodierer.setBuffer_offset_atIndex(Some(&summen), 0, 0);
             kodierer.setBuffer_offset_atIndex(Some(&abst), 0, 1);
             kodierer.setBuffer_offset_atIndex(Some(&aus), 0, 2);
-            kodierer.setBytes_length_atIndex(NonNull::from(&nachlaufform).cast(), std::mem::size_of::<Nachlaufform>(), 3);
+            kodierer.setBytes_length_atIndex(
+                NonNull::from(&nachlaufform).cast(),
+                std::mem::size_of::<Nachlaufform>(),
+                3,
+            );
             kodierer.dispatchThreads_threadsPerThreadgroup(
-                MTLSize { width: zeilen, height: stapel, depth: 1 },
-                MTLSize { width: 32.min(zeilen), height: 8.min(stapel), depth: 1 },
+                MTLSize {
+                    width: zeilen,
+                    height: stapel,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 32.min(zeilen),
+                    height: 8.min(stapel),
+                    depth: 1,
+                },
             );
         }
         kodierer.endEncoding();
         puffer.commit();
         puffer.waitUntilCompleted();
         if let Some(fehler) = puffer.error() {
-            return Err(format!("Befehlspuffer gescheitert: {}", fehler.localizedDescription()));
+            return Err(format!(
+                "Befehlspuffer gescheitert: {}",
+                fehler.localizedDescription()
+            ));
         }
         // SAFETY: Der Befehlspuffer ist fertig; `aus` haelt `stapel * zeilen`
         // int16.
-        let werte = unsafe { std::slice::from_raw_parts(aus.contents().as_ptr() as *const i16, stapel * zeilen) };
+        let werte = unsafe {
+            std::slice::from_raw_parts(aus.contents().as_ptr() as *const i16, stapel * zeilen)
+        };
         Ok(werte.chunks_exact(zeilen).map(|z| z.to_vec()).collect())
     }
 
@@ -568,7 +653,8 @@ impl Kontext {
         let zu_gross = |n: usize| n > i32::MAX as usize;
         let mut lagen = Vec::with_capacity(jobs.len());
         let (mut gx, mut ga, mut go) = (0usize, 0usize, 0usize);
-        let (mut max_codes, mut max_zwischen, mut max_summen, mut max_xsummen) = (0usize, 0usize, 0usize, 0usize);
+        let (mut max_codes, mut max_zwischen, mut max_summen, mut max_xsummen) =
+            (0usize, 0usize, 0usize, 0usize);
         for job in jobs {
             let (zeilen, stapel, spalten) = (job.abstaende.len(), job.xs.len(), job.spalten);
             if spalten == 0 || spalten % 128 != 0 {
@@ -588,16 +674,29 @@ impl Kontext {
                 }
             }
             let eingaben = 2 * stapel + 1;
-            if zu_gross(eingaben * spalten) || zu_gross(eingaben * zeilen) || zu_gross(zeilen * spalten) {
-                return Err(format!("{zeilen} x {spalten} bei {stapel} Eingaben sprengt die Indizes des Shaders"));
+            if zu_gross(eingaben * spalten)
+                || zu_gross(eingaben * zeilen)
+                || zu_gross(zeilen * spalten)
+            {
+                return Err(format!(
+                    "{zeilen} x {spalten} bei {stapel} Eingaben sprengt die Indizes des Shaders"
+                ));
             }
-            let (kacheln_x, kacheln_y) = (zeilen.div_ceil(KACHEL_ZEILEN), eingaben.div_ceil(KACHEL_EINGABEN));
-            lagen.push(Lage { x: gx, a: ga, o: go });
+            let (kacheln_x, kacheln_y) = (
+                zeilen.div_ceil(KACHEL_ZEILEN),
+                eingaben.div_ceil(KACHEL_EINGABEN),
+            );
+            lagen.push(Lage {
+                x: gx,
+                a: ga,
+                o: go,
+            });
             gx += eingaben * spalten;
             ga += zeilen;
             go += stapel * zeilen * 2;
             max_codes = max_codes.max(zeilen * spalten);
-            max_zwischen = max_zwischen.max(kacheln_x * kacheln_y * KACHEL_ZEILEN * KACHEL_EINGABEN * 4);
+            max_zwischen =
+                max_zwischen.max(kacheln_x * kacheln_y * KACHEL_ZEILEN * KACHEL_EINGABEN * 4);
             max_summen = max_summen.max(eingaben * zeilen * 8);
             max_xsummen = max_xsummen.max(eingaben * gruppen * 4);
         }
@@ -655,8 +754,14 @@ impl Kontext {
             let (zeilen, stapel, spalten) = (job.abstaende.len(), job.xs.len(), job.spalten);
             let (eingaben, gruppen) = (2 * stapel + 1, spalten / 128);
             let kacheln_x = zeilen.div_ceil(KACHEL_ZEILEN);
-            let entpackform = Entpackform { zeilen: zeilen as i32, spalten: spalten as i32 };
-            let summenform = Summenform { spalten: spalten as i32, eingaben: eingaben as i32 };
+            let entpackform = Entpackform {
+                zeilen: zeilen as i32,
+                spalten: spalten as i32,
+            };
+            let summenform = Summenform {
+                spalten: spalten as i32,
+                eingaben: eingaben as i32,
+            };
             let gruppenform = Gruppenform {
                 zeilen: zeilen as i32,
                 spalten: spalten as i32,
@@ -664,7 +769,10 @@ impl Kontext {
                 kacheln_x: kacheln_x as i32,
                 breite: breite as i32,
             };
-            let nachlaufform = Nachlaufform { zeilen: zeilen as i32, stapel: stapel as i32 };
+            let nachlaufform = Nachlaufform {
+                zeilen: zeilen as i32,
+                stapel: stapel as i32,
+            };
             // SAFETY: Die Indizes entsprechen den `[[buffer(n)]]` des Shaders,
             // die Versaetze liegen innerhalb der Puffer, und `setBytes`
             // kopiert die Formen. Der Shader schreibt weder in die Codes
@@ -673,42 +781,90 @@ impl Kontext {
                 kodierer.setComputePipelineState(&self.entpacken_vierbit);
                 kodierer.setBuffer_offset_atIndex(Some(cw), *cv, 0);
                 kodierer.setBuffer_offset_atIndex(Some(&codes), 0, 1);
-                kodierer.setBytes_length_atIndex(NonNull::from(&entpackform).cast(), std::mem::size_of::<Entpackform>(), 2);
+                kodierer.setBytes_length_atIndex(
+                    NonNull::from(&entpackform).cast(),
+                    std::mem::size_of::<Entpackform>(),
+                    2,
+                );
                 kodierer.dispatchThreads_threadsPerThreadgroup(
-                    MTLSize { width: spalten / 2, height: zeilen, depth: 1 },
-                    MTLSize { width: 32, height: 8.min(zeilen), depth: 1 },
+                    MTLSize {
+                        width: spalten / 2,
+                        height: zeilen,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: 32,
+                        height: 8.min(zeilen),
+                        depth: 1,
+                    },
                 );
 
                 kodierer.setComputePipelineState(&self.gruppensummen);
                 kodierer.setBuffer_offset_atIndex(Some(&x), lage.x, 0);
                 kodierer.setBuffer_offset_atIndex(Some(&xsummen), 0, 1);
-                kodierer.setBytes_length_atIndex(NonNull::from(&summenform).cast(), std::mem::size_of::<Summenform>(), 2);
+                kodierer.setBytes_length_atIndex(
+                    NonNull::from(&summenform).cast(),
+                    std::mem::size_of::<Summenform>(),
+                    2,
+                );
                 kodierer.dispatchThreads_threadsPerThreadgroup(
-                    MTLSize { width: gruppen, height: eingaben, depth: 1 },
-                    MTLSize { width: 8.min(gruppen), height: 32.min(eingaben), depth: 1 },
+                    MTLSize {
+                        width: gruppen,
+                        height: eingaben,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: 8.min(gruppen),
+                        height: 32.min(eingaben),
+                        depth: 1,
+                    },
                 );
 
                 kodierer.setComputePipelineState(&self.gruppenprodukt_vierbit);
                 kodierer.setBuffer_offset_atIndex(Some(&codes), 0, 0);
                 kodierer.setBuffer_offset_atIndex(Some(&x), lage.x, 1);
                 kodierer.setBuffer_offset_atIndex(Some(&zwischen), 0, 2);
-                kodierer.setBytes_length_atIndex(NonNull::from(&gruppenform).cast(), std::mem::size_of::<Gruppenform>(), 3);
+                kodierer.setBytes_length_atIndex(
+                    NonNull::from(&gruppenform).cast(),
+                    std::mem::size_of::<Gruppenform>(),
+                    3,
+                );
                 kodierer.setBuffer_offset_atIndex(Some(gw), *gv, 4);
                 kodierer.setBuffer_offset_atIndex(Some(&summen), 0, 5);
                 kodierer.setBuffer_offset_atIndex(Some(&xsummen), 0, 6);
                 kodierer.dispatchThreadgroups_threadsPerThreadgroup(
-                    MTLSize { width: kacheln_x, height: eingaben.div_ceil(KACHEL_EINGABEN), depth: 1 },
-                    MTLSize { width: breite, height: 1, depth: 1 },
+                    MTLSize {
+                        width: kacheln_x,
+                        height: eingaben.div_ceil(KACHEL_EINGABEN),
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: breite,
+                        height: 1,
+                        depth: 1,
+                    },
                 );
 
                 kodierer.setComputePipelineState(&self.nachlauf_breit);
                 kodierer.setBuffer_offset_atIndex(Some(&summen), 0, 0);
                 kodierer.setBuffer_offset_atIndex(Some(&abst), lage.a, 1);
                 kodierer.setBuffer_offset_atIndex(Some(&aus), lage.o, 2);
-                kodierer.setBytes_length_atIndex(NonNull::from(&nachlaufform).cast(), std::mem::size_of::<Nachlaufform>(), 3);
+                kodierer.setBytes_length_atIndex(
+                    NonNull::from(&nachlaufform).cast(),
+                    std::mem::size_of::<Nachlaufform>(),
+                    3,
+                );
                 kodierer.dispatchThreads_threadsPerThreadgroup(
-                    MTLSize { width: zeilen, height: stapel, depth: 1 },
-                    MTLSize { width: 32.min(zeilen), height: 8.min(stapel), depth: 1 },
+                    MTLSize {
+                        width: zeilen,
+                        height: stapel,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: 32.min(zeilen),
+                        height: 8.min(stapel),
+                        depth: 1,
+                    },
                 );
             }
         }
@@ -716,7 +872,10 @@ impl Kontext {
         puffer.commit();
         puffer.waitUntilCompleted();
         if let Some(fehler) = puffer.error() {
-            return Err(format!("Befehlspuffer gescheitert: {}", fehler.localizedDescription()));
+            return Err(format!(
+                "Befehlspuffer gescheitert: {}",
+                fehler.localizedDescription()
+            ));
         }
         Ok(jobs
             .iter()
@@ -729,7 +888,10 @@ impl Kontext {
                 // SAFETY: Der Befehlspuffer ist fertig; der Abschnitt haelt
                 // `stapel * zeilen` int16 dieses Auftrags.
                 let werte = unsafe {
-                    std::slice::from_raw_parts((aus.contents().as_ptr() as *const i16).add(lage.o / 2), stapel * zeilen)
+                    std::slice::from_raw_parts(
+                        (aus.contents().as_ptr() as *const i16).add(lage.o / 2),
+                        stapel * zeilen,
+                    )
                 };
                 werte.chunks_exact(zeilen).map(|z| z.to_vec()).collect()
             })
@@ -743,7 +905,12 @@ impl Kontext {
         in_features: usize,
         abstaende: &[i8],
     ) -> Result<Vec<Vec<i16>>, String> {
-        let mut aus = self.rechnen_viele(&[Job { xs, w, spalten: in_features, abstaende }])?;
+        let mut aus = self.rechnen_viele(&[Job {
+            xs,
+            w,
+            spalten: in_features,
+            abstaende,
+        }])?;
         Ok(aus.pop().unwrap_or_default())
     }
 
@@ -756,14 +923,23 @@ impl Kontext {
     /// ⚑ **int32 genuegt je Produkt** wie dort: `|w|, |x| ≤ 128`, also
     /// `|W·x| ≤ spalten · 16 384`, unter `2³¹` bis zur
     /// `HOECHSTE_SPALTENZAHL`.
-    fn rechnen_a8(&self, xs: &[&[i8]], w: &[i8], spalten: usize, abstaende: &[i8]) -> Result<Vec<Vec<i16>>, String> {
+    fn rechnen_a8(
+        &self,
+        xs: &[&[i8]],
+        w: &[i8],
+        spalten: usize,
+        abstaende: &[i8],
+    ) -> Result<Vec<Vec<i16>>, String> {
         let (zeilen, stapel) = (abstaende.len(), xs.len());
         if zeilen == 0 || stapel == 0 {
             return Ok(vec![Vec::new(); stapel]);
         }
         let zu_gross = |n: usize| n > i32::MAX as usize;
-        if zu_gross(stapel * spalten) || zu_gross(stapel * zeilen * 4) || zu_gross(zeilen * spalten) {
-            return Err(format!("{zeilen} x {spalten} bei {stapel} Eingaben sprengt die Indizes des Shaders"));
+        if zu_gross(stapel * spalten) || zu_gross(stapel * zeilen * 4) || zu_gross(zeilen * spalten)
+        {
+            return Err(format!(
+                "{zeilen} x {spalten} bei {stapel} Eingaben sprengt die Indizes des Shaders"
+            ));
         }
         if xs.iter().any(|x| x.len() != spalten) || w.len() != zeilen * spalten {
             return Err("Eingaben oder Gewichte passen nicht zur Form".into());
@@ -777,50 +953,91 @@ impl Kontext {
         // SAFETY: Die Puffer gehoeren fuer die Dauer der Sperre nur diesem
         // Aufruf und sind gross genug; die GPU rechnet erst nach `commit`.
         unsafe {
-            let ziel = std::slice::from_raw_parts_mut(x.contents().as_ptr() as *mut i8, stapel * spalten);
+            let ziel =
+                std::slice::from_raw_parts_mut(x.contents().as_ptr() as *mut i8, stapel * spalten);
             for (b, eingabe) in xs.iter().enumerate() {
                 ziel[b * spalten..(b + 1) * spalten].copy_from_slice(eingabe);
             }
-            std::ptr::copy_nonoverlapping(abstaende.as_ptr(), abst.contents().as_ptr() as *mut i8, zeilen);
+            std::ptr::copy_nonoverlapping(
+                abstaende.as_ptr(),
+                abst.contents().as_ptr() as *mut i8,
+                zeilen,
+            );
         }
         let puffer = self.schlange.commandBuffer().ok_or("kein Befehlspuffer")?;
         let kodierer = puffer.computeCommandEncoder().ok_or("kein Kodierer")?;
         let breite = self.produkt.threadExecutionWidth() * SIMD_GRUPPEN;
         kodierer.setComputePipelineState(&self.produkt);
-        let form = Produktform { zeilen: zeilen as i32, spalten: spalten as i32, eingaben: stapel as i32 };
+        let form = Produktform {
+            zeilen: zeilen as i32,
+            spalten: spalten as i32,
+            eingaben: stapel as i32,
+        };
         // SAFETY: Die Indizes entsprechen den `[[buffer(n)]]` des Shaders,
         // die Versaetze liegen in den Puffern, `setBytes` kopiert die Form.
         unsafe {
             kodierer.setBuffer_offset_atIndex(Some(&gew), versatz, 0);
             kodierer.setBuffer_offset_atIndex(Some(&x), 0, 1);
             kodierer.setBuffer_offset_atIndex(Some(&c), 0, 2);
-            kodierer.setBytes_length_atIndex(NonNull::from(&form).cast(), std::mem::size_of::<Produktform>(), 3);
+            kodierer.setBytes_length_atIndex(
+                NonNull::from(&form).cast(),
+                std::mem::size_of::<Produktform>(),
+                3,
+            );
         }
         kodierer.dispatchThreadgroups_threadsPerThreadgroup(
-            MTLSize { width: zeilen.div_ceil(KACHEL_ZEILEN), height: stapel.div_ceil(KACHEL_EINGABEN), depth: 1 },
-            MTLSize { width: breite, height: 1, depth: 1 },
+            MTLSize {
+                width: zeilen.div_ceil(KACHEL_ZEILEN),
+                height: stapel.div_ceil(KACHEL_EINGABEN),
+                depth: 1,
+            },
+            MTLSize {
+                width: breite,
+                height: 1,
+                depth: 1,
+            },
         );
         kodierer.setComputePipelineState(&self.nachlauf_a8);
-        let nform = Nachlaufform { zeilen: zeilen as i32, stapel: stapel as i32 };
+        let nform = Nachlaufform {
+            zeilen: zeilen as i32,
+            stapel: stapel as i32,
+        };
         // SAFETY: wie oben.
         unsafe {
             kodierer.setBuffer_offset_atIndex(Some(&c), 0, 0);
             kodierer.setBuffer_offset_atIndex(Some(&abst), 0, 1);
             kodierer.setBuffer_offset_atIndex(Some(&aus), 0, 2);
-            kodierer.setBytes_length_atIndex(NonNull::from(&nform).cast(), std::mem::size_of::<Nachlaufform>(), 3);
+            kodierer.setBytes_length_atIndex(
+                NonNull::from(&nform).cast(),
+                std::mem::size_of::<Nachlaufform>(),
+                3,
+            );
         }
         kodierer.dispatchThreads_threadsPerThreadgroup(
-            MTLSize { width: zeilen, height: stapel, depth: 1 },
-            MTLSize { width: 32.min(zeilen), height: 8.min(stapel), depth: 1 },
+            MTLSize {
+                width: zeilen,
+                height: stapel,
+                depth: 1,
+            },
+            MTLSize {
+                width: 32.min(zeilen),
+                height: 8.min(stapel),
+                depth: 1,
+            },
         );
         kodierer.endEncoding();
         puffer.commit();
         puffer.waitUntilCompleted();
         if let Some(fehler) = puffer.error() {
-            return Err(format!("Befehlspuffer gescheitert: {}", fehler.localizedDescription()));
+            return Err(format!(
+                "Befehlspuffer gescheitert: {}",
+                fehler.localizedDescription()
+            ));
         }
         // SAFETY: Der Befehlspuffer ist fertig; `aus` haelt `stapel * zeilen` int16.
-        let werte = unsafe { std::slice::from_raw_parts(aus.contents().as_ptr() as *const i16, stapel * zeilen) };
+        let werte = unsafe {
+            std::slice::from_raw_parts(aus.contents().as_ptr() as *const i16, stapel * zeilen)
+        };
         Ok(werte.chunks_exact(zeilen).map(|z| z.to_vec()).collect())
     }
 
@@ -845,15 +1062,25 @@ impl Kontext {
         for job in jobs {
             let (zeilen, stapel, spalten) = (job.abstaende.len(), job.xs.len(), job.spalten);
             let eingaben = 2 * stapel + 1;
-            if zu_gross(eingaben * spalten) || zu_gross(eingaben * zeilen) || zu_gross(zeilen * spalten) {
-                return Err(format!("{zeilen} x {spalten} bei {stapel} Eingaben sprengt die Indizes des Shaders"));
+            if zu_gross(eingaben * spalten)
+                || zu_gross(eingaben * zeilen)
+                || zu_gross(zeilen * spalten)
+            {
+                return Err(format!(
+                    "{zeilen} x {spalten} bei {stapel} Eingaben sprengt die Indizes des Shaders"
+                ));
             }
             for x in job.xs {
                 if x.len() != spalten {
                     return Err(format!("Eingabe mit {} statt {spalten} Elementen", x.len()));
                 }
             }
-            lagen.push(Lage { x: gx, c: gc, a: ga, o: go });
+            lagen.push(Lage {
+                x: gx,
+                c: gc,
+                a: ga,
+                o: go,
+            });
             gx += eingaben * spalten;
             gc += eingaben * zeilen * 4;
             ga += zeilen;
@@ -863,8 +1090,10 @@ impl Kontext {
 
         let mut vorrat = self.sperre.lock().unwrap_or_else(|e| e.into_inner());
 
-        let gewichte: Vec<(Puffer, usize)> =
-            jobs.iter().map(|j| self.gewichtspuffer(j.w)).collect::<Result<_, _>>()?;
+        let gewichte: Vec<(Puffer, usize)> = jobs
+            .iter()
+            .map(|j| self.gewichtspuffer(j.w))
+            .collect::<Result<_, _>>()?;
         let x = self.arbeitspuffer(&mut vorrat.eingaben, gx)?;
         let c = self.arbeitspuffer(&mut vorrat.teile, gc)?;
         let abst = self.arbeitspuffer(&mut vorrat.abstaende, ga)?;
@@ -911,7 +1140,11 @@ impl Kontext {
             }
             let (zeilen, stapel, spalten) = (job.abstaende.len(), job.xs.len(), job.spalten);
             let eingaben = 2 * stapel + 1;
-            let form = Produktform { zeilen: zeilen as i32, spalten: spalten as i32, eingaben: eingaben as i32 };
+            let form = Produktform {
+                zeilen: zeilen as i32,
+                spalten: spalten as i32,
+                eingaben: eingaben as i32,
+            };
             // SAFETY: Die Indizes entsprechen den `[[buffer(n)]]` des Shaders,
             // die Versaetze liegen innerhalb der Puffer, und `setBytes`
             // kopiert die Form.
@@ -919,11 +1152,23 @@ impl Kontext {
                 kodierer.setBuffer_offset_atIndex(Some(gew), *versatz, 0);
                 kodierer.setBuffer_offset_atIndex(Some(&x), lage.x, 1);
                 kodierer.setBuffer_offset_atIndex(Some(&c), lage.c, 2);
-                kodierer.setBytes_length_atIndex(NonNull::from(&form).cast(), std::mem::size_of::<Produktform>(), 3);
+                kodierer.setBytes_length_atIndex(
+                    NonNull::from(&form).cast(),
+                    std::mem::size_of::<Produktform>(),
+                    3,
+                );
             }
             kodierer.dispatchThreadgroups_threadsPerThreadgroup(
-                MTLSize { width: zeilen.div_ceil(KACHEL_ZEILEN), height: eingaben.div_ceil(KACHEL_EINGABEN), depth: 1 },
-                MTLSize { width: breite, height: 1, depth: 1 },
+                MTLSize {
+                    width: zeilen.div_ceil(KACHEL_ZEILEN),
+                    height: eingaben.div_ceil(KACHEL_EINGABEN),
+                    depth: 1,
+                },
+                MTLSize {
+                    width: breite,
+                    height: 1,
+                    depth: 1,
+                },
             );
         }
 
@@ -933,24 +1178,42 @@ impl Kontext {
                 continue;
             }
             let (zeilen, stapel) = (job.abstaende.len(), job.xs.len());
-            let form = Nachlaufform { zeilen: zeilen as i32, stapel: stapel as i32 };
+            let form = Nachlaufform {
+                zeilen: zeilen as i32,
+                stapel: stapel as i32,
+            };
             // SAFETY: wie oben.
             unsafe {
                 kodierer.setBuffer_offset_atIndex(Some(&c), lage.c, 0);
                 kodierer.setBuffer_offset_atIndex(Some(&abst), lage.a, 1);
                 kodierer.setBuffer_offset_atIndex(Some(&aus), lage.o, 2);
-                kodierer.setBytes_length_atIndex(NonNull::from(&form).cast(), std::mem::size_of::<Nachlaufform>(), 3);
+                kodierer.setBytes_length_atIndex(
+                    NonNull::from(&form).cast(),
+                    std::mem::size_of::<Nachlaufform>(),
+                    3,
+                );
             }
             kodierer.dispatchThreads_threadsPerThreadgroup(
-                MTLSize { width: zeilen, height: stapel, depth: 1 },
-                MTLSize { width: 32.min(zeilen), height: 8.min(stapel), depth: 1 },
+                MTLSize {
+                    width: zeilen,
+                    height: stapel,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 32.min(zeilen),
+                    height: 8.min(stapel),
+                    depth: 1,
+                },
             );
         }
         kodierer.endEncoding();
         puffer.commit();
         puffer.waitUntilCompleted();
         if let Some(fehler) = puffer.error() {
-            return Err(format!("Befehlspuffer gescheitert: {}", fehler.localizedDescription()));
+            return Err(format!(
+                "Befehlspuffer gescheitert: {}",
+                fehler.localizedDescription()
+            ));
         }
 
         Ok(jobs
@@ -1007,15 +1270,36 @@ impl Kontext {
             stapel: usize,
         }
         let faelle = [
-            Fall { name: "Extremwerte", zeilen: 67, spalten: 9_728, stapel: 17 },
-            Fall { name: "Zufall", zeilen: 130, spalten: 1_003, stapel: 33 },
-            Fall { name: "klein", zeilen: 3, spalten: 5, stapel: 2 },
+            Fall {
+                name: "Extremwerte",
+                zeilen: 67,
+                spalten: 9_728,
+                stapel: 17,
+            },
+            Fall {
+                name: "Zufall",
+                zeilen: 130,
+                spalten: 1_003,
+                stapel: 33,
+            },
+            Fall {
+                name: "klein",
+                zeilen: 3,
+                spalten: 5,
+                stapel: 2,
+            },
         ];
         for fall in &faelle {
             let (zeilen, spalten, stapel) = (fall.zeilen, fall.spalten, fall.stapel);
             let w: Vec<i8> = (0..zeilen * spalten)
                 .map(|i| match fall.name {
-                    "Extremwerte" => if (i / spalten) % 2 == 0 { -128 } else { 127 },
+                    "Extremwerte" => {
+                        if (i / spalten) % 2 == 0 {
+                            -128
+                        } else {
+                            127
+                        }
+                    }
                     _ => zufall() as i8,
                 })
                 .collect();
@@ -1023,7 +1307,13 @@ impl Kontext {
                 .map(|b| {
                     (0..spalten)
                         .map(|_| match fall.name {
-                            "Extremwerte" => if b % 2 == 0 { i16::MIN } else { i16::MAX },
+                            "Extremwerte" => {
+                                if b % 2 == 0 {
+                                    i16::MIN
+                                } else {
+                                    i16::MAX
+                                }
+                            }
                             _ => zufall() as i16,
                         })
                         .collect()
@@ -1035,17 +1325,21 @@ impl Kontext {
             let w_shifts: Vec<u8> = (0..zeilen).map(|z| [9u8, 3, 0, 0][z % 4]).collect();
             let ziele: Vec<u8> = (0..zeilen).map(|z| [0u8, 0, 11, 12][z % 4]).collect();
             let act = 11u8;
-            let abstaende: Vec<i8> =
-                (0..zeilen).map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8).collect();
+            let abstaende: Vec<i8> = (0..zeilen)
+                .map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8)
+                .collect();
 
             let gpu = self.rechnen(&xs, &w, spalten, &abstaende)?;
-            let cpu = crate::linear::linear_w8a16_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
+            let cpu =
+                crate::linear::linear_w8a16_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
             if gpu != cpu {
                 let (b, z) = gpu
                     .iter()
                     .zip(cpu.iter())
                     .enumerate()
-                    .find_map(|(b, (g, c))| g.iter().zip(c).position(|(g, c)| g != c).map(|z| (b, z)))
+                    .find_map(|(b, (g, c))| {
+                        g.iter().zip(c).position(|(g, c)| g != c).map(|z| (b, z))
+                    })
                     .unwrap_or((0, 0));
                 return Err(format!(
                     "{}: {zeilen} x {spalten} bei {stapel} Eingaben weicht ab, zuerst Eingabe {b}, Zeile {z}: GPU {} gegen CPU {}",
@@ -1057,26 +1351,66 @@ impl Kontext {
         // ⚑ **W8A8 gegen die CPU**: die Raender beider Seiten (-128, 127),
         // Kachelraender, alle Faelle der Umskalierung; der kleine Fall laeuft
         // zweimal, damit auch die wiederverwendeten Puffer geprueft sind.
-        for (nummer, &(zeilen, spalten, stapel)) in
-            [(67usize, 9_728usize, 17usize), (130, 1_003, 33), (3, 5, 2), (3, 5, 2)].iter().enumerate()
+        for (nummer, &(zeilen, spalten, stapel)) in [
+            (67usize, 9_728usize, 17usize),
+            (130, 1_003, 33),
+            (3, 5, 2),
+            (3, 5, 2),
+        ]
+        .iter()
+        .enumerate()
         {
             let w: Vec<i8> = (0..zeilen * spalten)
-                .map(|i| if nummer == 0 { if (i / spalten) % 2 == 0 { -128 } else { 127 } } else { zufall() as i8 })
+                .map(|i| {
+                    if nummer == 0 {
+                        if (i / spalten) % 2 == 0 {
+                            -128
+                        } else {
+                            127
+                        }
+                    } else {
+                        zufall() as i8
+                    }
+                })
                 .collect();
             let eingaben: Vec<Vec<i8>> = (0..stapel)
-                .map(|b| (0..spalten).map(|_| if nummer == 0 { if b % 2 == 0 { -128 } else { 127 } } else { zufall() as i8 }).collect())
+                .map(|b| {
+                    (0..spalten)
+                        .map(|_| {
+                            if nummer == 0 {
+                                if b % 2 == 0 {
+                                    -128
+                                } else {
+                                    127
+                                }
+                            } else {
+                                zufall() as i8
+                            }
+                        })
+                        .collect()
+                })
                 .collect();
             let xs: Vec<&[i8]> = eingaben.iter().map(|e| e.as_slice()).collect();
             let w_shifts: Vec<u8> = (0..zeilen).map(|z| [9u8, 3, 0, 0][z % 4]).collect();
             let ziele: Vec<u8> = (0..zeilen).map(|z| [0u8, 0, 11, 12][z % 4]).collect();
             let act = 11u8;
-            let abstaende: Vec<i8> = (0..zeilen).map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8).collect();
+            let abstaende: Vec<i8> = (0..zeilen)
+                .map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8)
+                .collect();
             let gpu = self.rechnen_a8(&xs, &w, spalten, &abstaende)?;
-            let cpu = crate::linear::linear_w8a8_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
+            let cpu =
+                crate::linear::linear_w8a8_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
             if gpu != cpu {
-                return Err(format!("W8A8: {zeilen} x {spalten} bei {stapel} Eingaben weicht ab"));
+                return Err(format!(
+                    "W8A8: {zeilen} x {spalten} bei {stapel} Eingaben weicht ab"
+                ));
             }
-            if nummer == 1 && gpu.iter().flatten().all(|v| *v == 0 || v.unsigned_abs() >= 32_767) {
+            if nummer == 1
+                && gpu
+                    .iter()
+                    .flatten()
+                    .all(|v| *v == 0 || v.unsigned_abs() >= 32_767)
+            {
                 return Err("W8A8: die Selbstpruefung rechnet nur Nullen oder Saettigung".into());
             }
         }
@@ -1086,8 +1420,14 @@ impl Kontext {
         // die Raender des Wertebereichs der Eingaben; der dritte Fall laeuft
         // zweimal, damit auch die wiederverwendeten Arbeitspuffer geprueft
         // sind.
-        for (nummer, &(zeilen, spalten, stapel)) in
-            [(67usize, 1_280usize, 17usize), (130, 384, 33), (3, 128, 2), (3, 128, 2)].iter().enumerate()
+        for (nummer, &(zeilen, spalten, stapel)) in [
+            (67usize, 1_280usize, 17usize),
+            (130, 384, 33),
+            (3, 128, 2),
+            (3, 128, 2),
+        ]
+        .iter()
+        .enumerate()
         {
             let gruppen = spalten / 128;
             let muster: Vec<u8> = (0..zeilen * spalten / 4)
@@ -1095,13 +1435,23 @@ impl Kontext {
                     let r = zufall();
                     // Meist die drei ternaeren Codes, gelegentlich Code 3.
                     (0..4).fold(0u8, |b, s| {
-                        let code = if nummer == 0 && i % 97 == 0 { 3 } else { ((r >> (8 * s)) % 3) as u8 };
+                        let code = if nummer == 0 && i % 97 == 0 {
+                            3
+                        } else {
+                            ((r >> (8 * s)) % 3) as u8
+                        };
                         b | (code << (2 * s))
                     })
                 })
                 .collect();
             let betraege: Vec<i16> = (0..zeilen * gruppen)
-                .map(|i| if nummer == 0 && i % 5 == 0 { i16::MAX } else { (zufall() % 16_384) as i16 })
+                .map(|i| {
+                    if nummer == 0 && i % 5 == 0 {
+                        i16::MAX
+                    } else {
+                        (zufall() % 16_384) as i16
+                    }
+                })
                 .collect();
             let eingaben: Vec<Vec<i16>> = (0..stapel)
                 .map(|b| {
@@ -1118,25 +1468,49 @@ impl Kontext {
             let w_shifts: Vec<u8> = (0..zeilen).map(|z| [20u8, 14, 9, 9][z % 4]).collect();
             let ziele: Vec<u8> = (0..zeilen).map(|z| [0u8, 3, 20, 21][z % 4]).collect();
             let act = 11u8;
-            let abstaende: Vec<i8> = (0..zeilen).map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8).collect();
-            let job = Ternaerjob { xs: &xs, muster: &muster, betraege: &betraege, spalten, abstaende: &abstaende };
+            let abstaende: Vec<i8> = (0..zeilen)
+                .map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8)
+                .collect();
+            let job = Ternaerjob {
+                xs: &xs,
+                muster: &muster,
+                betraege: &betraege,
+                spalten,
+                abstaende: &abstaende,
+            };
             let gpu = self.rechnen_ternaer(&job)?;
             let matrix = crate::ternaer::Ternaermatrix::neu(&muster, &betraege, zeilen, spalten)?;
-            let cpu = crate::linear::linear_matrix_pc_stapel_cpu(&xs, matrix.into(), spalten, &w_shifts, act, &ziele);
+            let cpu = crate::linear::linear_matrix_pc_stapel_cpu(
+                &xs,
+                matrix.into(),
+                spalten,
+                &w_shifts,
+                act,
+                &ziele,
+            );
             if gpu != cpu {
                 let (b, z) = gpu
                     .iter()
                     .zip(cpu.iter())
                     .enumerate()
-                    .find_map(|(b, (g, c))| g.iter().zip(c).position(|(g, c)| g != c).map(|z| (b, z)))
+                    .find_map(|(b, (g, c))| {
+                        g.iter().zip(c).position(|(g, c)| g != c).map(|z| (b, z))
+                    })
                     .unwrap_or((0, 0));
                 return Err(format!(
                     "ternaer: {zeilen} x {spalten} bei {stapel} Eingaben weicht ab, zuerst Eingabe {b}, Zeile {z}: GPU {} gegen CPU {}",
                     gpu[b][z], cpu[b][z]
                 ));
             }
-            if nummer == 0 && !cpu.iter().flatten().any(|&v| v != 0 && v != i16::MAX && v != i16::MIN) {
-                return Err("ternaer: die Selbstpruefung rechnet nur Nullen oder Saettigung".into());
+            if nummer == 0
+                && !cpu
+                    .iter()
+                    .flatten()
+                    .any(|&v| v != 0 && v != i16::MAX && v != i16::MIN)
+            {
+                return Err(
+                    "ternaer: die Selbstpruefung rechnet nur Nullen oder Saettigung".into(),
+                );
             }
         }
 
@@ -1147,64 +1521,102 @@ impl Kontext {
         // Befehlspuffer, damit die geteilten Arbeitspuffer und die Abschnitte
         // je Auftrag geprueft sind.
         type Vierbitfall = (Vec<u8>, Vec<u8>, Vec<Vec<i16>>, Vec<u8>, Vec<u8>, usize);
-        let vierbitfaelle: Vec<Vierbitfall> = [(67usize, 1_280usize, 17usize), (130, 384, 33), (3, 128, 2), (200, 256, 1)]
-            .iter()
-            .enumerate()
-            .map(|(nummer, &(zeilen, spalten, stapel))| {
-                let gruppen = spalten / 128;
-                let codes: Vec<u8> =
-                    (0..zeilen * spalten / 2).map(|i| if nummer == 0 && i % 89 == 0 { 0xFF } else { zufall() as u8 }).collect();
-                let gitter: Vec<u8> = (0..zeilen * gruppen)
-                    .flat_map(|g| match (nummer, g % 7, g % 11) {
-                        (0, 0, _) => [255u8, 0x80],
-                        (0, _, 0) => [0u8, zufall() as u8],
-                        _ => {
-                            let r = zufall();
-                            [r as u8, (r >> 8) as u8]
-                        }
-                    })
-                    .collect();
-                let eingaben: Vec<Vec<i16>> = (0..stapel)
-                    .map(|b| {
-                        (0..spalten)
-                            .map(|i| match (nummer, (b + i) % 7) {
-                                (0, 0) => i16::MIN,
-                                (0, 1) => i16::MAX,
-                                _ => zufall() as i16,
-                            })
-                            .collect()
-                    })
-                    .collect();
-                let w_shifts: Vec<u8> = (0..zeilen).map(|z| [20u8, 14, 9, 9][z % 4]).collect();
-                let ziele: Vec<u8> = (0..zeilen).map(|z| [0u8, 3, 20, 21][z % 4]).collect();
-                (codes, gitter, eingaben, w_shifts, ziele, spalten)
-            })
-            .collect();
+        let vierbitfaelle: Vec<Vierbitfall> = [
+            (67usize, 1_280usize, 17usize),
+            (130, 384, 33),
+            (3, 128, 2),
+            (200, 256, 1),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(nummer, &(zeilen, spalten, stapel))| {
+            let gruppen = spalten / 128;
+            let codes: Vec<u8> = (0..zeilen * spalten / 2)
+                .map(|i| {
+                    if nummer == 0 && i % 89 == 0 {
+                        0xFF
+                    } else {
+                        zufall() as u8
+                    }
+                })
+                .collect();
+            let gitter: Vec<u8> = (0..zeilen * gruppen)
+                .flat_map(|g| match (nummer, g % 7, g % 11) {
+                    (0, 0, _) => [255u8, 0x80],
+                    (0, _, 0) => [0u8, zufall() as u8],
+                    _ => {
+                        let r = zufall();
+                        [r as u8, (r >> 8) as u8]
+                    }
+                })
+                .collect();
+            let eingaben: Vec<Vec<i16>> = (0..stapel)
+                .map(|b| {
+                    (0..spalten)
+                        .map(|i| match (nummer, (b + i) % 7) {
+                            (0, 0) => i16::MIN,
+                            (0, 1) => i16::MAX,
+                            _ => zufall() as i16,
+                        })
+                        .collect()
+                })
+                .collect();
+            let w_shifts: Vec<u8> = (0..zeilen).map(|z| [20u8, 14, 9, 9][z % 4]).collect();
+            let ziele: Vec<u8> = (0..zeilen).map(|z| [0u8, 3, 20, 21][z % 4]).collect();
+            (codes, gitter, eingaben, w_shifts, ziele, spalten)
+        })
+        .collect();
         let act = 11u8;
-        let scheiben: Vec<Vec<&[i16]>> =
-            vierbitfaelle.iter().map(|(_, _, e, _, _, _)| e.iter().map(|v| v.as_slice()).collect()).collect();
+        let scheiben: Vec<Vec<&[i16]>> = vierbitfaelle
+            .iter()
+            .map(|(_, _, e, _, _, _)| e.iter().map(|v| v.as_slice()).collect())
+            .collect();
         let abstaende: Vec<Vec<i8>> = vierbitfaelle
             .iter()
-            .map(|(_, _, _, w, z, _)| (0..w.len()).map(|r| (w[r] + act) as i8 - z[r] as i8).collect())
+            .map(|(_, _, _, w, z, _)| {
+                (0..w.len())
+                    .map(|r| (w[r] + act) as i8 - z[r] as i8)
+                    .collect()
+            })
             .collect();
         let vierbitjobs: Vec<Vierbitjob<'_>> = vierbitfaelle
             .iter()
             .zip(&scheiben)
             .zip(&abstaende)
-            .map(|(((codes, gitter, _, _, _, spalten), xs), ab)| Vierbitjob { xs, codes, gitter, spalten: *spalten, abstaende: ab })
+            .map(|(((codes, gitter, _, _, _, spalten), xs), ab)| Vierbitjob {
+                xs,
+                codes,
+                gitter,
+                spalten: *spalten,
+                abstaende: ab,
+            })
             .collect();
         let mut erwartet = Vec::new();
-        for (i, ((codes, gitter, _, w_shifts, ziele, spalten), job)) in vierbitfaelle.iter().zip(&vierbitjobs).enumerate() {
+        for (i, ((codes, gitter, _, w_shifts, ziele, spalten), job)) in
+            vierbitfaelle.iter().zip(&vierbitjobs).enumerate()
+        {
             let zeilen = w_shifts.len();
             let matrix = crate::vierbit::Vierbitmatrix::neu(codes, gitter, zeilen, *spalten)?;
-            let cpu = crate::linear::linear_matrix_pc_stapel_cpu(job.xs, matrix.into(), *spalten, w_shifts, act, ziele);
-            let gpu = self.rechnen_vierbit(std::slice::from_ref(job))?.pop().unwrap_or_default();
+            let cpu = crate::linear::linear_matrix_pc_stapel_cpu(
+                job.xs,
+                matrix.into(),
+                *spalten,
+                w_shifts,
+                act,
+                ziele,
+            );
+            let gpu = self
+                .rechnen_vierbit(std::slice::from_ref(job))?
+                .pop()
+                .unwrap_or_default();
             if gpu != cpu {
                 let (b, z) = gpu
                     .iter()
                     .zip(cpu.iter())
                     .enumerate()
-                    .find_map(|(b, (g, c))| g.iter().zip(c).position(|(g, c)| g != c).map(|z| (b, z)))
+                    .find_map(|(b, (g, c))| {
+                        g.iter().zip(c).position(|(g, c)| g != c).map(|z| (b, z))
+                    })
                     .unwrap_or((0, 0));
                 return Err(format!(
                     "vierbit: {zeilen} x {spalten} bei {} Eingaben weicht ab, zuerst Eingabe {b}, Zeile {z}: GPU {} gegen CPU {}",
@@ -1213,43 +1625,68 @@ impl Kontext {
                     cpu[b][z]
                 ));
             }
-            if i == 0 && !cpu.iter().flatten().any(|&v| v != 0 && v != i16::MAX && v != i16::MIN) {
-                return Err("vierbit: die Selbstpruefung rechnet nur Nullen oder Saettigung".into());
+            if i == 0
+                && !cpu
+                    .iter()
+                    .flatten()
+                    .any(|&v| v != 0 && v != i16::MAX && v != i16::MIN)
+            {
+                return Err(
+                    "vierbit: die Selbstpruefung rechnet nur Nullen oder Saettigung".into(),
+                );
             }
             erwartet.push(cpu);
         }
         if self.rechnen_vierbit(&vierbitjobs)? != erwartet {
-            return Err("vierbit: mehrere Auftraege in einem Befehlspuffer weichen von den einzelnen ab".into());
+            return Err(
+                "vierbit: mehrere Auftraege in einem Befehlspuffer weichen von den einzelnen ab"
+                    .into(),
+            );
         }
 
         // ⚑ **Und mehrere Auftraege in einem Befehlspuffer**, mit
         // verschiedenen Formen, damit ein falscher Versatz auffaellt.
-        let formen = [(40usize, 257usize, 3usize), (7, 64, 19), (130, 33, 1), (1, 1, 5)];
+        let formen = [
+            (40usize, 257usize, 3usize),
+            (7, 64, 19),
+            (130, 33, 1),
+            (1, 1, 5),
+        ];
         // Je Auftrag: Gewichte, Eingaben, Abstaende.
         type Pruefauftrag = (Vec<i8>, Vec<Vec<i16>>, Vec<i8>);
         let daten: Vec<Pruefauftrag> = formen
             .iter()
             .map(|&(zeilen, spalten, stapel)| {
                 let w: Vec<i8> = (0..zeilen * spalten).map(|_| zufall() as i8).collect();
-                let e: Vec<Vec<i16>> =
-                    (0..stapel).map(|_| (0..spalten).map(|_| zufall() as i16).collect()).collect();
+                let e: Vec<Vec<i16>> = (0..stapel)
+                    .map(|_| (0..spalten).map(|_| zufall() as i16).collect())
+                    .collect();
                 let a: Vec<i8> = (0..zeilen).map(|z| [20i8, 14, 0, -1][z % 4]).collect();
                 (w, e, a)
             })
             .collect();
-        let scheiben: Vec<Vec<&[i16]>> =
-            daten.iter().map(|(_, e, _)| e.iter().map(|v| v.as_slice()).collect()).collect();
+        let scheiben: Vec<Vec<&[i16]>> = daten
+            .iter()
+            .map(|(_, e, _)| e.iter().map(|v| v.as_slice()).collect())
+            .collect();
         let jobs: Vec<Job<'_>> = daten
             .iter()
             .zip(&scheiben)
             .zip(&formen)
-            .map(|(((w, _, a), xs), &(_, spalten, _))| Job { xs, w, spalten, abstaende: a })
+            .map(|(((w, _, a), xs), &(_, spalten, _))| Job {
+                xs,
+                w,
+                spalten,
+                abstaende: a,
+            })
             .collect();
         let gpu = self.rechnen_viele(&jobs)?;
         for (i, job) in jobs.iter().enumerate() {
             let einzeln = self.rechnen(job.xs, job.w, job.spalten, job.abstaende)?;
             if gpu[i] != einzeln {
-                return Err(format!("Auftrag {i} im gemeinsamen Befehlspuffer weicht vom einzelnen ab"));
+                return Err(format!(
+                    "Auftrag {i} im gemeinsamen Befehlspuffer weicht vom einzelnen ab"
+                ));
             }
         }
         Ok(())

@@ -78,9 +78,16 @@ impl<'a> Vierbitmatrix<'a> {
     /// Prueft die Laengen gegen die Form. ⚑ **Hier und nur hier**: Die
     /// vektorisierte Fassung liest ohne Grenzpruefung und verlaesst sich
     /// darauf.
-    pub fn neu(codes: &'a [u8], gitter: &'a [u8], zeilen: usize, spalten: usize) -> Result<Self, String> {
+    pub fn neu(
+        codes: &'a [u8],
+        gitter: &'a [u8],
+        zeilen: usize,
+        spalten: usize,
+    ) -> Result<Self, String> {
         if spalten == 0 || !spalten.is_multiple_of(GRUPPE) {
-            return Err(format!("Vierbitmatrix: {spalten} Spalten sind kein Vielfaches von {GRUPPE}"));
+            return Err(format!(
+                "Vierbitmatrix: {spalten} Spalten sind kein Vielfaches von {GRUPPE}"
+            ));
         }
         let gruppen = zeilen
             .checked_mul(spalten / GRUPPE)
@@ -99,7 +106,11 @@ impl<'a> Vierbitmatrix<'a> {
                 gruppen * BYTES_JE_GRUPPE
             ));
         }
-        Ok(Vierbitmatrix { codes, gitter, spalten })
+        Ok(Vierbitmatrix {
+            codes,
+            gitter,
+            spalten,
+        })
     }
 
     pub fn zeilen(&self) -> usize {
@@ -129,7 +140,11 @@ impl<'a> Vierbitmatrix<'a> {
     #[inline]
     pub fn zeile_mal_mit(&self, z: usize, e: &Eingabe<'_>) -> i64 {
         let n = self.spalten;
-        assert!(e.x().len() >= n, "Vierbitzeile: Eingabe mit {} Werten, die Zeile hat {n}", e.x().len());
+        assert!(
+            e.x().len() >= n,
+            "Vierbitzeile: Eingabe mit {} Werten, die Zeile hat {n}",
+            e.x().len()
+        );
         let g = n / GRUPPE;
         let (hoch, tief, summen) = e.teile(n, g);
         crate::dot::vierbit_zeile(
@@ -147,11 +162,21 @@ impl<'a> Vierbitmatrix<'a> {
     /// einmal entpackt und fuer jede Eingabe benutzt.
     #[inline]
     pub fn zeile_mal_viele(&self, z: usize, e: &[Eingabe<'_>], aus: &mut [i64]) {
-        assert_eq!(e.len(), aus.len(), "Vierbitzeile: {} Eingaben, {} Ausgaben", e.len(), aus.len());
+        assert_eq!(
+            e.len(),
+            aus.len(),
+            "Vierbitzeile: {} Eingaben, {} Ausgaben",
+            e.len(),
+            aus.len()
+        );
         let n = self.spalten;
         let g = n / GRUPPE;
         for ein in e {
-            assert!(ein.x().len() >= n, "Vierbitzeile: Eingabe mit {} Werten, die Zeile hat {n}", ein.x().len());
+            assert!(
+                ein.x().len() >= n,
+                "Vierbitzeile: Eingabe mit {} Werten, die Zeile hat {n}",
+                ein.x().len()
+            );
         }
         crate::dot::vierbit_zeile_viele(
             &self.codes[z * g * BYTES_JE_GRUPPE..(z + 1) * g * BYTES_JE_GRUPPE],
@@ -271,7 +296,13 @@ pub(crate) mod neon {
     /// Der Aufrufer sichert `codes.len() == g * 64`, `gitter.len() == g * 2`,
     /// `hoch.len() == tief.len() == g * 128` und `summen.len() == g` zu.
     #[inline]
-    pub unsafe fn zeile(codes: &[u8], gitter: &[u8], hoch: &[i8], tief: &[u8], summen: &[i64]) -> i64 {
+    pub unsafe fn zeile(
+        codes: &[u8],
+        gitter: &[u8],
+        hoch: &[i8],
+        tief: &[u8],
+        summen: &[i64],
+    ) -> i64 {
         let mut gesamt: i64 = 0;
         for g in 0..gitter.len() / GITTER_JE_GRUPPE {
             let cv = codes_der_gruppe(codes.as_ptr().add(g * BYTES_JE_GRUPPE));
@@ -308,11 +339,21 @@ pub(crate) mod neon {
     ///
     /// Wie [`zeile`], und die Maschine muss `dotprod` haben.
     #[target_feature(enable = "dotprod")]
-    pub unsafe fn zeile_dot(codes: &[u8], gitter: &[u8], hoch: &[i8], tief: &[u8], summen: &[i64]) -> i64 {
+    pub unsafe fn zeile_dot(
+        codes: &[u8],
+        gitter: &[u8],
+        hoch: &[i8],
+        tief: &[u8],
+        summen: &[i64],
+    ) -> i64 {
         let mut gesamt: i64 = 0;
         for g in 0..gitter.len() / GITTER_JE_GRUPPE {
             let cv = codes_der_gruppe(codes.as_ptr().add(g * BYTES_JE_GRUPPE));
-            let s = gruppe_dot(&cv, hoch.as_ptr().add(g * GRUPPE), tief.as_ptr().add(g * GRUPPE));
+            let s = gruppe_dot(
+                &cv,
+                hoch.as_ptr().add(g * GRUPPE),
+                tief.as_ptr().add(g * GRUPPE),
+            );
             gesamt += gruppe_fertig(gitter, g, s, *summen.get_unchecked(g));
         }
         gesamt
@@ -352,7 +393,12 @@ pub(crate) mod neon {
     ///
     /// Wie [`zeile_dot`], fuer jede Eingabe; `aus.len() == eingaben.len()`.
     #[target_feature(enable = "dotprod")]
-    pub unsafe fn zeile_dot_viele(codes: &[u8], gitter: &[u8], eingaben: &[crate::ternaer::Eingabe<'_>], aus: &mut [i64]) {
+    pub unsafe fn zeile_dot_viele(
+        codes: &[u8],
+        gitter: &[u8],
+        eingaben: &[crate::ternaer::Eingabe<'_>],
+        aus: &mut [i64],
+    ) {
         for a in aus.iter_mut() {
             *a = 0;
         }
@@ -360,7 +406,11 @@ pub(crate) mod neon {
             let cv = codes_der_gruppe(codes.as_ptr().add(g * BYTES_JE_GRUPPE));
             for (k, e) in eingaben.iter().enumerate() {
                 let (hoch, tief, summen) = e.roh_teile();
-                let s = gruppe_dot(&cv, hoch.as_ptr().add(g * GRUPPE), tief.as_ptr().add(g * GRUPPE));
+                let s = gruppe_dot(
+                    &cv,
+                    hoch.as_ptr().add(g * GRUPPE),
+                    tief.as_ptr().add(g * GRUPPE),
+                );
                 *aus.get_unchecked_mut(k) += gruppe_fertig(gitter, g, s, *summen.get_unchecked(g));
             }
         }
@@ -466,10 +516,15 @@ pub struct Gepackt {
 /// Formats ist Bitgleichheit mit der Quelle.
 pub fn packen(werte: &[i8], spalten: usize) -> Result<Gepackt, String> {
     if spalten == 0 || !spalten.is_multiple_of(GRUPPE) {
-        return Err(format!("packen: {spalten} Spalten sind kein Vielfaches von {GRUPPE}"));
+        return Err(format!(
+            "packen: {spalten} Spalten sind kein Vielfaches von {GRUPPE}"
+        ));
     }
     if !werte.len().is_multiple_of(spalten) {
-        return Err(format!("packen: {} Werte sind keine ganzen Zeilen zu {spalten}", werte.len()));
+        return Err(format!(
+            "packen: {} Werte sind keine ganzen Zeilen zu {spalten}",
+            werte.len()
+        ));
     }
     let je_zeile = spalten / GRUPPE;
     let gruppen = werte.len() / GRUPPE;
@@ -477,8 +532,14 @@ pub fn packen(werte: &[i8], spalten: usize) -> Result<Gepackt, String> {
     let mut gitter = Vec::with_capacity(gruppen * GITTER_JE_GRUPPE);
     for (g, gruppe) in werte.as_chunks::<GRUPPE>().0.iter().enumerate() {
         let b = i32::from(*gruppe.iter().min().expect("eine Gruppe hat 128 Werte"));
-        let a = gruppe.iter().fold(0u32, |t, &w| ggt(t, (i32::from(w) - b) as u32));
-        let groesster = gruppe.iter().map(|&w| (i32::from(w) - b) as u32).max().unwrap_or(0);
+        let a = gruppe
+            .iter()
+            .fold(0u32, |t, &w| ggt(t, (i32::from(w) - b) as u32));
+        let groesster = gruppe
+            .iter()
+            .map(|&w| (i32::from(w) - b) as u32)
+            .max()
+            .unwrap_or(0);
         if a != 0 && groesster / a > 15 {
             return Err(format!(
                 "packen: Zeile {}, Gruppe {}: Abstaende bis {groesster} mit dem Teiler {a} brauchen \
@@ -552,7 +613,11 @@ mod tests {
     #[test]
     fn gepackt_ist_dieselbe_zahl_wie_int8() {
         let (zeilen, spalten) = (7, 512);
-        for (saat, schritte) in [(1u64, vec![1, 3, 7, 16]), (2, vec![0, 2, 5, 11]), (3, vec![8])] {
+        for (saat, schritte) in [
+            (1u64, vec![1, 3, 7, 16]),
+            (2, vec![0, 2, 5, 11]),
+            (3, vec![8]),
+        ] {
             let w = vierbitmatrix(zeilen, spalten, saat, &schritte);
             let p = packen(&w, spalten).expect("vierbittig");
             let m = Vierbitmatrix::neu(&p.codes, &p.gitter, zeilen, spalten).unwrap();
@@ -561,8 +626,18 @@ mod tests {
             for z in 0..zeilen {
                 let soll = dot_i8_i16(&w[z * spalten..(z + 1) * spalten], &x);
                 assert_eq!(m.zeile_mal_mit(z, &e), soll, "Saat {saat}, Zeile {z}");
-                assert_eq!(zeile_skalar(&p.codes[z * 256..(z + 1) * 256], &p.gitter[z * 8..(z + 1) * 8], &x), soll);
-                let entpackt: Vec<i32> = w[z * spalten..(z + 1) * spalten].iter().map(|&v| i32::from(v)).collect();
+                assert_eq!(
+                    zeile_skalar(
+                        &p.codes[z * 256..(z + 1) * 256],
+                        &p.gitter[z * 8..(z + 1) * 8],
+                        &x
+                    ),
+                    soll
+                );
+                let entpackt: Vec<i32> = w[z * spalten..(z + 1) * spalten]
+                    .iter()
+                    .map(|&v| i32::from(v))
+                    .collect();
                 assert_eq!(m.zeile_entpacken(z), entpackt, "Saat {saat}, Zeile {z}");
             }
         }
@@ -590,7 +665,10 @@ mod tests {
         assert!(packen(&w, 128).is_ok());
         w[5] = 16;
         let fehler = packen(&w, 128).unwrap_err();
-        assert!(fehler.contains("Zeile 0, Gruppe 0") && fehler.contains("17 Stufen"), "{fehler}");
+        assert!(
+            fehler.contains("Zeile 0, Gruppe 0") && fehler.contains("17 Stufen"),
+            "{fehler}"
+        );
         // Schritt zwei mit 16 Stufen passt, ein ungerader Ausreisser nicht.
         let mut w: Vec<i8> = (0..128).map(|i| (2 * (i % 16) - 15) as i8).collect();
         assert_eq!(packen(&w, 128).unwrap().gitter, vec![2, (-15i8) as u8]);
@@ -642,7 +720,11 @@ mod tests {
             let mut aus = vec![0i64; es.len()];
             m.zeile_mal_viele(z, &es, &mut aus);
             for (k, x) in xs.iter().enumerate() {
-                assert_eq!(aus[k], dot_i8_i16(&w[z * spalten..(z + 1) * spalten], x), "Zeile {z}, Eingabe {k}");
+                assert_eq!(
+                    aus[k],
+                    dot_i8_i16(&w[z * spalten..(z + 1) * spalten], x),
+                    "Zeile {z}, Eingabe {k}"
+                );
             }
         }
     }
@@ -666,9 +748,17 @@ mod tests {
             let gt = &p.gitter[z * g * GITTER_JE_GRUPPE..(z + 1) * g * GITTER_JE_GRUPPE];
             let soll = zeile_skalar(c, gt, &x);
             assert_eq!(soll, dot_i8_i16(&w[z * spalten..(z + 1) * spalten], &x));
-            assert_eq!(unsafe { neon::zeile(c, gt, hoch, tief, summen) }, soll, "vmlal, Zeile {z}");
+            assert_eq!(
+                unsafe { neon::zeile(c, gt, hoch, tief, summen) },
+                soll,
+                "vmlal, Zeile {z}"
+            );
             if crate::ternaer::neon::mit_dot() {
-                assert_eq!(unsafe { neon::zeile_dot(c, gt, hoch, tief, summen) }, soll, "sdot, Zeile {z}");
+                assert_eq!(
+                    unsafe { neon::zeile_dot(c, gt, hoch, tief, summen) },
+                    soll,
+                    "sdot, Zeile {z}"
+                );
             }
         }
     }
@@ -695,7 +785,9 @@ mod tests {
         }
         // Die groessten Werte und zufaellige Gitter ueber den ganzen Bereich.
         let r = zufall(2 * spalten, 25);
-        let codes: Vec<u8> = (0..g * BYTES_JE_GRUPPE).map(|i| if i % 7 == 0 { 0xFF } else { r[i] as u8 }).collect();
+        let codes: Vec<u8> = (0..g * BYTES_JE_GRUPPE)
+            .map(|i| if i % 7 == 0 { 0xFF } else { r[i] as u8 })
+            .collect();
         let gitter: Vec<u8> = (0..g)
             .flat_map(|k| match k % 3 {
                 0 => [255u8, 0x80],
@@ -705,10 +797,17 @@ mod tests {
             .collect();
         for x0 in [i16::MIN, i16::MAX] {
             let x = vec![x0; spalten];
-            assert_eq!(unsafe { sse2::zeile(&codes, &gitter, &x) }, zeile_skalar(&codes, &gitter, &x), "x = {x0}");
+            assert_eq!(
+                unsafe { sse2::zeile(&codes, &gitter, &x) },
+                zeile_skalar(&codes, &gitter, &x),
+                "x = {x0}"
+            );
         }
         let x = aktivierung(spalten, 26);
-        assert_eq!(unsafe { sse2::zeile(&codes, &gitter, &x) }, zeile_skalar(&codes, &gitter, &x));
+        assert_eq!(
+            unsafe { sse2::zeile(&codes, &gitter, &x) },
+            zeile_skalar(&codes, &gitter, &x)
+        );
         // Und ueber die Weiche: die Matrix nimmt auf x86_64 diese Fassung.
         let m = Vierbitmatrix::neu(&codes, &gitter, 1, spalten).unwrap();
         assert_eq!(m.zeile_mal(0, &x), zeile_skalar(&codes, &gitter, &x));
@@ -720,18 +819,30 @@ mod tests {
         let (zeilen, spalten) = (37usize, 384usize);
         let w8 = vierbitmatrix(zeilen, spalten, 31, &[1, 3, 6, 16]);
         let p = packen(&w8, spalten).unwrap();
-        let v: Gewichtsmatrix<'_> = Vierbitmatrix::neu(&p.codes, &p.gitter, zeilen, spalten).unwrap().into();
+        let v: Gewichtsmatrix<'_> = Vierbitmatrix::neu(&p.codes, &p.gitter, zeilen, spalten)
+            .unwrap()
+            .into();
         let shifts: Vec<u8> = (0..zeilen).map(|z| 6 + (z % 3) as u8).collect();
         let je_kanal: Vec<u8> = (0..zeilen).map(|z| 4 + (z % 5) as u8).collect();
         // Klein genug, dass nicht jede Ausgabe saettigt: Die Gewichte sind
         // hier dicht, nicht wie ternaere zu einem Drittel null.
-        let eingaben: Vec<Vec<i16>> =
-            (0..11).map(|i| aktivierung(spalten, 40 + i).iter().map(|&v| v >> 8).collect()).collect();
+        let eingaben: Vec<Vec<i16>> = (0..11)
+            .map(|i| {
+                aktivierung(spalten, 40 + i)
+                    .iter()
+                    .map(|&v| v >> 8)
+                    .collect()
+            })
+            .collect();
         let scheiben: Vec<&[i16]> = eingaben.iter().map(|v| v.as_slice()).collect();
 
         for x in &eingaben {
             let soll = linear_w8a16(x, &w8, spalten, &shifts, 3, 5);
-            assert!(soll.iter().any(|&v| v != 0 && v != i16::MAX && v != i16::MIN), "nur Nullen oder Saettigung");
+            assert!(
+                soll.iter()
+                    .any(|&v| v != 0 && v != i16::MAX && v != i16::MIN),
+                "nur Nullen oder Saettigung"
+            );
             assert_eq!(linear_matrix(x, v, spalten, &shifts, 3, 5), soll);
             assert_eq!(
                 linear_matrix_pc(x, v, spalten, &shifts, 3, &je_kanal),
@@ -746,19 +857,47 @@ mod tests {
             linear_matrix_pc_stapel(&scheiben, v, spalten, &shifts, 3, &je_kanal),
             linear_w8a16_pc_stapel(&scheiben, &w8, spalten, &shifts, 3, &je_kanal)
         );
-        fn teil<'a>(w: Gewichtsmatrix<'a>, x: &'a [i16], shifts: &'a [u8], aus: Ausgangsskala<'a>) -> Buendelteil<'a> {
-            Buendelteil { w, x, in_features: x.len(), w_shifts: shifts, act_frac_bits: 3, aus, karte: None }
+        fn teil<'a>(
+            w: Gewichtsmatrix<'a>,
+            x: &'a [i16],
+            shifts: &'a [u8],
+            aus: Ausgangsskala<'a>,
+        ) -> Buendelteil<'a> {
+            Buendelteil {
+                w,
+                x,
+                in_features: x.len(),
+                w_shifts: shifts,
+                act_frac_bits: 3,
+                aus,
+                karte: None,
+            }
         }
         let int8 = Gewichtsmatrix::Int8(&w8);
         let gemischt = linear_w8a16_buendel(&[
             teil(v, &eingaben[0], &shifts, Ausgangsskala::Eine(5)),
-            teil(int8, &eingaben[1], &shifts, Ausgangsskala::JeZeile(&je_kanal)),
+            teil(
+                int8,
+                &eingaben[1],
+                &shifts,
+                Ausgangsskala::JeZeile(&je_kanal),
+            ),
             teil(v, &eingaben[2], &shifts, Ausgangsskala::JeZeile(&je_kanal)),
         ]);
         let nur_int8 = linear_w8a16_buendel(&[
             teil(int8, &eingaben[0], &shifts, Ausgangsskala::Eine(5)),
-            teil(int8, &eingaben[1], &shifts, Ausgangsskala::JeZeile(&je_kanal)),
-            teil(int8, &eingaben[2], &shifts, Ausgangsskala::JeZeile(&je_kanal)),
+            teil(
+                int8,
+                &eingaben[1],
+                &shifts,
+                Ausgangsskala::JeZeile(&je_kanal),
+            ),
+            teil(
+                int8,
+                &eingaben[2],
+                &shifts,
+                Ausgangsskala::JeZeile(&je_kanal),
+            ),
         ]);
         assert_eq!(gemischt, nur_int8);
     }

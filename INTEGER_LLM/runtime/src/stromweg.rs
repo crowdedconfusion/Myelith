@@ -41,9 +41,9 @@
 //! KV-Speicher und der Index der Blockauswahl bleiben auf der CPU die
 //! Wahrheit; nach jedem Token kommen die neuen Schluessel und Werte herunter.
 
-use integer_llm_kernels::ressourcen::karten::{Dauermatrix, Wegauftrag, Wegkarte, Wegkern, Wegpuffer};
+use integer_llm_kernels::ressourcen::beschleunigt::{Dauermatrix, Wegauftrag, Wegkarte, Wegkern, Wegpuffer};
 
-use crate::kartenweg::{abstaende, ausgerichtet, gruppen, tabelle, zeilen_von, Ablage, Kartenweg, Stueck, Tafel, FAEDEN};
+use crate::kartenweg::{abstaende, ausgerichtet, gruppen, tabelle_geteilt, zeilen_von, Ablage, Kartenweg, Stueck, Tafel, FAEDEN};
 use crate::kv_cache::KVCache;
 use crate::model::vierstrom::{Torblock, Vierstrom, Vierstromebene};
 use crate::model::{Feedforward, IntegerModel, Mischer, QTensor, TransformerLayer};
@@ -84,6 +84,15 @@ const TAUSCH_HYSTERESE: u64 = 200;
 /// (Probe `rmsnorm_breit_proben` gruen), sondern das Rennen beim Hinauf (siehe
 /// `Steil::legen`), das eine schnellere Ebene sichtbar machte.
 const NORM_FAEDEN: u32 = 1024;
+
+/// Eine gebaute Ebene: Puffer, Matrizen, Plan (`Stromweg::bauen`).
+type Gebaute = (Wegpuffer, Vec<Dauermatrix>, Splan);
+
+/// Hoechstens so viele Faeden bauen die Ebenen einer Karte (`Stromweg::bauen`).
+const AUFBAU_FAEDEN: usize = 8;
+
+/// Faeden je Gruppe der Norm im gebuendelten Vorlauf (in z, je Token).
+const NORM_Z_FAEDEN: u32 = 256;
 
 /// Arbeit je Faden (Multiplikationen) fuer die Experten der CPU.
 const ARBEIT_JE_FADEN: usize = 250_000;
@@ -147,6 +156,20 @@ struct Sarbeit {
     /// Die rohe Abfrage des Index (`koepfe * kopf_dim`), normiert und gedreht.
     iq: u64,
     iqn: u64,
+    /// Die N-Gramm-Ebene auf der Karte: die Zeilen der Tabelle (`E`),
+    /// Schluessel roh und normiert, Abfrage (je `S * H`), Wert (`H`), das Tor
+    /// mal Wert und seine Norm (je `S * H`).
+    ng_e: u64,
+    ng_k: u64,
+    ng_kn: u64,
+    ng_qn: u64,
+    ng_v: u64,
+    ng_gv: u64,
+    ng_n: u64,
+    /// Je Ebene die Wahl des Routers (`wahl_je` Byte), fuer die Zaehlung nach
+    /// dem Token (`Steil::nachtrag`).
+    wahl_alle: u64,
+    wahl_je: u64,
 }
 
 /// Die Tafeln auf einer Karte.
@@ -169,6 +192,12 @@ struct Torplan {
     xs: u64,
     /// `ab` und (vor Mischer und Gemisch) die Einspeisung, beide aus `xn`.
     ab_einsp: Tafel,
+    /// Dieselbe Tafel, `ab` mit SiLU nach dem Schreiben (Merkbit 0x2000)
+    /// gleich nach `sv`: ohne `myl_strom_silu` (beim Dekodieren; der
+    /// gebuendelte Vorlauf nimmt `ab_einsp`, seine Kachelkerne kennen das
+    /// Merkbit nicht). `None` ausserhalb von int8 oder mit
+    /// `MYL_STROMWEG_VERSCHMELZEN=0`.
+    ab_silu: Option<Tafel>,
     auf: Tafel,
     rang: usize,
     norm_frac: u8,
@@ -177,6 +206,31 @@ struct Torplan {
     auf_frac: u8,
     einsp_frac: u8,
     aus_frac: u8,
+}
+
+/// **Die N-Gramm-Ebene auf der Karte** (2026-12-17): die Projektionen von
+/// `e`, die drei Normen je Strom (Gamma, Skalen der Eingaben als int32 je
+/// Kanal), die Faltung und ihr Puffer (Lage wie `Abstandsfaltung`).
+struct Ngplan {
+    tafel: Tafel,
+    norm_k: (u64, u64, u64),
+    norm_q: (u64, u64, u64),
+    norm_n: (u64, u64, u64),
+    falt_w: u64,
+    falt_s: u64,
+    ein_u8: u64,
+    ziel_u8: u64,
+    verlauf: u64,
+    verlauf_n: usize,
+    kern: usize,
+    abstand: usize,
+    g_frac: i32,
+    c_q16: i32,
+    schluessel_norm_frac: u8,
+    abfrage_norm_frac: u8,
+    faltung_norm_frac: u8,
+    faltung_frac: u8,
+    wert_frac: u8,
 }
 
 struct Zplan {
@@ -262,6 +316,10 @@ struct Ixort {
     kc: u64,
     vc: u64,
     kap2: usize,
+    /// Die Teilergebnisse der geteilten Aufmerksamkeit (`myl_achtung_*_w`)
+    /// und die Positionen je Abschnitt; 0, wenn sie einen Start je Kopf rechnet.
+    teile: u64,
+    abschnitt: usize,
 }
 
 enum Mplan {
@@ -312,6 +370,8 @@ struct Splan {
     /// Index der Ebene im Modell.
     ebene: usize,
     ngramm: bool,
+    /// Die N-Gramm-Ebene auf der Karte (`None`: die CPU rechnet sie).
+    ng: Option<Ngplan>,
     vor_m: Torplan,
     misch: Mplan,
     x_fracs: u64,
@@ -342,6 +402,25 @@ struct Steil {
     /// Das Ereignis nach dem Router (gesetzt nach Abschnitt A), auf das der
     /// Wirt wartet; `None` ohne Ereignisse (dann die ganze Karte).
     e_wahl: Option<usize>,
+    /// Das Ereignis nach den Ebenen und dem Schlusstorblock, vor dem Kopf:
+    /// darauf wartet das Abholen von K und V, waehrend der Kopf rechnet.
+    e_ebenen: Option<usize>,
+    /// Das Ereignis nach Abschnitt A der N-Gramm-Ebene: danach darf ihr
+    /// Puffer der Faltung herunter (`karte_rechnen`).
+    e_ngramm: Option<usize>,
+    /// ⚑ **Der geteilte Experte neben den gewaehlten** (2026-12-18): Strom 1
+    /// der Karte und die Ereignisse vor und nach Abschnitt S (nur mit den
+    /// Graphen).
+    neben: Option<(usize, usize, usize)>,
+    /// Die Ereignisse vor und nach der z-Projektion der Zustandsschicht auf
+    /// Strom 1 (neben proj, Vorbereiten und Spalten).
+    neben_z: Option<(usize, usize)>,
+    /// ⚑ **Die Ebenen ohne Abgleich** (2026-12-18): Liegen alle Experten
+    /// einer Ebene auf der Karte, wartet der Wirt nicht auf ihren Router; ihre
+    /// Wahl (in `w.wahl_alle`) zaehlt er nach dem Token nach.
+    nachtrag: std::sync::Mutex<Vec<usize>>,
+    /// Waehrend der Aufnahme einer ganzen Ebene: S startet in Strom 1.
+    umleitung: std::sync::Mutex<Option<usize>>,
     /// Waehrend einer Aufnahme: die Teile von Abschnitt A bisher.
     aufnahme: std::sync::Mutex<Option<Vec<Gteil>>>,
     /// Im gebuendelten Vorlauf: die Schritte sammeln statt starten.
@@ -349,6 +428,9 @@ struct Steil {
     /// Die aufgenommenen Abschnitte je Ebene, mit den Adressen, fuer die sie
     /// gelten.
     graph: std::sync::Mutex<Option<(Vec<u64>, Vec<Ebenengraph>)>>,
+    /// Im gebuendelten Vorlauf: je Token Wertung, Wahl, Ablage und Teile der
+    /// Blockauswahl und Aufmerksamkeit (`auswahl_stueck`), bei Bedarf belegt.
+    auswahl_puffer: std::sync::Mutex<Option<Wegpuffer>>,
 }
 
 /// **Der Spiegel des KV-Speichers fuer den Stromweg**: je Karte und achtsamer
@@ -391,7 +473,21 @@ struct Indexspiegel {
     kc: Wegpuffer,
     vc: Wegpuffer,
     kap2: usize,
+    /// Die Teilergebnisse der geteilten Aufmerksamkeit und die Positionen je
+    /// Abschnitt (`None`: ein Start je Kopf, `myl_aufmerksamkeit_wahl`).
+    teile: Option<(Wegpuffer, usize)>,
 }
+/// **Was der Abgriff je Token ablegt** (Training): den Eingang der letzten
+/// Ebene und den Zustand vor ihrem Gemisch.
+#[derive(Default)]
+pub(crate) struct Abgriff {
+    /// Die Ebene, deren Eingang abgegriffen wird (die Mitte immer an der
+    /// letzten Ebene).
+    pub(crate) ebene: usize,
+    pub(crate) eingang: Vec<Vec<i16>>,
+    pub(crate) mitte: Vec<Vec<i16>>,
+}
+
 
 impl std::fmt::Debug for Stromspiegel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -410,6 +506,19 @@ pub struct Stromweg {
     ort: Vec<(usize, usize)>,
     /// Die geplanten Tausche je Karte (Ebene in der Karte, heiss, kalt).
     geplant: std::sync::Mutex<Vec<Vec<(usize, usize, usize)>>>,
+    /// **Der festgehaltene Wirtspuffer des gebuendelten Vorlaufs**, je
+    /// Karte, ueber die Aufrufe behalten (2026-12-18). Der Client ruft den
+    /// Vorlauf je Fenster zu 512 Token; Anlegen und Freigeben kosteten je
+    /// Aufruf rund 10 ms. Sein Inhalt gilt nur innerhalb eines Aufrufs.
+    wirt_vorrat: std::sync::Mutex<Vec<Option<integer_llm_kernels::ressourcen::beschleunigt::Wirtspuffer>>>,
+    /// **Der Abgriff fuer das Training** (Stufe V1a, 2026-12-18): Ist er
+    /// eingeschaltet (`Some`), legt der gebuendelte Vorlauf nach Abschnitt A
+    /// der letzten Ebene je Token den Zustand vor dem Gemisch ab (`x_mitte`,
+    /// auf `vor_gemisch.ein_fracs`), in Token-Reihenfolge. Sonst kostet er
+    /// einen Blick auf eine Sperre.
+    /// Je Token zwei Zustaende: der Eingang der letzten Ebene (Fach `x` vor
+    /// Abschnitt A, auf `vor_mischer.ein_fracs`) und `x_mitte`.
+    abgriff: std::sync::Mutex<Option<Abgriff>>,
     /// **Wie viele Positionen der Spiegel hoechstens fasst**, gerechnet nach
     /// dem Aufbau aus dem freien Speicher (ohne Kopf und Reserve); so weit
     /// waechst er, solange der Bedarf darin liegt, und der Client nimmt es als
@@ -430,6 +539,14 @@ impl Drop for Stromweg {
             let _ = t.karte.warten();
             if let Some(e) = t.e_wahl {
                 t.karte.ereignis_freigeben(e);
+            }
+            if let Some((_, vor, nach)) = t.neben {
+                t.karte.ereignis_freigeben(vor);
+                t.karte.ereignis_freigeben(nach);
+            }
+            if let Some((vor, nach)) = t.neben_z {
+                t.karte.ereignis_freigeben(vor);
+                t.karte.ereignis_freigeben(nach);
             }
         }
         STROMWEG_AKTIV.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -626,6 +743,8 @@ impl Stromweg {
             .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         let breit = |n: usize| n.max(1) * 2;
         let index_q = vs.ebenen.iter().filter_map(|e| e.blockauswahl.as_ref()).map(|ba| ba.koepfe * ba.kopf_dim).max().unwrap_or(1);
+        let ng_e = vs.ebenen.iter().filter_map(|e| e.ngramm.as_ref()).map(|ne| ne.schluessel.cols()).max().unwrap_or(1);
+        let ng_breite = if vs.ebenen.iter().any(|e| e.ngramm.is_some()) { breite } else { 1 };
         let arbeit_bauen = |a: &mut Ablage| -> Sarbeit {
             let wahl = a.platz(ausgerichtet(hs * 2) + 8 * k_max);
             Sarbeit {
@@ -676,6 +795,15 @@ impl Stromweg {
                 pos: a.platz(16),
                 iq: a.platz(breit(index_q)),
                 iqn: a.platz(breit(index_q)),
+                ng_e: a.platz(breit(ng_e)),
+                ng_k: a.platz(breit(ng_breite)),
+                ng_kn: a.platz(breit(ng_breite)),
+                ng_qn: a.platz(breit(ng_breite)),
+                ng_v: a.platz(breit(hs)),
+                ng_gv: a.platz(breit(ng_breite)),
+                ng_n: a.platz(breit(ng_breite)),
+                wahl_alle: a.platz(4 * k_max * m.layers.len()),
+                wahl_je: (4 * k_max) as u64,
             }
         };
         let tafeln_bauen = |a: &mut Ablage| -> Stafeln {
@@ -721,42 +849,93 @@ impl Stromweg {
                 aus_puffer,
                 achtsame,
                 e_wahl: karte.ereignis_anlegen().ok(),
+                e_ebenen: karte.ereignis_anlegen().ok(),
+                e_ngramm: karte.ereignis_anlegen().ok(),
+                neben: match (karte.strom(1), karte.ereignis_anlegen(), karte.ereignis_anlegen()) {
+                    (Ok(st), Ok(a), Ok(b)) if neben_an() => Some((st, a, b)),
+                    _ => None,
+                },
+                nachtrag: std::sync::Mutex::new(Vec::new()),
+                umleitung: std::sync::Mutex::new(None),
+                neben_z: match (karte.ereignis_anlegen(), karte.ereignis_anlegen()) {
+                    (Ok(a), Ok(b)) if neben_an() => Some((a, b)),
+                    _ => None,
+                },
                 aufnahme: std::sync::Mutex::new(None),
                 sammler: std::sync::Mutex::new(None),
                 graph: std::sync::Mutex::new(None),
+                auswahl_puffer: std::sync::Mutex::new(None),
             };
-            let mut platz_a = 0usize;
-            for (i, l) in m.layers.iter().enumerate().filter(|(i, _)| karte_von(*i) == c) {
+            // ⚑ **Die Ebenen auf mehreren Faeden** (2026-12-18): Je Ebene
+            //   Plan, Puffer und Matrizen (jede Matrix kopiert, eigener
+            //   Speicher auf der Karte, hinauf); die Zeit lag beim Wirt (beim
+            //   35B rund 14 000 kleine Kopien je Sekunde, der Kopierer der
+            //   Karte zu einem Drittel belegt). Die Karte schuetzt ihre Aufrufe
+            //   selbst; die Ebenen kommen in ihrer Folge zurueck.
+            let liste: Vec<(usize, usize)> = {
+                let mut platz_a = 0usize;
+                let mut v = Vec::new();
+                for (i, l) in m.layers.iter().enumerate().filter(|(i, _)| karte_von(*i) == c) {
+                    v.push((i, platz_a));
+                    if !l.ist_rekurrent() {
+                        platz_a += 1;
+                    }
+                }
+                v
+            };
+            let adressen = (teil.tafeln.silu, teil.tafeln.sigmoid, teil.aus_puffer.adresse(0));
+            let w_ref = &teil.w;
+            let da_ref = &da;
+            let eine = |i: usize, platz_a: usize| -> Result<Gebaute, String> {
+                let l = &m.layers[i];
                 let ziel = vs.eingang(i + 1);
                 let mut probe = Ablage::neu(0);
                 let mut leer = Vec::new();
-                let adressen = (teil.tafeln.silu, teil.aus_puffer.adresse(0));
-                Self::ebene(m, karte, &teil.w, l, &vs.ebenen[i], ziel, platz_a, &da[i], adressen, &mut probe, &mut leer, false)
+                Self::ebene(m, karte, w_ref, l, &vs.ebenen[i], ziel, platz_a, &da_ref[i], adressen, &mut probe, &mut leer, false)
                     .ok_or_else(|| format!("Ebene {i} passt nicht zum Stromweg"))?;
                 let puffer = karte.puffer(probe.roh.len())?;
                 let mut a = Ablage::neu(puffer.adresse(0));
                 let mut matrizen = Vec::new();
-                let mut plan = Self::ebene(m, karte, &teil.w, l, &vs.ebenen[i], ziel, platz_a, &da[i], adressen, &mut a, &mut matrizen, true)
+                let plan = Self::ebene(m, karte, w_ref, l, &vs.ebenen[i], ziel, platz_a, &da_ref[i], adressen, &mut a, &mut matrizen, true)
                     .ok_or_else(|| format!("Ebene {i}: Matrizen passen nicht auf die Karte"))?;
                 puffer.hoch(0, &a.roh)?;
+                Ok((puffer, matrizen, plan))
+            };
+            let faeden = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, AUFBAU_FAEDEN).min(liste.len().max(1));
+            let naechste = std::sync::atomic::AtomicUsize::new(0);
+            let fertig: Vec<std::sync::Mutex<Option<Result<Gebaute, String>>>> = (0..liste.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|s| {
+                for _ in 0..faeden {
+                    s.spawn(|| loop {
+                        let j = naechste.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(i, platz_a)) = liste.get(j) else { break };
+                        let r = eine(i, platz_a);
+                        let fehler = r.is_err();
+                        *fertig[j].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                        if fehler {
+                            // Die uebrigen Faeden hoeren nach ihrer Ebene auf.
+                            naechste.store(liste.len(), std::sync::atomic::Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+            for (j, &(i, _)) in liste.iter().enumerate() {
+                let (puffer, matrizen, mut plan) = fertig[j].lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(|| format!("Ebene {i}: nicht gebaut"))??;
                 plan.moe.vorlagen_puffer = teil._statisch.len();
                 plan.moe.vorlagen_versatz = (plan.moe.vorlagen - puffer.adresse(0)) as usize;
                 teil._statisch.push(puffer);
                 teil._matrizen.extend(matrizen);
                 ort[i] = (c, teil.ebenen.len());
                 teil.ebenen.push(plan);
-                if !l.ist_rekurrent() {
-                    platz_a += 1;
-                }
             }
             if c == p - 1 {
                 let mut probe = Ablage::neu(0);
                 let mut leer = Vec::new();
-                Self::torplan(karte, &teil.w, schluss, &mut probe, &mut leer, false).ok_or("Schlusstorblock passt nicht")?;
+                Self::torplan(m, karte, &teil.w, schluss, teil.tafeln.sigmoid, &mut probe, &mut leer, false).ok_or("Schlusstorblock passt nicht")?;
                 let puffer = karte.puffer(probe.roh.len())?;
                 let mut a = Ablage::neu(puffer.adresse(0));
                 let mut matrizen = Vec::new();
-                let plan = Self::torplan(karte, &teil.w, schluss, &mut a, &mut matrizen, true).ok_or("Schlusstorblock passt nicht auf die Karte")?;
+                let plan = Self::torplan(m, karte, &teil.w, schluss, teil.tafeln.sigmoid, &mut a, &mut matrizen, true).ok_or("Schlusstorblock passt nicht auf die Karte")?;
                 puffer.hoch(0, &a.roh)?;
                 teil._statisch.push(puffer);
                 teil._matrizen.extend(matrizen);
@@ -791,7 +970,7 @@ impl Stromweg {
             .min()
             .map_or(0, |n| (n as usize / 4096 * 4096).min(grenze))
             .max(kap_vorgesehen.min(grenze));
-        Ok(Stromweg { teile, hs, stroeme: s_n, kvn, d, ort, geplant: std::sync::Mutex::new(Vec::new()), kap_hoechstens })
+        Ok(Stromweg { teile, hs, stroeme: s_n, kvn, d, ort, geplant: std::sync::Mutex::new(Vec::new()), wirt_vorrat: std::sync::Mutex::new(Vec::new()), abgriff: std::sync::Mutex::new(None), kap_hoechstens })
     }
 
     /// Die Plaetze des Spiegels fuer `positionen`: auf 4096 aufgerundet,
@@ -818,7 +997,8 @@ impl Stromweg {
     }
 
     /// Ein Torblock in die Ablage.
-    fn torplan(karte: Wegkarte, w: &Sarbeit, tb: &Torblock, a: &mut Ablage, matrizen: &mut Vec<Dauermatrix>, echt: bool) -> Option<Torplan> {
+    #[allow(clippy::too_many_arguments)]
+    fn torplan(m: &IntegerModel, karte: Wegkarte, w: &Sarbeit, tb: &Torblock, sigmoid: u64, a: &mut Ablage, matrizen: &mut Vec<Dauermatrix>, echt: bool) -> Option<Torplan> {
         let gamma = a.i8s(&tb.norm.data);
         let gs = a.bytes(&tb.norm.shifts);
         let xs = a.i32s(&tb.ein_fracs.iter().map(|&x| i32::from(x)).collect::<Vec<i32>>());
@@ -826,13 +1006,49 @@ impl Stromweg {
         if let Some(einsp) = &tb.einspeisung {
             e.push((zeilenauftrag(a, karte, matrizen, echt, einsp, &ganz(einsp), tb.norm_frac, &|_| tb.einspeisung_frac)?, w.xn, w.troh));
         }
-        let ab_einsp = tabelle(e, a);
-        let auf = tabelle(vec![(zeilenauftrag(a, karte, matrizen, echt, &tb.auf, &ganz(&tb.auf), tb.auf_ein_frac, &|_| tb.auf_frac)?, w.sv, w.u)], a);
+        let ab_einsp = tabelle_geteilt(e, a);
+        // ⚑ SiLU im Sammelkern (2026-12-17): die Parameter wie beim Start von
+        //   `myl_strom_silu` in `torblock`.
+        let ab_silu = match ab_einsp.eintraege.first() {
+            Some(v) if verschmelzen_an() && v.art & 0xff == 0 => {
+                let ls = m.vierstrom.as_deref()?.stroeme.trailing_zeros() as i32;
+                let mut param = sigmoid.to_le_bytes().to_vec();
+                for z in [
+                    i32::from(tb.ab_frac) + ls,
+                    m.sigmoid_lut.len() as i32,
+                    i32::from(m.sigmoid_versatz),
+                    i32::from(m.sigmoid_ein_frac),
+                    i32::from(m.sigmoid_aus_frac),
+                    i32::from(tb.auf_ein_frac),
+                ] {
+                    param.extend(z.to_le_bytes());
+                }
+                let hilf = a.bytes(&param);
+                let eintraege = ab_einsp
+                    .eintraege
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let mut v = *v;
+                        if i == 0 {
+                            v.art |= 0x2000;
+                            v.hilf = hilf;
+                            v.aus = w.sv;
+                        }
+                        (v, v.x, v.aus)
+                    })
+                    .collect();
+                Some(tabelle_geteilt(eintraege, a))
+            }
+            _ => None,
+        };
+        let auf = tabelle_geteilt(vec![(zeilenauftrag(a, karte, matrizen, echt, &tb.auf, &ganz(&tb.auf), tb.auf_ein_frac, &|_| tb.auf_frac)?, w.sv, w.u)], a);
         Some(Torplan {
             gamma,
             gs,
             xs,
             ab_einsp,
+            ab_silu,
             auf,
             rang: tb.ab.shifts.len(),
             norm_frac: tb.norm_frac,
@@ -856,7 +1072,7 @@ impl Stromweg {
         ziel: &[u8],
         platz_a: usize,
         da: &[bool],
-        (silu_lut, aus_basis): (u64, u64),
+        (silu_lut, sigmoid_lut, aus_basis): (u64, u64, u64),
         a: &mut Ablage,
         matrizen: &mut Vec<Dauermatrix>,
         echt: bool,
@@ -868,7 +1084,7 @@ impl Stromweg {
             return None;
         }
         let xs32 = |v: &[u8]| -> Vec<i32> { v.iter().map(|&x| i32::from(x)).collect() };
-        let vor_m = Self::torplan(karte, w, &ve.vor_mischer, a, matrizen, echt)?;
+        let vor_m = Self::torplan(m, karte, w, &ve.vor_mischer, sigmoid_lut, a, matrizen, echt)?;
         let maus = &ve.mischer_aus_fracs;
         let misch = match &l.mischer {
             Mischer::Zustand(zs) => {
@@ -879,7 +1095,7 @@ impl Stromweg {
                 let (skn, wkn) = (ms.schluessel_koepfe, ms.wert_koepfe);
                 let kb = skn * sd;
                 let bereiche = vec![(0, kb), (kb, kb), (2 * kb, wkn * wd)];
-                let proj = tabelle(
+                let proj = tabelle_geteilt(
                     vec![
                         (zeilenauftrag(a, karte, matrizen, echt, &zs.in_proj_qkv, &bereiche, act, &|_| sk.qkv_frac)?, w.ein, w.qkv),
                         (zeilenauftrag(a, karte, matrizen, echt, &zs.in_proj_b, &[(0, wkn)], act, &|_| sk.b_frac)?, w.ein, w.b),
@@ -887,7 +1103,7 @@ impl Stromweg {
                     ],
                     a,
                 );
-                let zproj = tabelle(vec![(zeilenauftrag(a, karte, matrizen, echt, &zs.in_proj_z, &[(0, wkn * wd)], act, &|_| sk.z_frac)?, w.ein, w.z)], a);
+                let zproj = tabelle_geteilt(vec![(zeilenauftrag(a, karte, matrizen, echt, &zs.in_proj_z, &[(0, wkn * wd)], act, &|_| sk.z_frac)?, w.ein, w.z)], a);
                 if zs.conv1d.shifts.len() != ms.kanaele || sk.konv_fracs.len() != ms.kanaele {
                     return None;
                 }
@@ -905,7 +1121,7 @@ impl Stromweg {
                 let ngs = a.bytes(&zs.norm_gamma.shifts);
                 let zwischen_frac = crate::model::normskala(wd, &zs.norm_gamma);
                 let silu_sk = a.i32s(&[i32::from(sk.z_frac), i32::from(zwischen_frac), i32::from(sk.norm_aus_frac)]);
-                let aus = tabelle(vec![(zeilenauftrag(a, karte, matrizen, echt, &zs.out_proj, &ganz(&zs.out_proj), sk.norm_aus_frac, &|z| maus[z])?, w.getort, w.mo)], a);
+                let aus = tabelle_geteilt(vec![(zeilenauftrag(a, karte, matrizen, echt, &zs.out_proj, &ganz(&zs.out_proj), sk.norm_aus_frac, &|z| maus[z])?, w.getort, w.mo)], a);
                 let vor_zahlen = a.i32s(&[
                     (2 * kb + wkn * wd) as i32,
                     i32::from(sk.qkv_frac),
@@ -960,7 +1176,7 @@ impl Stromweg {
                 let qkn = at.qk_norm.as_ref()?;
                 let ask = sc.achtsamkeit.as_ref()?;
                 let act = sc.norm_attn_frac;
-                let qkv = tabelle(
+                let qkv = tabelle_geteilt(
                     vec![
                         (zeilenauftrag(a, karte, matrizen, echt, &at.q_proj, &ganz(&at.q_proj), act, &|_| ask.q_frac)?, w.ein, w.qr),
                         (zeilenauftrag(a, karte, matrizen, echt, &at.k_proj, &ganz(&at.k_proj), act, &|_| ask.k_frac)?, w.ein, w.kr),
@@ -968,7 +1184,7 @@ impl Stromweg {
                     ],
                     a,
                 );
-                let o = tabelle(vec![(zeilenauftrag(a, karte, matrizen, echt, &at.o_proj, &ganz(&at.o_proj), ask.attn_out_frac, &|z| maus[z])?, w.ag, w.mo)], a);
+                let o = tabelle_geteilt(vec![(zeilenauftrag(a, karte, matrizen, echt, &at.o_proj, &ganz(&at.o_proj), ask.attn_out_frac, &|z| maus[z])?, w.ag, w.mo)], a);
                 // Der rohe Indexschluessel: die letzten `kopf_dim` Zeilen von qk;
                 // davor die Abfragekoepfe (fuer die Auswahl auf der Karte).
                 let index = match &ve.blockauswahl {
@@ -978,7 +1194,7 @@ impl Stromweg {
                         let q = zeilenauftrag(a, karte, matrizen, echt, &ba.qk, &[(0, nq)], act, &|_| ba.q_frac)?;
                         // Ins Abholbereich dieser Ebene, hinter k und v.
                         let ziel = aus_basis + (platz_a * Self::aus_je_achtsamer(m.num_kv_heads, m.head_dim) + ausgerichtet(2 * m.num_kv_heads * m.head_dim * 2)) as u64;
-                        Some(tabelle(vec![(v, w.ein, ziel), (q, w.ein, w.iq)], a))
+                        Some(tabelle_geteilt(vec![(v, w.ein, ziel), (q, w.ein, w.iq)], a))
                     }
                     None => None,
                 };
@@ -1018,7 +1234,7 @@ impl Stromweg {
         let x_fracs = a.bytes(&ve.vor_mischer.ein_fracs);
         let mischer_aus = a.bytes(maus);
         let mitte_fracs = a.bytes(&ve.vor_gemisch.ein_fracs);
-        let vor_g = Self::torplan(karte, w, &ve.vor_gemisch, a, matrizen, echt)?;
+        let vor_g = Self::torplan(m, karte, w, &ve.vor_gemisch, sigmoid_lut, a, matrizen, echt)?;
         let gemisch_aus = a.bytes(&ve.gemisch_aus_fracs);
         let ziel_a = a.bytes(ziel);
 
@@ -1038,7 +1254,7 @@ impl Stromweg {
         if moe.experts.iter().any(|e| e.gate_proj.shifts.len() != zw || e.up_proj.shifts.len() != zw || e.down_proj.shifts.len() != hs) {
             return None;
         }
-        let rt = tabelle(
+        let rt = tabelle_geteilt(
             vec![
                 (zeilenauftrag(a, karte, matrizen, echt, &moe.router, &ganz(&moe.router), act, &|_| moe.router_frac)?, w.n2, w.rl),
                 (zeilenauftrag(a, karte, matrizen, echt, &ge.tor, &ganz(&ge.tor), act, &|_| ge.tor_frac)?, w.n2, w.tr),
@@ -1121,16 +1337,16 @@ impl Stromweg {
                 r1.push((muster[1], w.n2, w.gu + j * z2));
             }
         }
-        let r1 = tabelle(r1, a);
-        let r2 = tabelle((0..k as u64).map(|j| (muster[2], w.hh + j * z2, w.dd + j * h2)).collect(), a);
-        let r1_g = tabelle(
+        let r1 = tabelle_geteilt(r1, a);
+        let r2 = tabelle_geteilt((0..k as u64).map(|j| (muster[2], w.hh + j * z2, w.dd + j * h2)).collect(), a);
+        let r1_g = tabelle_geteilt(
             vec![
                 (zeilenauftrag(a, karte, matrizen, echt, &ge.mlp.gate_proj, &ganz(&ge.mlp.gate_proj), act, &|_| ge.gate_frac)?, w.n2, w.gg_s),
                 (zeilenauftrag(a, karte, matrizen, echt, &ge.mlp.up_proj, &ganz(&ge.mlp.up_proj), act, &|_| ge.up_frac)?, w.n2, w.gu_s),
             ],
             a,
         );
-        let r2_g = tabelle(vec![(zeilenauftrag(a, karte, matrizen, echt, &ge.mlp.down_proj, &ganz(&ge.mlp.down_proj), ge.down_in_frac, &|z| acc[z])?, w.hh_s, w.sh)], a);
+        let r2_g = tabelle_geteilt(vec![(zeilenauftrag(a, karte, matrizen, echt, &ge.mlp.down_proj, &ganz(&ge.mlp.down_proj), ge.down_in_frac, &|z| acc[z])?, w.hh_s, w.sh)], a);
         let mut sk = Vec::new();
         for _ in 0..k {
             sk.extend([i32::from(sc.gate_frac), i32::from(sc.up_frac), i32::from(sc.down_in_frac)]);
@@ -1163,9 +1379,52 @@ impl Stromweg {
                 zaehler: crate::verteilung::Abklingzaehler::neu(moe.experts.len(), TAUSCH_ABKLINGEN, TAUSCH_STUFE),
             }),
         };
+        // ⚑ Die N-Gramm-Ebene auf der Karte, wo alles passt (int8, c_q16 in
+        //   int32); sonst rechnet sie die CPU wie bisher.
+        let ng = match &ve.ngramm {
+            Some(ne) if ngramm_karte_an() && i32::try_from(ne.c_q16).is_ok() => {
+                let breite = m.vierstrom.as_deref()?.stroeme * hs;
+                let kv = vec![
+                    (zeilenauftrag(a, karte, matrizen, echt, &ne.schluessel, &ganz(&ne.schluessel), ne.e_frac, &|_| ne.schluessel_frac)?, w.ng_e, w.ng_k),
+                    (zeilenauftrag(a, karte, matrizen, echt, &ne.wert, &ganz(&ne.wert), ne.e_frac, &|_| ne.wert_frac)?, w.ng_e, w.ng_v),
+                ];
+                let tafel = tabelle_geteilt(kv, a);
+                let norm = |a: &mut Ablage, g: &QTensor, fracs: &[u8]| -> (u64, u64, u64) {
+                    let x = a.i32s(&fracs.iter().map(|&x| i32::from(x)).collect::<Vec<i32>>());
+                    (x, a.i8s(&g.data), a.bytes(&g.shifts))
+                };
+                let norm_k = norm(a, &ne.norm_schluessel, &vec![ne.schluessel_frac; breite]);
+                let norm_q = norm(a, &ne.norm_abfrage, &ne.ein_fracs);
+                let norm_n = norm(a, &ne.norm_faltung, &vec![ne.wert_frac; breite]);
+                let verlauf_n = (ne.kern - 1) * ne.abstand * breite;
+                Some(Ngplan {
+                    tafel,
+                    norm_k,
+                    norm_q,
+                    norm_n,
+                    falt_w: a.i8s(&ne.faltung.data),
+                    falt_s: a.bytes(&ne.faltung.shifts),
+                    ein_u8: a.bytes(&ne.ein_fracs),
+                    ziel_u8: a.bytes(&ve.vor_mischer.ein_fracs),
+                    verlauf: a.platz(verlauf_n * 2),
+                    verlauf_n,
+                    kern: ne.kern,
+                    abstand: ne.abstand,
+                    g_frac: i32::from(ne.schluessel_norm_frac) + i32::from(ne.abfrage_norm_frac),
+                    c_q16: i32::try_from(ne.c_q16).ok()?,
+                    schluessel_norm_frac: ne.schluessel_norm_frac,
+                    abfrage_norm_frac: ne.abfrage_norm_frac,
+                    faltung_norm_frac: ne.faltung_norm_frac,
+                    faltung_frac: ne.faltung_frac,
+                    wert_frac: ne.wert_frac,
+                })
+            }
+            _ => None,
+        };
         Some(Splan {
             ebene: l.layer_idx,
             ngramm: ve.ngramm.is_some(),
+            ng,
             vor_m,
             misch,
             x_fracs,
@@ -1330,7 +1589,7 @@ impl Steil {
         }
         let seit = std::time::Instant::now();
         // SAFETY: wie oben.
-        let r = unsafe { self.karte.starten_in(self.strom, kern, adressen, zahlen, gitter, gruppe) };
+        let r = unsafe { self.karte.starten_in(self.akt_strom(), kern, adressen, zahlen, gitter, gruppe) };
         if messen {
             self.karte.warten()?;
             kernzeit_buchen(&format!("{kern:?}"), seit);
@@ -1351,7 +1610,7 @@ impl Steil {
         }
         let seit = std::time::Instant::now();
         // SAFETY: wie oben.
-        let r = unsafe { self.karte.sammel_in(self.strom, tafel.adresse, tafel.anzahl, tafel.bloecke) };
+        let r = unsafe { self.karte.sammel_in(self.akt_strom(), tafel.adresse, tafel.anzahl, tafel.bloecke) };
         if messen {
             self.karte.warten()?;
             let zeilen: usize = tafel.eintraege.iter().map(|e| e.zeilen as usize).sum();
@@ -1359,6 +1618,92 @@ impl Steil {
             kernzeit_buchen(&format!("Sammel {zeilen}x{spalten}"), seit);
         }
         r
+    }
+
+    /// Die Kette der Blockauswahl: Vorbereiten, Wertung, Wahl; im Strom
+    /// `strom` (Strom 1 neben qkv) oder wie jeder Kern.
+    fn index_kette(&self, m: &IntegerModel, ip: &Iplan, io: &Ixort, kv_aus: u64, kap: usize, strom: Option<usize>) -> Result<(), String> {
+        let w = &self.w;
+        let cfg = &m.config;
+        let (kvn, d) = (m.num_kv_heads, m.head_dim);
+        let k = |kern: Wegkern, adressen: &[u64], zahlen: &[i32], gitter: (u32, u32), gruppe: (u32, u32)| -> Result<(), String> {
+            match strom {
+                // SAFETY: wie `k`.
+                Some(st) => unsafe { self.karte.starten_in(st, kern, adressen, zahlen, gitter, gruppe) },
+                None => self.k(kern, adressen, zahlen, gitter, gruppe),
+            }
+        };
+                        let ganz = |v: i64| i32::try_from(v).map_err(|_| format!("{v} passt nicht in int32"));
+                        k(
+                            Wegkern::IndexVorbereiten,
+                            &[w.iq, kv_aus + ausgerichtet(2 * kvn * d * 2) as u64, ip.qg, ip.qgs, ip.kg, ip.kgs, self.tafeln.rsqrt, self.tafeln.cos, self.tafeln.sin, w.iqn, io.ring, io.bloecke, w.pos],
+                            &[
+                                ip.koepfe as i32,
+                                ip.kd as i32,
+                                ip.r as i32,
+                                i32::from(ip.q_frac),
+                                i32::from(ip.k_frac),
+                                i32::from(ip.q_out),
+                                i32::from(ip.k_out),
+                                (m.drehbreite / 2) as i32,
+                                i32::from(cfg.rope_frac_bits),
+                                m.rsqrt_lut.len() as i32,
+                                i32::from(cfg.rsqrt_input_shift),
+                                i32::from(cfg.rsqrt_output_frac),
+                                integer_llm_kernels::rmsnorm::inv_n_q20(ip.kd) as i32,
+                                ganz(m.norm_eps_q40)?,
+                            ],
+                            ((ip.koepfe + 1) as u32, 1),
+                            (FAEDEN, 1),
+                        )?;
+                        let bloecke_hoechstens = kap / ip.r;
+                        k(
+                            Wegkern::IndexWertung,
+                            &[w.iqn, io.bloecke, io.wertung, w.pos],
+                            &[ip.koepfe as i32, ip.kd as i32, ip.r as i32, ip.k as i32],
+                            (bloecke_hoechstens.div_ceil(FAEDEN as usize / 32).max(1) as u32, 1),
+                            (FAEDEN, 1),
+                        )?;
+                        k(Wegkern::IndexWaehlen, &[io.wertung, io.wahl, w.pos], &[ip.r as i32, ip.k as i32], (1, 1), (1024, 1))?;
+        Ok(())
+    }
+
+    /// Strom 1 beginnt nach dem bisher im Hauptstrom Gestarteten (auch in
+    /// einer Aufnahme); `None` im gebuendelten Vorlauf, beim Messen der Kerne
+    /// oder ohne Strom 1.
+    fn neben_beginnen(&self) -> Result<Option<(usize, usize)>, String> {
+        let (Some((st, _, _)), Some((vor, nach))) = (self.neben, self.neben_z) else { return Ok(None) };
+        if kernzeit_an() || self.sammler.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return Ok(None);
+        }
+        self.karte.ereignis_setzen(vor, self.strom)?;
+        self.karte.warte_auf(vor, st)?;
+        Ok(Some((st, nach)))
+    }
+
+    fn neben_melden(&self, n: Option<(usize, usize)>) -> Result<(), String> {
+        if let Some((st, nach)) = n {
+            self.karte.ereignis_setzen(nach, st)?;
+        }
+        Ok(())
+    }
+
+    /// Der Hauptstrom wartet auf Strom 1.
+    fn neben_abwarten(&self, n: Option<(usize, usize)>) -> Result<(), String> {
+        if let Some((_, nach)) = n {
+            self.karte.warte_auf(nach, self.strom)?;
+        }
+        Ok(())
+    }
+
+    /// Der Strom fuer `k` und `sammel` (`umleitung`, sonst der Hauptstrom).
+    fn akt_strom(&self) -> usize {
+        self.umleitung.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(self.strom)
+    }
+
+    /// Alle Experten der Ebene liegen auf der Karte (dann ohne Abgleich).
+    fn alle_da(plan: &Splan) -> bool {
+        nachtrag_an() && plan.moe.tausch.lock().unwrap_or_else(|e| e.into_inner()).da.iter().all(|&d| d)
     }
 
     /// Der Versatz einer Adresse im Arbeitsbereich.
@@ -1397,6 +1742,71 @@ impl Steil {
         self.arbeit_puffer.hoch(self.versatz(adresse), &b16(v))
     }
 
+    /// **Die N-Gramm-Ebene auf der Karte**: aus `w.ng_e` (am Tokenanfang
+    /// hinaufgeladen) und `w.x` nach `w.x`, Zahl fuer Zahl wie
+    /// `IntegerModel::ngramm_addieren`; der Puffer der Faltung rueckt auf der
+    /// Karte.
+    fn ngramm_karte(&self, m: &IntegerModel, ng: &Ngplan, stroeme: usize) -> Result<(), String> {
+        let w = &self.w;
+        let hs = m.hidden_size;
+        let cfg = &m.config;
+        let vs = m.vierstrom.as_deref().ok_or("ohne vier Stroeme")?;
+        let ganzzahl = |v: i64| i32::try_from(v).map_err(|_| format!("{v} passt nicht in int32"));
+        let (inv, eps) = (ganzzahl(vs.inv_n_strom)?, ganzzahl(m.norm_eps_q40)?);
+        let sig = (m.sigmoid_lut.len() as i32, i32::from(m.sigmoid_versatz), i32::from(m.sigmoid_ein_frac), i32::from(m.sigmoid_aus_frac));
+        let norm = |x: u64, (xs, gamma, gs): (u64, u64, u64), aus: u64, aus_frac: u8| -> Result<(), String> {
+            self.k(
+                Wegkern::Rmsnorm,
+                &[x, xs, gamma, gs, self.tafeln.rsqrt, aus],
+                &[
+                    hs as i32,
+                    hs as i32,
+                    hs as i32,
+                    1,
+                    hs as i32,
+                    hs as i32,
+                    m.rsqrt_lut.len() as i32,
+                    i32::from(cfg.rsqrt_input_shift),
+                    i32::from(cfg.rsqrt_output_frac),
+                    inv,
+                    eps,
+                    i32::from(aus_frac),
+                ],
+                (stroeme as u32, 1),
+                (NORM_FAEDEN, 1),
+            )
+        };
+        self.sammel(&ng.tafel)?;
+        norm(w.ng_k, ng.norm_k, w.ng_kn, ng.schluessel_norm_frac)?;
+        norm(w.x, ng.norm_q, w.ng_qn, ng.abfrage_norm_frac)?;
+        self.k(
+            Wegkern::NgrammTor,
+            &[w.ng_kn, w.ng_qn, w.ng_v, self.tafeln.sigmoid, w.ng_gv],
+            &[hs as i32, ng.g_frac, ng.c_q16, sig.0, sig.1, sig.2, sig.3],
+            (stroeme as u32, 1),
+            (NORM_FAEDEN, 1),
+        )?;
+        norm(w.ng_gv, ng.norm_n, w.ng_n, ng.faltung_norm_frac)?;
+        self.k(
+            Wegkern::NgrammFaltung,
+            &[w.ng_n, ng.falt_w, ng.falt_s, ng.verlauf, w.x, ng.ein_u8, w.ng_gv, ng.ziel_u8, self.tafeln.sigmoid, w.x],
+            &[
+                (stroeme * hs) as i32,
+                ng.kern as i32,
+                ng.abstand as i32,
+                i32::from(ng.faltung_norm_frac),
+                i32::from(ng.faltung_frac),
+                i32::from(ng.wert_frac),
+                sig.0,
+                sig.1,
+                sig.2,
+                sig.3,
+            ],
+            gruppen(stroeme * hs),
+            (FAEDEN, 1),
+        )
+    }
+
     /// **Ein Torblock**: von `x` (Skalen `tb.xs`) nach `aus`, die rohen
     /// Faktoren nach `w.troh`.
     fn torblock(&self, m: &IntegerModel, tb: &Torplan, x: u64, aus: u64, stroeme: usize) -> Result<(), String> {
@@ -1427,14 +1837,20 @@ impl Steil {
             (stroeme as u32, 1),
             (NORM_FAEDEN, 1),
         )?;
-        self.sammel(&tb.ab_einsp)?;
-        self.k(
-            Wegkern::StromSilu,
-            &[w.d, self.tafeln.sigmoid, w.sv],
-            &[tb.rang as i32, i32::from(tb.ab_frac) + ls, sig.0, sig.1, sig.2, sig.3, i32::from(tb.auf_ein_frac)],
-            gruppen(tb.rang),
-            (FAEDEN, 1),
-        )?;
+        let gebuendelt = self.sammler.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        match &tb.ab_silu {
+            Some(t) if !gebuendelt => self.sammel(t)?,
+            _ => {
+                self.sammel(&tb.ab_einsp)?;
+                self.k(
+                    Wegkern::StromSilu,
+                    &[w.d, self.tafeln.sigmoid, w.sv],
+                    &[tb.rang as i32, i32::from(tb.ab_frac) + ls, sig.0, sig.1, sig.2, sig.3, i32::from(tb.auf_ein_frac)],
+                    gruppen(tb.rang),
+                    (FAEDEN, 1),
+                )?;
+            }
+        }
         self.sammel(&tb.auf)?;
         self.k(
             Wegkern::StromTor,
@@ -1481,7 +1897,17 @@ impl Steil {
                 if !(sd <= 128 && wd % 32 == 0 && wd <= 1024) {
                     return Err("Zustandsmasse ausserhalb der Spaltenbloecke".into());
                 }
-                self.sammel(&z.zproj)?;
+                // ⚑ Die z-Projektion neben proj, Vorbereiten und Spalten
+                //   (Strom 1, 2026-12-18); erst `ZustandAus` braucht sie.
+                let z_neben = self.neben_beginnen()?;
+                match z_neben {
+                    Some((st, _)) => {
+                        // SAFETY: wie `sammel`.
+                        unsafe { self.karte.sammel_in(st, z.zproj.adresse, z.zproj.anzahl, z.zproj.bloecke)? };
+                        self.neben_melden(z_neben)?;
+                    }
+                    None => self.sammel(&z.zproj)?,
+                }
                 self.sammel(&z.proj)?;
                 self.k(
                     Wegkern::ZustandVorbereiten,
@@ -1512,6 +1938,7 @@ impl Steil {
                 )?;
                 // ⚑ Mit Sigmoid-Tor (`zustandstor_sigmoid`) dieselbe Form, die
                 //   Tafel und ihre Skalen die der Sigmoid.
+                self.neben_abwarten(z_neben)?;
                 let (kern, tafel, lut) = if m.zustandstor_sigmoid {
                     (Wegkern::ZustandAusSig, self.tafeln.sigmoid, [sig.0, sig.2, sig.1, sig.3])
                 } else {
@@ -1542,12 +1969,29 @@ impl Steil {
                 let Kvort { k: kp, v: vp, ablage, kap, ix } = kv.ok_or("KV-Spiegel fehlt")?;
                 let d = m.head_dim;
                 let (koepfe, kvn) = (m.num_heads, m.num_kv_heads);
-                if let Some(ix) = &at.index {
-                    self.sammel(ix)?;
+                let kv_aus = self.aus_puffer.adresse(at.platz * Stromweg::aus_je_achtsamer(kvn, d));
+                // ⚑ Die Kette der Blockauswahl (Projektion, Vorbereiten,
+                //   Wertung, Wahl) neben qkv (Strom 1, 2026-12-18): sie haengt
+                //   nur am Eingang des Mischers; zusammen vor
+                //   `AchtungVorbereiten` (der Kern traegt die Position und
+                //   unterbricht die Aufnahme).
+                let i_neben = match (&at.index, &at.auswahl, ix) {
+                    (Some(_), Some(_), Some(_)) => self.neben_beginnen()?,
+                    _ => None,
+                };
+                match (i_neben, &at.index, &at.auswahl, ix) {
+                    (Some((st, _)), Some(tafel), Some(ip), Some(io)) => {
+                        // SAFETY: wie `sammel`.
+                        unsafe { self.karte.sammel_in(st, tafel.adresse, tafel.anzahl, tafel.bloecke)? };
+                        self.index_kette(m, ip, &io, kv_aus, kap, Some(st))?;
+                        self.neben_melden(i_neben)?;
+                    }
+                    (_, Some(tafel), _, _) => self.sammel(tafel)?,
+                    _ => {}
                 }
                 self.sammel(&at.qkv)?;
+                self.neben_abwarten(i_neben)?;
                 let inv = integer_llm_kernels::rmsnorm::inv_n_q20(d);
-                let kv_aus = self.aus_puffer.adresse(at.platz * Stromweg::aus_je_achtsamer(kvn, d));
                 self.k(
                     Wegkern::AchtungVorbereiten,
                     &[w.qr, w.kr, w.vr, at.qg, at.qgs, at.kg, at.kgs, self.tafeln.rsqrt, self.tafeln.cos, self.tafeln.sin, w.qn, kp, vp, kv_aus],
@@ -1582,38 +2026,12 @@ impl Steil {
                     //   Unter der Grenze kehren die Kerne der Auswahl sofort
                     //   zurueck, und die Aufmerksamkeit liest alle.
                     (Some(ip), Some(io)) => {
-                        let ganz = |v: i64| i32::try_from(v).map_err(|_| format!("{v} passt nicht in int32"));
-                        self.k(
-                            Wegkern::IndexVorbereiten,
-                            &[w.iq, kv_aus + ausgerichtet(2 * kvn * d * 2) as u64, ip.qg, ip.qgs, ip.kg, ip.kgs, self.tafeln.rsqrt, self.tafeln.cos, self.tafeln.sin, w.iqn, io.ring, io.bloecke, w.pos],
-                            &[
-                                ip.koepfe as i32,
-                                ip.kd as i32,
-                                ip.r as i32,
-                                i32::from(ip.q_frac),
-                                i32::from(ip.k_frac),
-                                i32::from(ip.q_out),
-                                i32::from(ip.k_out),
-                                (m.drehbreite / 2) as i32,
-                                i32::from(cfg.rope_frac_bits),
-                                m.rsqrt_lut.len() as i32,
-                                i32::from(cfg.rsqrt_input_shift),
-                                i32::from(cfg.rsqrt_output_frac),
-                                integer_llm_kernels::rmsnorm::inv_n_q20(ip.kd) as i32,
-                                ganz(m.norm_eps_q40)?,
-                            ],
-                            ((ip.koepfe + 1) as u32, 1),
-                            (FAEDEN, 1),
-                        )?;
-                        let bloecke_hoechstens = kap / ip.r;
-                        self.k(
-                            Wegkern::IndexWertung,
-                            &[w.iqn, io.bloecke, io.wertung, w.pos],
-                            &[ip.koepfe as i32, ip.kd as i32, ip.r as i32, ip.k as i32],
-                            (bloecke_hoechstens.div_ceil(FAEDEN as usize / 32).max(1) as u32, 1),
-                            (FAEDEN, 1),
-                        )?;
-                        self.k(Wegkern::IndexWaehlen, &[io.wertung, io.wahl, w.pos], &[ip.r as i32, ip.k as i32], (1, 1), (1024, 1))?;
+                        if i_neben.is_none() {
+                            self.index_kette(m, ip, &io, kv_aus, kap, None)?;
+                        }
+                        // Zusammengelegt wird nur fuer den einen Kern je Kopf;
+                        // die geteilte Aufmerksamkeit liest ueber die Wahl.
+                        if io.teile == 0 {
                         self.k(
                             Wegkern::IndexSammeln,
                             &[io.wahl, kp, vp, io.kc, io.vc, w.pos],
@@ -1621,6 +2039,38 @@ impl Steil {
                             (io.kap2 as u32, 1),
                             (FAEDEN, 1),
                         )?;
+                        }
+                        if io.teile != 0 {
+                            // ⚑ **Ueber die Positionen geteilt** (2026-12-17):
+                            //   vier Starts mit festem Gitter fuer kap2
+                            //   Positionen, n und Quelle aus `w.pos` (siehe
+                            //   `achtung_abschnitt`).
+                            let (c, abschnitte) = (io.abschnitt as i32, io.kap2.div_ceil(io.abschnitt) as u32);
+                            let (r, kk, gruppe) = (ip.r as i32, ip.k as i32, (koepfe / kvn) as i32);
+                            let (kap_i, kap2_i) = (kap as i32, io.kap2 as i32);
+                            self.k(
+                                Wegkern::AchtungPunkteW,
+                                &[w.qn, kp, io.wahl, ablage, io.teile, w.pos],
+                                &[d as i32, gruppe, d as i32, kap_i, kap2_i, score_mult, punkt_schieb, c, r, kk],
+                                (kvn as u32, abschnitte),
+                                (FAEDEN, 1),
+                            )?;
+                            self.k(
+                                Wegkern::AchtungExpW,
+                                &[ablage, io.teile, self.tafeln.exp, w.pos],
+                                &[kap_i, kap2_i, m.exp_lut.len() as i32, i32::from(lut_schieb), c, r, kk],
+                                (koepfe as u32, abschnitte),
+                                (FAEDEN, 1),
+                            )?;
+                            self.k(
+                                Wegkern::AchtungPvW,
+                                &[vp, io.wahl, ablage, io.teile, w.pos],
+                                &[gruppe, d as i32, kap_i, kap2_i, i32::from(cfg.prob_frac_bits), c, r, kk],
+                                (kvn as u32, abschnitte),
+                                (FAEDEN, 1),
+                            )?;
+                            self.k(Wegkern::AchtungSummeW, &[io.teile, w.ao, w.pos], &[d as i32, i32::from(cfg.prob_frac_bits), c, r, kk], (koepfe as u32, 1), (FAEDEN, 1))?;
+                        } else {
                         self.k(
                             Wegkern::AufmerksamkeitWahl,
                             &[w.qn, kp, vp, io.kc, io.vc, self.tafeln.exp, ablage, w.ao, w.pos],
@@ -1641,6 +2091,7 @@ impl Steil {
                             (koepfe as u32, 1),
                             (1024, 1),
                         )?;
+                        }
                     }
                     _ => {
                         self.k(
@@ -1718,6 +2169,11 @@ impl Steil {
     fn geteilt(&self, m: &IntegerModel, plan: &Splan) -> Result<(), String> {
         let w = &self.w;
         let g = &plan.moe;
+        // Die Wahl dieser Ebene an ihren Platz (fuer `nachtragen`); nicht im
+        // gebuendelten Vorlauf.
+        if self.sammler.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            self.k(Wegkern::Kopieren, &[w.experten, w.wahl_alle + w.wahl_je * plan.ebene as u64], &[1, 2 * g.k as i32, 0, 0], gruppen(2 * g.k), (FAEDEN, 1))?;
+        }
         self.sammel(&g.r1_g)?;
         self.k(Wegkern::SiluProdukt, &[w.gg_s, w.gu_s, g.silu_sk_g, self.tafeln.silu, w.hh_s], &silu_zahlen(m, g.zs, g.zs), gruppen(g.zs), (FAEDEN, 1))?;
         self.sammel(&g.r2_g)
@@ -1742,8 +2198,14 @@ impl Steil {
         let x = i16_aus(&roh[..hs * 2]);
         let basis = ausgerichtet(hs * 2);
         let experten: Vec<u16> = (0..g.k).map(|j| i32::from_le_bytes(roh[basis + 4 * j..basis + 4 * j + 4].try_into().expect("vier Byte")) as u16).collect();
+        self.wahl_zaehlen(m, plan, &experten);
+        Ok((x, experten))
+    }
+
+    /// Die Wahl in die Zaehlung des Modells und in die Wahlspur.
+    fn wahl_zaehlen(&self, m: &IntegerModel, plan: &Splan, experten: &[u16]) {
         if let Feedforward::Moe(moe) = &m.layers[plan.ebene].ffn {
-            moe.wahl.zaehlen(&experten);
+            moe.wahl.zaehlen(experten);
         }
         // Die Wahlspur (`MYL_STROMWEG_WAHLSPUR=<datei>`): je Ebene und Token
         // eine Zeile `ebene e1,e2,...`, dazu beim Bauen `<datei>.da` (die
@@ -1755,7 +2217,6 @@ impl Steil {
                 let _ = writeln!(f, "{} {}", plan.ebene, experten.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(","));
             }
         }
-        Ok((x, experten))
     }
 
     /// **Das Gemisch, zweiter Teil** (Abschnitt B): die Experten mit Platz.
@@ -1792,6 +2253,9 @@ impl Steil {
         }
         if fehlen.is_empty() {
             return Ok(());
+        }
+        if x.is_empty() {
+            return Err("nachgetragene Wahl mit fehlenden Experten".into());
         }
         let seit = std::time::Instant::now();
         let aus = self.cpu_experten(m, plan, x, &fehlen)?;
@@ -1902,6 +2366,13 @@ impl Steil {
         let (i, hs) = (plan.ebene, m.hidden_size);
         let ve = &vs.ebenen[i];
         let mut p = Pruefdaten::default();
+        // ⚑ Die N-Gramm-Ebene auf der Karte (vor dem Abholen fuer die
+        //   Pruefung: die CPU vergleicht ab hier mit dem neuen `x`); im
+        //   gebuendelten Vorlauf legt `karte_gebuendelt` vorher die Zeilen der
+        //   Tabelle je Token und den Puffer hinauf.
+        if let Some(ng) = &plan.ng {
+            self.ngramm_karte(m, ng, stroeme)?;
+        }
         let xa = if pruefen { self.holen(w.x, stroeme * hs)? } else { Vec::new() };
         self.torblock(m, &plan.vor_m, w.x, w.ein, stroeme)?;
         let mut t1 = None;
@@ -1935,6 +2406,36 @@ impl Steil {
     fn graph_aufnehmen(&self, m: &IntegerModel, pos: usize, zustaende: &[Option<(u64, u64)>], kvs: &[Option<Kvort>], stroeme: usize) -> Result<Option<Vec<Ebenengraph>>, String> {
         let mut ebenen = Vec::with_capacity(self.ebenen.len());
         for (plan, &kv) in self.ebenen.iter().zip(kvs) {
+            if matches!(plan.misch, Mplan::Zustand(_)) && Self::alle_da(plan) && ganz_an() {
+                if !self.karte.aufnahme_beginnen(self.strom)? {
+                    return Ok(None);
+                }
+                let r = (|| -> Result<(), String> {
+                    self.abschnitt_a(m, plan, pos, zustaende[plan.ebene], kv, stroeme, false)?;
+                    match self.neben {
+                        Some((st, vor, nach)) => {
+                            self.karte.ereignis_setzen(vor, self.strom)?;
+                            self.karte.warte_auf(vor, st)?;
+                            *self.umleitung.lock().unwrap_or_else(|e| e.into_inner()) = Some(st);
+                            let r = self.geteilt(m, plan);
+                            *self.umleitung.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            r?;
+                            self.karte.ereignis_setzen(nach, st)?;
+                            self.gemisch_b(m, plan)?;
+                            self.karte.warte_auf(nach, self.strom)?;
+                        }
+                        None => {
+                            self.geteilt(m, plan)?;
+                            self.gemisch_b(m, plan)?;
+                        }
+                    }
+                    self.abschnitt_c(m, plan, stroeme)
+                })();
+                let g = self.karte.aufnahme_beenden(self.strom);
+                r?;
+                ebenen.push(Ebenengraph { a: vec![Gteil::Ablauf(g?)], s: None, b: None, c: None });
+                continue;
+            }
             if !self.karte.aufnahme_beginnen(self.strom)? {
                 return Ok(None);
             }
@@ -1944,7 +2445,7 @@ impl Steil {
             let mut a = self.aufnahme.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
             r?;
             a.push(Gteil::Ablauf(letzter?));
-            let aufnehmen = |f: &dyn Fn() -> Result<(), String>| -> Result<integer_llm_kernels::ressourcen::karten::Weggraph, String> {
+            let aufnehmen = |f: &dyn Fn() -> Result<(), String>| -> Result<integer_llm_kernels::ressourcen::beschleunigt::Weggraph, String> {
                 if !self.karte.aufnahme_beginnen(self.strom)? {
                     return Err("die Aufnahme laesst sich nicht fortsetzen".into());
                 }
@@ -1956,7 +2457,7 @@ impl Steil {
             let sg = aufnehmen(&|| self.geteilt(m, plan))?;
             let b = aufnehmen(&|| self.gemisch_b(m, plan))?;
             let c = aufnehmen(&|| self.abschnitt_c(m, plan, stroeme))?;
-            ebenen.push(Ebenengraph { a, s: sg, b, c });
+            ebenen.push(Ebenengraph { a, s: Some(sg), b: Some(b), c: Some(c) });
         }
         Ok(Some(ebenen))
     }
@@ -1973,22 +2474,115 @@ struct Pruefdaten {
 /// Ein Teil eines aufgenommenen Abschnitts: ein Ablauf, oder ein Kern, dessen
 /// Zahlen die Position tragen (einzeln gestartet).
 enum Gteil {
-    Ablauf(integer_llm_kernels::ressourcen::karten::Weggraph),
+    Ablauf(integer_llm_kernels::ressourcen::beschleunigt::Weggraph),
     Kern { kern: Wegkern, adressen: Vec<u64>, zahlen: Vec<i32>, pos_stelle: usize, plus: usize, gitter: (u32, u32), gruppe: (u32, u32) },
 }
 
 /// Die Abschnitte einer Ebene als Graphen.
+/// ⚑ **Eine ganze Ebene** (2026-12-18): Ohne Positionskern und mit allen
+/// Experten auf der Karte steht alles in `a` (S auf Strom 1 neben B, in der
+/// Aufnahme verzweigt und zusammengefuehrt), und `s`, `b`, `c` sind leer.
 struct Ebenengraph {
     a: Vec<Gteil>,
-    s: integer_llm_kernels::ressourcen::karten::Weggraph,
-    b: integer_llm_kernels::ressourcen::karten::Weggraph,
-    c: integer_llm_kernels::ressourcen::karten::Weggraph,
+    s: Option<integer_llm_kernels::ressourcen::beschleunigt::Weggraph>,
+    b: Option<integer_llm_kernels::ressourcen::beschleunigt::Weggraph>,
+    c: Option<integer_llm_kernels::ressourcen::beschleunigt::Weggraph>,
 }
 
 /// Die Zahlen von `myl_silu_produkt`.
 fn silu_zahlen(m: &IntegerModel, n: usize, abschnitt: usize) -> [i32; 6] {
     let cfg = &m.config;
     [n as i32, abschnitt as i32, m.silu_lut.len() as i32, i32::from(cfg.silu_in_frac), i32::from(cfg.silu_lut_offset), i32::from(cfg.silu_out_frac)]
+}
+
+/// **Positionen je Abschnitt der geteilten Aufmerksamkeit mit Auswahl**
+/// (`myl_achtung_*_w`), oder `None` fuer einen Start je Kopf
+/// (`myl_aufmerksamkeit_wahl`): ausserhalb der Grenzen der Kerne
+/// (hoechstens 8 Abfragekoepfe je KV-Kopf, 256 Werte je Kopf, ein Vielfaches
+/// von 4) oder mit `MYL_STROMWEG_ACHTUNG_GETEILT=0`. Wie im Kartenweg rund
+/// 160 Fadengruppen je KV-Kopf-Gitter bei voller Auswahl (kap2 Positionen),
+/// zwischen 32 und 256 Positionen je Abschnitt. Vorher lief je achtsamer
+/// Ebene eine Fadengruppe je Abfragekopf (16 auf 84 Multiprozessoren, 101 µs
+/// bei 1800 Positionen).
+fn achtung_abschnitt(koepfe: usize, kvn: usize, d: usize, kap2: usize) -> Option<usize> {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let an = *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_ACHTUNG_GETEILT").is_ok_and(|v| v.trim() == "0"));
+    let gruppe = koepfe / kvn.max(1);
+    if !an || kvn == 0 || !koepfe.is_multiple_of(kvn) || gruppe > 8 || d > 256 || !d.is_multiple_of(4) {
+        return None;
+    }
+    Some((kap2 * kvn).div_ceil(160).clamp(32, 256))
+}
+
+/// Die verschmolzenen Kerne im Stromweg beim Dekodieren (SiLU im Sammelkern);
+/// `MYL_STROMWEG_VERSCHMELZEN=0` nimmt die getrennten.
+fn verschmelzen_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_VERSCHMELZEN").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Ganze Ebenen als ein Graph (`Ebenengraph`); `MYL_STROMWEG_GANZ=0` nimmt
+/// die Abschnitte einzeln auf.
+fn ganz_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_GANZ").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Die Ebenen ohne Abgleich (`Steil::nachtrag`); `MYL_STROMWEG_NACHTRAG=0`
+/// wartet in jeder Ebene auf den Router.
+fn nachtrag_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_NACHTRAG").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Der geteilte Experte neben den gewaehlten (`Steil::neben`);
+/// `MYL_STROMWEG_NEBEN=0` rechnet ihn im Hauptstrom.
+fn neben_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_NEBEN").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Der Kopf im Strom der Karte (`Stromweg::rechnen`); `MYL_STROMWEG_KOPF=0`
+/// gibt den Eingang des Kopfes wie bisher an den Wirt.
+fn kopf_im_strom_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_KOPF").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Die N-Gramm-Ebene auf der Karte (`Ngplan`); `MYL_STROMWEG_NGRAMM_KARTE=0`
+/// laesst sie die CPU rechnen.
+fn ngramm_karte_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_NGRAMM_KARTE").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Ein aufgenommener Kern: Adressen, Zahlen, Gitter, Fadengruppe.
+type Kernsicht<'a> = (&'a Vec<u64>, &'a Vec<i32>, (u32, u32), (u32, u32));
+
+/// Die Kerne der Blockauswahl und Aufmerksamkeit einer Ebene, wie sie der
+/// gebuendelte Vorlauf je Token aufnimmt (`auswahl_stueck`).
+const AUSWAHL_KERNE: [Wegkern; 7] = [
+    Wegkern::IndexVorbereiten,
+    Wegkern::IndexWertung,
+    Wegkern::IndexWaehlen,
+    Wegkern::AchtungPunkteW,
+    Wegkern::AchtungExpW,
+    Wegkern::AchtungPvW,
+    Wegkern::AchtungSummeW,
+];
+
+/// Die Wertung auf den Tensor Cores (`myl_index_wertung_tc`);
+/// `MYL_STROMWEG_WERTUNG_TC=0` nimmt die Huelle je Token.
+fn wertung_tc_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_WERTUNG_TC").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Blockauswahl und Aufmerksamkeit im Stueck (`auswahl_stueck`);
+/// `MYL_STROMWEG_AUSWAHL_STUECK=0` rechnet sie Token fuer Token.
+fn auswahl_stueck_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_AUSWAHL_STUECK").is_ok_and(|v| v.trim() == "0"))
 }
 
 fn graph_an() -> bool {
@@ -2003,7 +2597,11 @@ impl Stromweg {
     ///
     /// ⛔️ Scheitert eine Karte mitten im Token, ist der Stand der Zustaende
     /// verloren, und das Programm bricht ab.
-    pub fn token(&self, m: &IntegerModel, token: usize, pos: usize, cache: &mut KVCache) -> Option<Vec<i16>> {
+    ///
+    /// Mit `kopf` rechnet der Kopf gleich im Strom der Karte
+    /// ([`Self::rechnen`]); dann kommen die Logits mit zurueck (und der
+    /// Eingang des Kopfes kann leer sein).
+    pub fn token(&self, m: &IntegerModel, token: usize, pos: usize, cache: &mut KVCache, kopf: Option<crate::kartenweg::Wegkopf<'_>>) -> Option<(Vec<i16>, Option<Vec<i32>>)> {
         let erste_achtsame = m.layers.iter().find(|l| !l.ist_rekurrent())?.layer_idx;
         if cache.positionen_der_ebene(erste_achtsame) != pos || pos + 1 >= m.cos_lut.len() / (m.drehbreite / 2).max(1) {
             return None;
@@ -2020,7 +2618,7 @@ impl Stromweg {
         }
         let zustaende = self.zustaende(m, cache)?;
         let seit = std::time::Instant::now();
-        let ein = self.rechnen(m, token, pos, cache, &zustaende).unwrap_or_else(|e| panic!("Stromweg, Position {pos}: {e}"));
+        let ein = self.rechnen(m, token, pos, cache, &zustaende, kopf).unwrap_or_else(|e| panic!("Stromweg, Position {pos}: {e}"));
         // ⚑ Die Tausche planen; ausgefuehrt werden sie im naechsten Token,
         //   je Karte, waehrend die andere rechnet (eine Karte allein: gleich).
         let seit_t = std::time::Instant::now();
@@ -2058,7 +2656,12 @@ impl Stromweg {
     /// ⛔️ Scheitert eine Karte mitten im Stapel, ist der Stand der Zustaende
     /// verloren, und das Programm bricht ab (wie in [`Self::token`]).
     pub fn stapel(&self, m: &IntegerModel, tokens: &[usize], pos0: usize, cache: &mut KVCache) -> Option<Vec<Vec<i16>>> {
-        if self.teile.len() != 2 || tokens.len() < 2 || std::env::var("MYL_STROMWEG_FLIESSBAND").is_ok_and(|v| v.trim() == "0") {
+        // ⚑ Auch eine Karte (2026-12-17): Der gebuendelte Vorlauf hat einen
+        //   Zweig fuer eine Karte, aber der Eingang liess nur zwei herein; eine
+        //   Karte rechnete den Vorlauf Token fuer Token (35B mit vier Stroemen
+        //   bei 25 000 Positionen 111 Token/s). Das Fliessband bleibt zwei
+        //   Karten vorbehalten.
+        if !(1..=2).contains(&self.teile.len()) || tokens.len() < 2 || std::env::var("MYL_STROMWEG_FLIESSBAND").is_ok_and(|v| v.trim() == "0") {
             return None;
         }
         let n = tokens.len();
@@ -2067,7 +2670,7 @@ impl Stromweg {
             return None;
         }
         // Die N-Gramm-Ebene braucht den Speicher; sie muss auf Karte 0 liegen.
-        if self.teile[1].ebenen.iter().any(|p| p.ngramm) {
+        if self.teile.get(1).is_some_and(|t| t.ebenen.iter().any(|p| p.ngramm)) {
             return None;
         }
         if let Err(e) = self.spiegel_bereit(m, cache, pos0, pos0 + n - 1) {
@@ -2095,6 +2698,9 @@ impl Stromweg {
                 eprintln!("Stromweg: {n} Token gebuendelt in {} ms (Schritte {}, Experten {}, davon CPU {}, Warten {}, N-Gramm {}, Wahrheit {} ms)", seit.elapsed().as_millis(), z[0], z[1], z[2], z[3], z[4], z[5]);
             }
             return Some(eins);
+        }
+        if self.teile.len() < 2 {
+            return None;
         }
         let eins = self.stapel_rechnen(m, tokens, pos0, cache, &zustaende).unwrap_or_else(|e| panic!("Stromweg im Stapel ab Position {pos0}: {e}"));
         if zeit_an() {
@@ -2195,6 +2801,17 @@ impl Stromweg {
         Ok(eins)
     }
 
+    /// Schaltet den Abgriff ein (leer): der Eingang der Ebene `ebene` und
+    /// `x_mitte` der letzten Ebene.
+    pub(crate) fn abgriff_beginnen(&self, ebene: usize) {
+        *self.abgriff.lock().unwrap_or_else(|e| e.into_inner()) = Some(Abgriff { ebene, ..Abgriff::default() });
+    }
+
+    /// Schaltet den Abgriff aus und gibt zurueck, was abgelegt wurde.
+    pub(crate) fn abgriff_nehmen(&self) -> Option<Abgriff> {
+        self.abgriff.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
     /// Wie viele Positionen der Spiegel auf den Karten hoechstens fasst.
     pub fn kontext_auf_karten(&self) -> usize {
         self.kap_hoechstens
@@ -2232,6 +2849,22 @@ impl Stromweg {
             .collect())
     }
 
+    /// [`Self::einbetten`] fuer viele Token, auf mehrere Faeden verteilt
+    /// (jedes Token fuer sich, also dieselben Werte); bei 2048 Token rund
+    /// 25 ms in einem Faden.
+    fn einbetten_viele(&self, m: &IntegerModel, tokens: &[usize]) -> Result<Vec<Vec<i16>>, String> {
+        let faeden = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+        let je = tokens.len().div_ceil(faeden).max(1);
+        std::thread::scope(|sc| {
+            let teile: Vec<_> = tokens.chunks(je).map(|teil| sc.spawn(move || teil.iter().map(|&t| self.einbetten(m, t)).collect::<Result<Vec<_>, String>>())).collect();
+            let mut alle = Vec::with_capacity(tokens.len());
+            for h in teile {
+                alle.extend(h.join().map_err(|_| "ein Faden des Einbettens ist abgestuerzt".to_string())??);
+            }
+            Ok(alle)
+        })
+    }
+
     /// Die Adressen des Spiegels je Ebene der Karte `c`.
     fn kvs_fuer(&self, c: usize, cache: &KVCache) -> Result<Vec<Option<Kvort>>, String> {
         let t = &self.teile[c];
@@ -2255,6 +2888,8 @@ impl Stromweg {
                                 kc: is.kc.adresse(0),
                                 vc: is.vc.adresse(0),
                                 kap2: is.kap2,
+                                teile: is.teile.as_ref().map_or(0, |(p, _)| p.adresse(0)),
+                                abschnitt: is.teile.as_ref().map_or(0, |(_, c)| *c),
                             }),
                             _ => None,
                         },
@@ -2285,6 +2920,22 @@ impl Stromweg {
         // ⚑ Die Position, aus der die Kerne der Blockauswahl lesen.
         t.karte.warten()?;
         t.arbeit_puffer.hoch(t.versatz(t.w.pos), &(i32::try_from(pos).map_err(|_| "Position zu gross".to_string())?).to_le_bytes())?;
+        // ⚑ Die N-Gramm-Ebene auf der Karte: die Zeilen der Tabelle und der
+        //   Puffer der Faltung (die Wahrheit bleibt auf der CPU, siehe
+        //   `ngramm_zurueck`).
+        for plan in &t.ebenen {
+            if let Some(ng) = &plan.ng {
+                let ne = vs.ebenen[plan.ebene].ngramm.as_ref().ok_or("N-Gramm fehlt")?;
+                let cache = ngramm.as_deref_mut().ok_or("die N-Gramm-Ebene braucht den Speicher")?;
+                let (e, verlauf) = m.ngramm_karte_vorbereiten(ne, plan.ebene, token, cache);
+                if verlauf.len() != ng.verlauf_n {
+                    return Err("N-Gramm: der Puffer der Faltung passt nicht".into());
+                }
+                t.arbeit_puffer.hoch(t.versatz(t.w.ng_e), &b16(&e))?;
+                let puffer = t._statisch.iter().find(|p| p.adresse(0) <= ng.verlauf && ng.verlauf < p.adresse(0) + p.bytes() as u64).ok_or("N-Gramm: Puffer nicht gefunden")?;
+                puffer.hoch((ng.verlauf - puffer.adresse(0)) as usize, &b16(&verlauf))?;
+            }
+        }
         t.karte.warten()?;
         let pruefen = pruefen_an();
         // ⚑ Die Abschnitte als Graphen (ohne Pruefung), aufgenommen beim
@@ -2298,11 +2949,11 @@ impl Stromweg {
                 .zip(kvs)
                 .flat_map(|(plan, kv)| {
                     let z = zustaende[plan.ebene].map_or([0, 0], |(a, b)| [a, b]);
-                    let k = kv.map_or([0; 11], |o| {
-                        let i = o.ix.map_or([0; 7], |x| [x.ring, x.bloecke, x.wertung, x.wahl, x.kc, x.vc, x.kap2 as u64]);
-                        [o.k, o.v, o.ablage, o.kap as u64, i[0], i[1], i[2], i[3], i[4], i[5], i[6]]
+                    let k = kv.map_or([0; 13], |o| {
+                        let i = o.ix.map_or([0; 9], |x| [x.ring, x.bloecke, x.wertung, x.wahl, x.kc, x.vc, x.kap2 as u64, x.teile, x.abschnitt as u64]);
+                        [o.k, o.v, o.ablage, o.kap as u64, i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7], i[8]]
                     });
-                    z.into_iter().chain(k)
+                    z.into_iter().chain(k).chain([u64::from(Steil::alle_da(plan))])
                 })
                 .collect();
             if graph.as_ref().is_some_and(|(s, _)| *s != schluessel) {
@@ -2332,7 +2983,7 @@ impl Stromweg {
         }
         for (nr, (plan, &kv)) in t.ebenen.iter().zip(kvs).enumerate() {
             let i = plan.ebene;
-            if plan.ngramm {
+            if plan.ngramm && plan.ng.is_none() {
                 // Die N-Gramm-Einbettung rechnet die CPU (ihr Zustand
                 // gehoert dem Speicher dort).
                 let ne = vs.ebenen[i].ngramm.as_ref().ok_or("N-Gramm fehlt")?;
@@ -2342,6 +2993,19 @@ impl Stromweg {
                 t.legen(t.w.x, &neu)?;
             }
             let eg = graph.as_ref().map(|(_, g)| &g[nr]);
+            // Eine ganze Ebene: ein Start, die Wahl nach dem Token.
+            if let Some(eg) = eg.filter(|eg| eg.c.is_none()) {
+                for teil in &eg.a {
+                    if let Gteil::Ablauf(g) = teil {
+                        g.starten(t.strom)?;
+                    }
+                }
+                if let (Some(_), Some(e)) = (&plan.ng, t.e_ngramm) {
+                    t.karte.ereignis_setzen(e, t.strom)?;
+                }
+                t.nachtrag.lock().unwrap_or_else(|e| e.into_inner()).push(nr);
+                continue;
+            }
             let p = match eg {
                 Some(eg) => {
                     for teil in &eg.a {
@@ -2358,27 +3022,54 @@ impl Stromweg {
                 }
                 None => t.abschnitt_a(m, plan, pos, zustaende[i], kv, s_n, pruefen)?,
             };
+            if let (Some(_), Some(e)) = (&plan.ng, t.e_ngramm) {
+                t.karte.ereignis_setzen(e, t.strom)?;
+            }
             // ⚑ Das Ereignis nach dem Router, dann der geteilte
             //   Experte; der Wirt wartet nur bis zum Router.
             if let Some(e) = t.e_wahl {
                 t.karte.ereignis_setzen(e, t.strom)?;
             }
-            match eg {
-                Some(eg) => eg.s.starten(t.strom)?,
-                None => t.geteilt(m, plan)?,
-            }
+            // ⚑ Mit den Graphen rechnet S neben B (Strom 1): S haengt nur am
+            //   Eingang des Gemischs, und C wartet auf beide. Getrennte Puffer
+            //   (S: gg_s, gu_s, hh_s, sh; B: gg, gu, hh, dd).
+            let neben = match (eg, t.neben) {
+                (Some(eg), Some((st, vor, nach))) => {
+                    t.karte.ereignis_setzen(vor, t.strom)?;
+                    t.karte.warte_auf(vor, st)?;
+                    eg.s.as_ref().ok_or("S fehlt")?.starten(st)?;
+                    t.karte.ereignis_setzen(nach, st)?;
+                    Some(nach)
+                }
+                (Some(eg), None) => {
+                    eg.s.as_ref().ok_or("S fehlt")?.starten(t.strom)?;
+                    None
+                }
+                (None, _) => {
+                    t.geteilt(m, plan)?;
+                    None
+                }
+            };
             // ⚑ **Die Experten der Karte vor dem Abholen der Wahl** (2026-12-16):
             //   Ihre Tabellen schreibt der Router auf der Karte; sie brauchen den
             //   Wirt nicht. Vorher stand die Karte je Ebene still, bis der Wirt
             //   die Wahl geholt und b gestartet hatte.
             match eg {
-                Some(eg) => eg.b.starten(t.strom)?,
+                Some(eg) => eg.b.as_ref().ok_or("B fehlt")?.starten(t.strom)?,
                 None => t.gemisch_b(m, plan)?,
             }
-            let (x_g, experten) = t.wahl_holen(m, plan)?;
-            t.experten_cpu(m, plan, &x_g, &experten)?;
+            let alle_da = !pruefen && nachtrag_an() && plan.moe.tausch.lock().unwrap_or_else(|e| e.into_inner()).da.iter().all(|&d| d);
+            if alle_da {
+                t.nachtrag.lock().unwrap_or_else(|e| e.into_inner()).push(nr);
+            } else {
+                let (x_g, experten) = t.wahl_holen(m, plan)?;
+                t.experten_cpu(m, plan, &x_g, &experten)?;
+            }
+            if let Some(nach) = neben {
+                t.karte.warte_auf(nach, t.strom)?;
+            }
             match eg {
-                Some(eg) => eg.c.starten(t.strom)?,
+                Some(eg) => eg.c.as_ref().ok_or("C fehlt")?.starten(t.strom)?,
                 None => t.abschnitt_c(m, plan, s_n)?,
             }
             if pruefen {
@@ -2394,10 +3085,35 @@ impl Stromweg {
             }
         }
         drop(graph);
+        // ⚑ Der Puffer der Faltung zurueck in die Wahrheit der CPU (der Wirt
+        //   hat schon auf spaetere Ebenen gewartet; das Ereignis ist erreicht).
+        for plan in &t.ebenen {
+            if let Some(ng) = &plan.ng {
+                match t.e_ngramm {
+                    Some(e) => t.karte.ereignis_abwarten(e)?,
+                    None => t.karte.warten()?,
+                }
+                let puffer = t._statisch.iter().find(|p| p.adresse(0) <= ng.verlauf && ng.verlauf < p.adresse(0) + p.bytes() as u64).ok_or("N-Gramm: Puffer nicht gefunden")?;
+                let mut roh = vec![0u8; ng.verlauf_n * 2];
+                puffer.runter((ng.verlauf - puffer.adresse(0)) as usize, &mut roh)?;
+                let ne = vs.ebenen[plan.ebene].ngramm.as_ref().ok_or("N-Gramm fehlt")?;
+                let cache = ngramm.as_deref_mut().ok_or("die N-Gramm-Ebene braucht den Speicher")?;
+                m.ngramm_verlauf_setzen(ne, plan.ebene, cache, &i16_aus(&roh));
+            }
+        }
         Ok(())
     }
 
-    fn rechnen(&self, m: &IntegerModel, token: usize, pos: usize, cache: &mut KVCache, zustaende: &[Option<(u64, u64)>]) -> Result<Vec<i16>, String> {
+    #[allow(clippy::type_complexity)]
+    fn rechnen(
+        &self,
+        m: &IntegerModel,
+        token: usize,
+        pos: usize,
+        cache: &mut KVCache,
+        zustaende: &[Option<(u64, u64)>],
+        kopf: Option<crate::kartenweg::Wegkopf<'_>>,
+    ) -> Result<(Vec<i16>, Option<Vec<i32>>), String> {
         let (hs, s_n) = (self.hs, self.stroeme);
         let mut x = self.einbetten(m, token)?;
         for (c, t) in self.teile.iter().enumerate() {
@@ -2442,9 +3158,73 @@ impl Stromweg {
         let letzte = self.teile.last().ok_or("ohne Karte")?;
         let schluss = letzte.schluss.as_ref().ok_or("ohne Schlusstorblock")?;
         letzte.torblock(m, schluss, letzte.w.x, letzte.w.ein, s_n)?;
-        let ein = letzte.holen(letzte.w.ein, hs)?;
-        self.nachziehen(m, cache, pos)?;
-        Ok(ein)
+        // ⚑ **Der Kopf im Strom der Karte** (2026-12-17, wie im Kartenweg):
+        //   Vorher kam der Eingang des Kopfes zum Wirt, der trug K und V nach
+        //   und lud ihn fuer den Kopf wieder hinauf; die Karte stand dabei
+        //   rund 150 µs je Token still. Jetzt startet der Kopf gleich nach dem
+        //   Schlusstorblock, und K und V kommen herunter, waehrend er rechnet
+        //   (der alte Standardstrom wartet nur auf `e_ebenen`). Mit zwei
+        //   Karten bekommt die andere den Eingang ueber den Wirt (4 KB).
+        let mit_kopf = match kopf {
+            Some((k, zusatz)) if kopf_im_strom_an() && self.teile.iter().all(|t| t.e_ebenen.is_some()) => {
+                let ein_wirt = if self.teile.len() > 1 { Some(letzte.holen(letzte.w.ein, hs)?) } else { None };
+                if let Some(ein) = &ein_wirt {
+                    for t in &self.teile[..self.teile.len() - 1] {
+                        t.legen(t.w.ein, ein)?;
+                    }
+                }
+                for t in &self.teile {
+                    if let Some(e) = t.e_ebenen {
+                        t.karte.ereignis_setzen(e, t.strom)?;
+                    }
+                }
+                let x: Vec<_> = self.teile.iter().map(|t| (t.karte, t.w.ein, t.strom)).collect();
+                k.weg_starten(&x, zusatz).is_ok().then_some((k, ein_wirt))
+            }
+            _ => None,
+        };
+        match mit_kopf {
+            Some((k, ein_wirt)) => {
+                for c in 0..self.teile.len() {
+                    if let Some(roh) = self.aus_holen_nach_ebenen(c)? {
+                        self.aus_eintragen(m, c, &roh, pos, cache)?;
+                    }
+                }
+                self.spiegelstand_setzen(m, cache, pos + 1);
+                let logits = k.weg_abholen()?;
+                self.nachtragen(m)?;
+                Ok((ein_wirt.unwrap_or_default(), Some(logits)))
+            }
+            None => {
+                let ein = letzte.holen(letzte.w.ein, hs)?;
+                self.nachziehen(m, cache, pos)?;
+                self.nachtragen(m)?;
+                Ok((ein, None))
+            }
+        }
+    }
+
+    /// Die Zaehlung der Ebenen ohne Abgleich (`Steil::nachtrag`), nach dem
+    /// Token (die Karten sind fertig): dieselbe wie mit `wahl_holen` und
+    /// `experten_cpu`.
+    fn nachtragen(&self, m: &IntegerModel) -> Result<(), String> {
+        for t in &self.teile {
+            let liste = std::mem::take(&mut *t.nachtrag.lock().unwrap_or_else(|e| e.into_inner()));
+            if liste.is_empty() {
+                continue;
+            }
+            t.karte.warten()?;
+            let mut roh = vec![0u8; t.w.wahl_je as usize * m.layers.len()];
+            t.arbeit_puffer.runter(t.versatz(t.w.wahl_alle), &mut roh)?;
+            for nr in liste {
+                let plan = &t.ebenen[nr];
+                let basis = t.w.wahl_je as usize * plan.ebene;
+                let experten: Vec<u16> = (0..plan.moe.k).map(|j| i32::from_le_bytes(roh[basis + 4 * j..basis + 4 * j + 4].try_into().expect("vier Byte")) as u16).collect();
+                t.wahl_zaehlen(m, plan, &experten);
+                t.experten_cpu(m, plan, &[], &experten)?;
+            }
+        }
+        Ok(())
     }
 
     /// **Tauscht Experten** (nach dem Token, die Karten sind still): je Ebene
@@ -2514,8 +3294,8 @@ impl Stromweg {
             let ex = &moe.experts[heiss];
             for (dm, q) in st.plaetze[p].iter().zip([&ex.gate_proj, &ex.up_proj, &ex.down_proj]) {
                 let w = match q.matrix() {
-                    integer_llm_kernels::linear::Gewichtsmatrix::Int8(w) => integer_llm_kernels::ressourcen::karten::Gewichte::Int8(w),
-                    integer_llm_kernels::linear::Gewichtsmatrix::Vierbit(v) => integer_llm_kernels::ressourcen::karten::Gewichte::Vierbit { codes: v.codes(), gitter: v.gitter() },
+                    integer_llm_kernels::linear::Gewichtsmatrix::Int8(w) => integer_llm_kernels::ressourcen::beschleunigt::Gewichte::Int8(w),
+                    integer_llm_kernels::linear::Gewichtsmatrix::Vierbit(v) => integer_llm_kernels::ressourcen::beschleunigt::Gewichte::Vierbit { codes: v.codes(), gitter: v.gitter() },
                     integer_llm_kernels::linear::Gewichtsmatrix::Ternaer(_) => return Err("ternaere Experten tauscht der Weg nicht".into()),
                 };
                 dm.ueberschreiben(w, q.shifts.len(), q.cols())?;
@@ -2554,6 +3334,21 @@ impl Stromweg {
 
     /// Das Abholbereich der Karte `c` nach einem Token (k, v und der rohe
     /// Indexschluessel je achtsamer Ebene), oder `None` ohne achtsame Ebene.
+    /// Wie [`Self::aus_holen`], wartet aber nur bis `e_ebenen` (der Kopf darf
+    /// noch rechnen): der alte Standardstrom wartet auf das Ereignis, die
+    /// Kopie laeuft darin.
+    fn aus_holen_nach_ebenen(&self, c: usize) -> Result<Option<Vec<u8>>, String> {
+        let t = &self.teile[c];
+        if t.achtsame == 0 {
+            return Ok(None);
+        }
+        let e = t.e_ebenen.ok_or("ohne Ereignis nach den Ebenen")?;
+        let mut roh = vec![0u8; t.achtsame * Self::aus_je_achtsamer(self.kvn, self.d)];
+        t.karte.warte_auf(e, 0)?;
+        t.aus_puffer.runter(0, &mut roh)?;
+        Ok(Some(roh))
+    }
+
     fn aus_holen(&self, c: usize) -> Result<Option<Vec<u8>>, String> {
         let t = &self.teile[c];
         if t.achtsame == 0 {
@@ -2659,6 +3454,10 @@ impl Stromweg {
                             kc: t.karte.puffer(kvn * kap2 * d * 2)?,
                             vc: t.karte.puffer(kvn * kap2 * d * 2)?,
                             kap2,
+                            teile: match achtung_abschnitt(m.num_heads, kvn, d, kap2) {
+                                Some(c) => Some((t.karte.puffer(m.num_heads * kap2.div_ceil(c) * (8 + 8 * d))?, c)),
+                                None => None,
+                            },
                         })
                     }
                     None => None,
@@ -2744,8 +3543,14 @@ type Sergebnis = (Vec<Vec<i16>>, Vec<Vec<u8>>);
 const SSTAPEL: usize = 2048;
 /// Tabellen und Listen der Stapelstarts einer Ebene.
 const SLISTEN_BYTES: usize = 16 << 20;
+/// Platz je Karte fuer die Blockauswahl und Aufmerksamkeit im Stueck
+/// (`auswahl_stueck`): so viele Token zugleich, wie hineinpassen.
+const SAUSWAHL_BYTES: usize = 128 << 20;
+/// Positionen je Abschnitt der Aufmerksamkeit im Stueck: die Parallelitaet
+/// kommt dort aus den Token, also wenige grosse Abschnitte (kleine Teile).
+const SAUSWAHL_C: usize = 256;
 /// Die zerlegten Eingaben der Tensor Cores.
-const SX_ZERLEGT_BYTES: usize = 16 << 20;
+const SX_ZERLEGT_BYTES: usize = 48 << 20;
 /// Was je Karte frei bleiben soll (Treiber, Spiegelwachstum).
 const SRESERVE_BYTES: usize = 384 << 20;
 
@@ -2757,7 +3562,7 @@ struct Sstapel {
     aus: Wegpuffer,
     listen: Wegpuffer,
     x_zerlegt: Wegpuffer,
-    wirt: std::sync::Mutex<Option<integer_llm_kernels::ressourcen::karten::Wirtspuffer>>,
+    wirt: std::sync::Mutex<Option<integer_llm_kernels::ressourcen::beschleunigt::Wirtspuffer>>,
     /// Eingesammelte Werte aller Token (Wahl, Ausgaben), zusammenhaengend.
     sammel: Wegpuffer,
 }
@@ -2809,21 +3614,24 @@ impl Stromweg {
         for t in &self.teile {
             let je_token = t.arbeit_puffer.bytes() + t.aus_puffer.bytes() + ausgerichtet(self.hs * 2) + 4 * 64 + self.stroeme * self.hs * 2;
             let frei = t.karte.steckbrief().speicher_frei;
-            let fest = SLISTEN_BYTES + SX_ZERLEGT_BYTES + SRESERVE_BYTES;
+            let fest = SLISTEN_BYTES + SX_ZERLEGT_BYTES + SRESERVE_BYTES + SAUSWAHL_BYTES;
             je_stueck = je_stueck.min(frei.saturating_sub(fest) / je_token);
         }
         if je_stueck < 8.min(tokens.len()) || je_stueck == 0 {
             return Ok(None);
         }
         let mut staple = Vec::with_capacity(self.teile.len());
-        for t in &self.teile {
+        let mut vorrat = std::mem::take(&mut *self.wirt_vorrat.lock().unwrap_or_else(|e| e.into_inner()));
+        vorrat.resize_with(self.teile.len(), || None);
+        for (t, wirt) in self.teile.iter().zip(vorrat.iter_mut()) {
+            let wirt = wirt.take().or_else(|| t.karte.wirtspuffer(SLISTEN_BYTES));
             let p = (|| -> Result<Sstapel, String> {
                 Ok(Sstapel {
                     arbeit: t.karte.puffer(je_stueck * t.arbeit_puffer.bytes())?,
                     aus: t.karte.puffer(je_stueck * t.aus_puffer.bytes())?,
                     listen: t.karte.puffer(SLISTEN_BYTES)?,
                     x_zerlegt: t.karte.puffer(SX_ZERLEGT_BYTES)?,
-                    wirt: std::sync::Mutex::new(t.karte.wirtspuffer(SLISTEN_BYTES)),
+                    wirt: std::sync::Mutex::new(wirt),
                     sammel: t.karte.puffer(je_stueck * (ausgerichtet(self.hs * 2) + 4 * 64).max(self.stroeme * self.hs * 2))?,
                 })
             })();
@@ -2845,7 +3653,7 @@ impl Stromweg {
         if self.teile.len() == 1 {
             for (s, stueck) in stuecke.iter().enumerate() {
                 let p0 = pos0 + s * je_stueck;
-                let xs: Vec<Vec<i16>> = stueck.iter().map(|&t| self.einbetten(m, t)).collect::<Result<_, _>>()?;
+                let xs = self.einbetten_viele(m, stueck)?;
                 let (aus, roh) = self.karte_gebuendelt(m, 0, stueck, p0, zustaende, &kvs[0], Some(&mut *cache), &xs, &staple[0])?;
                 for (u, r) in roh.iter().enumerate() {
                     self.aus_eintragen(m, 0, r, p0 + u, cache)?;
@@ -2906,6 +3714,8 @@ impl Stromweg {
         }
         self.spiegelstand_setzen(m, cache, pos0 + tokens.len());
         *self.geplant.lock().unwrap_or_else(|e| e.into_inner()) = self.tausch_planen();
+        *self.wirt_vorrat.lock().unwrap_or_else(|e| e.into_inner()) =
+            staple.into_iter().map(|st| st.wirt.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
         Ok(Some(eins))
     }
 
@@ -2932,19 +3742,60 @@ impl Stromweg {
         let aus_groesse = t.aus_puffer.bytes();
         // Je Token der Arbeitsbereich: das Bild des Dekodierens mit seinem
         // Zustand und seiner Position.
+        // ⚑ **Auf der Karte verteilt** (2026-12-17): das Bild aus dem
+        //   Arbeitspuffer in jeden Platz (Kopierkern mit Quellabstand 0), dann
+        //   `x` und die Position je Token aus einer dichten Liste. Vorher baute
+        //   die CPU je Stueck das ganze Bild (bei 2048 Token 874 MB) und lud es
+        //   hinauf; je Token unterscheiden sich nur `x` und die Position.
         t.karte.warten()?;
-        let mut bild = vec![0u8; groesse];
-        t.arbeit_puffer.runter(0, &mut bild)?;
-        let mut alles = vec![0u8; nt * groesse];
-        for (i, x) in xs.iter().enumerate() {
-            let z = &mut alles[i * groesse..(i + 1) * groesse];
-            z.copy_from_slice(&bild);
-            let px = t.versatz(t.w.x);
-            z[px..px + x.len() * 2].copy_from_slice(&b16(x));
-            let pp = t.versatz(t.w.pos);
-            z[pp..pp + 4].copy_from_slice(&i32::try_from(p0 + i).map_err(|_| "Position zu gross".to_string())?.to_le_bytes());
+        let werte_bild = groesse / 2;
+        let breite_x = xs.first().map_or(0, Vec::len);
+        // `x` aller Token in den Sammelpuffer (er fasst je Token S * H
+        // Werte), die Positionen in die Listen. 📌 Die erste Fassung legte
+        // beides in die Listen (16 MB): Bei 2048 Token passten die 32 MB nicht,
+        // und still lief der alte Weg.
+        let auf_der_karte = groesse.is_multiple_of(2)
+            && nt.checked_mul(werte_bild).is_some_and(|v| v < i32::MAX as usize)
+            && nt * breite_x * 2 <= st.sammel.bytes()
+            && nt * 4 <= st.listen.bytes()
+            && xs.iter().all(|x| x.len() == breite_x);
+        if auf_der_karte {
+            let mut roh = Vec::with_capacity(nt * breite_x * 2);
+            for x in xs {
+                roh.extend(b16(x));
+            }
+            let mut pos = Vec::with_capacity(nt * 4);
+            for i in 0..nt {
+                pos.extend(i32::try_from(p0 + i).map_err(|_| "Position zu gross".to_string())?.to_le_bytes());
+            }
+            st.sammel.hoch(0, &roh)?;
+            st.listen.hoch(0, &pos)?;
+            t.karte.warten()?;
+            let (q_x, q_pos) = (st.sammel.adresse(0), st.listen.adresse(0));
+            let ganz = |v: usize| i32::try_from(v).map_err(|_| "zu gross".to_string());
+            // SAFETY: Quelle und Ziele liegen in Puffern dieser Karte, die
+            // Bereiche passen (nt Plaetze zu `groesse` Byte im Stapel, die
+            // dichte Liste eben hinaufgeladen); der Kopierkern liest und
+            // schreibt nur `zeilen * n` Werte.
+            unsafe {
+                t.karte.starten_in(t.strom, Wegkern::Kopieren, &[t.arbeit_puffer.adresse(0), st.arbeit.adresse(0)], &[ganz(nt)?, ganz(werte_bild)?, 0, ganz(werte_bild)?], gruppen(nt * werte_bild), (FAEDEN, 1))?;
+                t.karte.starten_in(t.strom, Wegkern::Kopieren, &[q_x, st.arbeit.adresse(t.versatz(t.w.x))], &[ganz(nt)?, ganz(breite_x)?, ganz(breite_x)?, ganz(werte_bild)?], gruppen(nt * breite_x), (FAEDEN, 1))?;
+                t.karte.starten_in(t.strom, Wegkern::Kopieren, &[q_pos, st.arbeit.adresse(t.versatz(t.w.pos))], &[ganz(nt)?, 2, 2, ganz(werte_bild)?], gruppen(nt * 2), (FAEDEN, 1))?;
+            }
+        } else {
+            let mut bild = vec![0u8; groesse];
+            t.arbeit_puffer.runter(0, &mut bild)?;
+            let mut alles = vec![0u8; nt * groesse];
+            for (i, x) in xs.iter().enumerate() {
+                let z = &mut alles[i * groesse..(i + 1) * groesse];
+                z.copy_from_slice(&bild);
+                let px = t.versatz(t.w.x);
+                z[px..px + x.len() * 2].copy_from_slice(&b16(x));
+                let pp = t.versatz(t.w.pos);
+                z[pp..pp + 4].copy_from_slice(&i32::try_from(p0 + i).map_err(|_| "Position zu gross".to_string())?.to_le_bytes());
+            }
+            st.arbeit.hoch(0, &alles)?;
         }
-        st.arbeit.hoch(0, &alles)?;
         // ⛔️ Erst warten, bis alles auf der Karte ist (das Hinauf aus nicht
         //   festgehaltenem Speicher kehrt vorher zurueck; die Kerne laufen in
         //   einem anderen Strom). Ohne das rechneten kleine Stuecke mal so, mal
@@ -2967,9 +3818,51 @@ impl Stromweg {
         };
         for (plan, &kv) in t.ebenen.iter().zip(kvs) {
             let i = plan.ebene;
-            if plan.ngramm {
+            if let Some(ng) = plan.ng.as_ref().filter(|_| plan.ngramm) {
+                // ⚑ **Die N-Gramm-Ebene auf der Karte, gebuendelt**
+                //   (2026-12-17): die CPU nur noch fuer die Zeilen der Tabelle
+                //   aller Token (der Kontext schreitet der Reihe nach fort); sie
+                //   kommen dicht in den Sammelpuffer und auf der Karte in die
+                //   Plaetze; der Puffer der Faltung hinauf. Die Kerne laufen in
+                //   Abschnitt A (Projektionen im Stapel, Normen und Tor in z,
+                //   die Faltung als Folge). Vorher rechnete die CPU die ganze
+                //   Einbettung Token fuer Token (bei 25 000 Token rund 8 s).
+                let ne = vs.ebenen[i].ngramm.as_ref().ok_or("N-Gramm fehlt")?;
+                let uhr_ng = std::time::Instant::now();
+                let cache = cache.as_deref_mut().ok_or("die N-Gramm-Ebene braucht den Speicher")?;
+                let mut roh = Vec::new();
+                let mut verlauf = None;
+                let mut breite_e = 0usize;
+                if let Some((&erstes, rest)) = stueck.split_first() {
+                    let (e, v) = m.ngramm_karte_vorbereiten(ne, i, erstes, cache);
+                    verlauf = Some(v);
+                    breite_e = e.len();
+                    roh.extend(b16(&e));
+                    for e in m.ngramm_karte_zeilen_viele(ne, i, rest, cache) {
+                        roh.extend(b16(&e));
+                    }
+                }
+                let verlauf = verlauf.ok_or("N-Gramm ohne Token")?;
+                if verlauf.len() != ng.verlauf_n || roh.len() > st.sammel.bytes() {
+                    return Err("N-Gramm: Puffer passen nicht".into());
+                }
+                t.karte.warten()?;
+                st.sammel.hoch(0, &roh)?;
+                let puffer = t._statisch.iter().find(|p| p.adresse(0) <= ng.verlauf && ng.verlauf < p.adresse(0) + p.bytes() as u64).ok_or("N-Gramm: Puffer nicht gefunden")?;
+                puffer.hoch((ng.verlauf - puffer.adresse(0)) as usize, &b16(&verlauf))?;
+                t.karte.warten()?;
+                let ganz = |v: usize| i32::try_from(v).map_err(|_| "zu gross".to_string());
+                // SAFETY: Quelle die eben hinaufgeladene dichte Liste, Ziel
+                // `ng_e` je Platz im Stapel; der Kopierkern schreibt nur
+                // `nt * breite_e` Werte.
+                unsafe {
+                    t.karte.starten_in(t.strom, Wegkern::Kopieren, &[st.sammel.adresse(0), st.arbeit.adresse(t.versatz(t.w.ng_e))], &[ganz(nt)?, ganz(breite_e)?, ganz(breite_e)?, ganz(groesse / 2)?], gruppen(nt * breite_e), (FAEDEN, 1))?;
+                }
+                GB_ZEIT[4].fetch_add(uhr_ng.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            } else if plan.ngramm {
                 // Die N-Gramm-Einbettung rechnet die CPU, Token fuer Token.
                 let ne = vs.ebenen[i].ngramm.as_ref().ok_or("N-Gramm fehlt")?;
+                let uhr_ng = std::time::Instant::now();
                 t.karte.warten()?;
                 for (u, &token) in stueck.iter().enumerate() {
                     let o = u * groesse + t.versatz(t.w.x);
@@ -2980,14 +3873,39 @@ impl Stromweg {
                     st.arbeit.hoch(o, &b16(&neu))?;
                 }
                 t.karte.warten()?;
+                GB_ZEIT[4].fetch_add(uhr_ng.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
             }
             let mut bump = 0usize;
+            {
+                if let Some(ablage) = self.abgriff.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|a| a.ebene == i) {
+                    // Vor Abschnitt A steht der Eingang der Ebene im Fach `x`
+                    // (bei einer Ebene mit N-Gramm schon mit ihm).
+                    t.karte.warten()?;
+                    for u in 0..nt {
+                        let mut b = vec![0u8; s_n * hs * 2];
+                        st.arbeit.runter(u * groesse + t.versatz(t.w.x), &mut b)?;
+                        ablage.eingang.push(i16_aus(&b));
+                    }
+                }
+            }
             let uhr = std::time::Instant::now();
             let a = aufnehmen(&|| {
                 t.abschnitt_a(m, plan, p0, zustaende[i], kv, s_n, false)?;
                 t.geteilt(m, plan)
             })?;
             self.schritte_gebuendelt(t, &ort, &mut bump, &a, nt, &lage)?;
+            if i + 1 == m.num_layers {
+                if let Some(ablage) = self.abgriff.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    // Nach Abschnitt A steht `x_mitte` im Fach `x2`, bis
+                    // Abschnitt C das Gemisch nach `x` einspeist.
+                    t.karte.warten()?;
+                    for u in 0..nt {
+                        let mut b = vec![0u8; s_n * hs * 2];
+                        st.arbeit.runter(u * groesse + t.versatz(t.w.x2), &mut b)?;
+                        ablage.mitte.push(i16_aus(&b));
+                    }
+                }
+            }
             let uhr2 = std::time::Instant::now();
             self.experten_gebuendelt(m, t, plan, &ort, &mut bump, st, nt, &lage)?;
             let uhr3 = std::time::Instant::now();
@@ -2996,6 +3914,15 @@ impl Stromweg {
             // Die Listen gehoeren danach der naechsten Ebene.
             let uhr4 = std::time::Instant::now();
             t.karte.warten()?;
+            // Der Puffer der Faltung zurueck in die Wahrheit der CPU.
+            if let Some(ng) = plan.ng.as_ref().filter(|_| plan.ngramm) {
+                let ne = vs.ebenen[i].ngramm.as_ref().ok_or("N-Gramm fehlt")?;
+                let puffer = t._statisch.iter().find(|p| p.adresse(0) <= ng.verlauf && ng.verlauf < p.adresse(0) + p.bytes() as u64).ok_or("N-Gramm: Puffer nicht gefunden")?;
+                let mut roh = vec![0u8; ng.verlauf_n * 2];
+                puffer.runter((ng.verlauf - puffer.adresse(0)) as usize, &mut roh)?;
+                let cache = cache.as_deref_mut().ok_or("die N-Gramm-Ebene braucht den Speicher")?;
+                m.ngramm_verlauf_setzen(ne, i, cache, &i16_aus(&roh));
+            }
             if zeit_an() {
                 use std::sync::atomic::Ordering::Relaxed;
                 GB_ZEIT[0].fetch_add((uhr2 - uhr).as_nanos() as u64 + (uhr4 - uhr3).as_nanos() as u64, Relaxed);
@@ -3051,7 +3978,10 @@ impl Stromweg {
     /// Fuehrt aufgenommene Schritte fuer alle Token aus: Folgen von Kernen
     /// Token fuer Token, jede Tabelle einmal im Stapel fuer alle.
     fn schritte_gebuendelt(&self, t: &Steil, ort: &crate::kartenweg::Stapelort<'_>, bump: &mut usize, schritte: &[Srec], nt: usize, lage: &Slage) -> Result<(), String> {
-        let folge = |lauf: &[&Srec]| -> Result<(), String> {
+        let folge = |lauf: &[&Srec], bump: &mut usize| -> Result<(), String> {
+            if auswahl_stueck_an() && lauf.len() == AUSWAHL_KERNE.len() && lauf.iter().zip(AUSWAHL_KERNE).all(|(s, k)| matches!(s, Srec::Kern { kern, .. } if *kern == k)) {
+                return self.auswahl_stueck(t, ort, bump, lauf, nt, lage);
+            }
             for i in 0..nt {
                 for s in lauf {
                     let Srec::Kern { kern, adressen, zahlen, gitter, gruppe } = s else { continue };
@@ -3105,24 +4035,31 @@ impl Stromweg {
                 if Wegkarte::hat_folge(*kern) {
                     t.karte.starten_folge_in(t.strom, *kern, (ort.listen.adresse(*bump), zeile), *gitter, nt, *gruppe)?;
                 } else {
-                    t.karte.starten_z_in(t.strom, *kern, (ort.listen.adresse(*bump), zeile), *gitter, nt, *gruppe)?;
+                    // ⚑ Die Norm in z mit `NORM_Z_FAEDEN` statt `NORM_FAEDEN`
+                    //   (2026-12-18): im Vorlauf zaehlt der Durchsatz, mit
+                    //   1024 Faeden lief eine Gruppe je Multiprozessor.
+                    let gruppe = if *kern == Wegkern::Rmsnorm { (NORM_Z_FAEDEN, 1) } else { *gruppe };
+                    t.karte.starten_z_in(t.strom, *kern, (ort.listen.adresse(*bump), zeile), *gitter, nt, gruppe)?;
                 }
             }
             *bump += ausgerichtet(roh.len());
             Ok(())
         };
-        let alle_zugleich = |k: Wegkern| (Wegkarte::hat_z(k) || Wegkarte::hat_folge(k)) && k != Wegkern::Aufmerksamkeit && std::env::var("MYL_STROMWEG_STAPEL_Z").map_or(true, |v| v.trim() != "0");
+        // ⚑ Die Kerne der Blockauswahl und Aufmerksamkeit haben Huellen in z,
+        //   aber geteilte Puffer (Wertung, Wahl, Ablage, Teile); sie rechnet
+        //   `auswahl_stueck` mit eigenen Puffern je Token.
+        let alle_zugleich = |k: Wegkern| (Wegkarte::hat_z(k) || Wegkarte::hat_folge(k)) && k != Wegkern::Aufmerksamkeit && !AUSWAHL_KERNE.contains(&k) && std::env::var("MYL_STROMWEG_STAPEL_Z").map_or(true, |v| v.trim() != "0");
         let mut lauf: Vec<&Srec> = Vec::new();
         for s in schritte {
             match s {
                 Srec::Kern { kern, .. } if alle_zugleich(*kern) => {
-                    folge(&lauf)?;
+                    folge(&lauf, bump)?;
                     lauf.clear();
                     ein_start(s, bump)?;
                 }
                 Srec::Kern { .. } => lauf.push(s),
                 Srec::Sammel(tafel) => {
-                    folge(&lauf)?;
+                    folge(&lauf, bump)?;
                     lauf.clear();
                     let mut auftraege = Vec::with_capacity(tafel.eintraege.len());
                     for e in &tafel.eintraege {
@@ -3136,7 +4073,119 @@ impl Stromweg {
                 }
             }
         }
-        folge(&lauf)
+        folge(&lauf, bump)
+    }
+
+    /// **Blockauswahl und Aufmerksamkeit aller Token eines Stuecks**
+    /// (2026-12-17): statt sieben Starts je Token (bei 25 000 Token Vorlauf
+    /// rund zwei Millionen Starts) je Teilstueck acht: das Vorbereiten ueber
+    /// aufeinanderfolgende Positionen (`myl_index_vorbereiten_stueck`), der
+    /// Ring, dann Wertung, Wahl und die vier Starts der Aufmerksamkeit als
+    /// Huellen in z. Jedes Token bekommt eigene Wertung, Wahl, Ablage (Abstand
+    /// kap2) und Teile in `auswahl_puffer`; die Abschnitte sind
+    /// [`SAUSWAHL_C`] lang. Dieselben Zahlen wie Token fuer Token.
+    fn auswahl_stueck(&self, t: &Steil, ort: &crate::kartenweg::Stapelort<'_>, bump: &mut usize, lauf: &[&Srec], nt: usize, lage: &Slage) -> Result<(), String> {
+        let kerne: Vec<Kernsicht<'_>> = lauf
+            .iter()
+            .map(|s| match s {
+                Srec::Kern { adressen, zahlen, gitter, gruppe, .. } => Ok((adressen, zahlen, *gitter, *gruppe)),
+                Srec::Sammel(_) => Err("Blockauswahl: unerwarteter Schritt".to_string()),
+            })
+            .collect::<Result<_, _>>()?;
+        let [vor, wert, wahl, punkte, exp, pv, summe] = kerne.as_slice() else {
+            return Err("Blockauswahl: sieben Schritte erwartet".into());
+        };
+        // Masse aus den Zahlen der Punkte: d, gruppe, d, kap, kap2, mult,
+        // schieb, C, r, k; Koepfe aus dem Gitter der Exponenten.
+        let pz = punkte.1;
+        let (d, kap, kap2, r) = (pz[0] as usize, pz[3] as usize, pz[4] as usize, pz[8] as usize);
+        let koepfe = exp.2 .0 as usize;
+        let c = SAUSWAHL_C.min(kap2.max(1));
+        let abschnitte = kap2.div_ceil(c);
+        let (je_wert, je_wahl, je_abl, je_teile) = (ausgerichtet((kap / r.max(1)).max(1) * 8), ausgerichtet(kap2 * 4), ausgerichtet(koepfe * kap2 * 4), ausgerichtet(koepfe * abschnitte * (8 + 8 * d)));
+        let je = je_wert + je_wahl + je_abl + je_teile;
+        let s_n = (SAUSWAHL_BYTES / je).clamp(1, nt.max(1));
+        let mut puffer = t.auswahl_puffer.lock().unwrap_or_else(|e| e.into_inner());
+        if puffer.as_ref().is_none_or(|p| p.bytes() < s_n * je) {
+            // Niemand rechnet mehr mit dem alten Puffer.
+            t.karte.warten()?;
+            *puffer = None;
+            *puffer = Some(t.karte.puffer(s_n * je)?);
+        }
+        let basis = puffer.as_ref().ok_or("kein Puffer")?.adresse(0);
+        let (o_wert, o_wahl, o_abl, o_teile) = (basis, basis + (s_n * je_wert) as u64, basis + (s_n * (je_wert + je_wahl)) as u64, basis + (s_n * (je_wert + je_wahl + je_abl)) as u64);
+        let ganz = |v: usize| u32::try_from(v).map_err(|_| "Gitter zu gross".to_string());
+        for a in (0..nt).step_by(s_n) {
+            let b = (a + s_n).min(nt);
+            let n = b - a;
+            let eigen = |nr: u64, je: usize, u: usize| nr + (u * je) as u64;
+            // Je Kern die Zeilen: Adressen (je Token verschoben oder eigen),
+            // dann die Zahlen auf 64 Bit.
+            let zeilen = |adr: &dyn Fn(usize) -> Vec<u64>, zahlen: &[i32]| -> Vec<u8> {
+                let mut roh = Vec::new();
+                for u in 0..n {
+                    for x in adr(u) {
+                        roh.extend(x.to_le_bytes());
+                    }
+                    for &z in zahlen {
+                        roh.extend(i64::from(z).to_le_bytes());
+                    }
+                }
+                roh
+            };
+            let f = |x: u64, u: usize| lage.fuer(x, a + u);
+            let mit_c = |z: &[i32], stelle: usize| -> Vec<i32> {
+                let mut z = z.to_vec();
+                z[stelle] = c as i32;
+                z
+            };
+            let tafeln: Vec<(Vec<u8>, usize)> = vec![
+                (zeilen(&|u| vor.0.iter().map(|&x| f(x, u)).collect(), vor.1), vor.0.len() + vor.1.len()),
+                (zeilen(&|u| vec![f(wert.0[0], u), wert.0[1], eigen(o_wert, je_wert, u), f(wert.0[3], u)], wert.1), 4 + wert.1.len()),
+                (zeilen(&|u| vec![eigen(o_wert, je_wert, u), eigen(o_wahl, je_wahl, u), f(wahl.0[2], u)], wahl.1), 3 + wahl.1.len()),
+                (zeilen(&|u| vec![f(punkte.0[0], u), punkte.0[1], eigen(o_wahl, je_wahl, u), eigen(o_abl, je_abl, u), eigen(o_teile, je_teile, u), f(punkte.0[5], u)], &mit_c(punkte.1, 7)), 6 + punkte.1.len()),
+                (zeilen(&|u| vec![eigen(o_abl, je_abl, u), eigen(o_teile, je_teile, u), exp.0[2], f(exp.0[3], u)], &mit_c(exp.1, 4)), 4 + exp.1.len()),
+                (zeilen(&|u| vec![pv.0[0], eigen(o_wahl, je_wahl, u), eigen(o_abl, je_abl, u), eigen(o_teile, je_teile, u), f(pv.0[4], u)], &mit_c(pv.1, 5)), 5 + pv.1.len()),
+                (zeilen(&|u| vec![eigen(o_teile, je_teile, u), f(summe.0[1], u), f(summe.0[2], u)], &mit_c(summe.1, 2)), 3 + summe.1.len()),
+            ];
+            let gesamt: usize = tafeln.iter().map(|(roh, _)| ausgerichtet(roh.len())).sum();
+            if *bump + gesamt > ort.listen.bytes() {
+                // Die Listen sind voll: warten, bis die Karte sie gelesen hat.
+                t.karte.warten()?;
+                *bump = 0;
+            }
+            let mut orte = Vec::with_capacity(tafeln.len());
+            for (roh, zeile) in &tafeln {
+                crate::kartenweg::listen_hoch_ort(ort, *bump, roh)?;
+                orte.push((ort.listen.adresse(*bump), *zeile));
+                *bump += ausgerichtet(roh.len());
+            }
+            let rr = r.min(n);
+            // SAFETY: Jede Zeile ist der Einzelstart eines Tokens, die
+            // Adressen in seine Bereiche verschoben bzw. in seine eigenen
+            // Puffer (eben belegt, gross genug); die Tafeln liegen eben in den
+            // Listen.
+            unsafe {
+                t.karte.starten_3d_in(t.strom, Wegkern::IndexVorbereitenStueck, &[orte[0].0], &[orte[0].1 as i32], (vor.2 .0, vor.2 .1, ganz(n)?), vor.3)?;
+                t.karte.starten_3d_in(t.strom, Wegkern::IndexRingStueck, &[orte[0].0 + ((n - rr) * orte[0].1 * 8) as u64], &[orte[0].1 as i32], (1, 1, ganz(rr)?), (FAEDEN, 1))?;
+                // ⚑ Die Wertung auf den Tensor Cores (Paare von Token, 64
+                //   Bloecke je Fadengruppe), wo die Masse passen (vier Koepfe,
+                //   kd durch 32 teilbar, hoechstens 256); sonst je Token.
+                let (koepfe_i, kd) = (wert.1[0], wert.1[1]);
+                if koepfe_i == 4 && kd % 32 == 0 && kd <= 256 && wertung_tc_an() {
+                    let bloecke = wert.2 .0 * (FAEDEN / 32);
+                    t.karte.starten_3d_in(t.strom, Wegkern::IndexWertungTc, &[orte[1].0], &[orte[1].1 as i32, n as i32], (bloecke.div_ceil(64), 1, ganz(n.div_ceil(2))?), (128, 1))?;
+                } else {
+                    t.karte.starten_z_in(t.strom, Wegkern::IndexWertung, orte[1], wert.2, n, wert.3)?;
+                }
+                t.karte.starten_z_in(t.strom, Wegkern::IndexWaehlen, orte[2], wahl.2, n, wahl.3)?;
+                t.karte.starten_z_in(t.strom, Wegkern::AchtungPunkteW, orte[3], (punkte.2 .0, ganz(abschnitte)?), n, punkte.3)?;
+                t.karte.starten_z_in(t.strom, Wegkern::AchtungExpW, orte[4], (exp.2 .0, ganz(abschnitte)?), n, exp.3)?;
+                t.karte.starten_z_in(t.strom, Wegkern::AchtungPvW, orte[5], (pv.2 .0, ganz(abschnitte)?), n, pv.3)?;
+                t.karte.starten_z_in(t.strom, Wegkern::AchtungSummeW, orte[6], summe.2, n, summe.3)?;
+            }
+        }
+        Ok(())
     }
 
     /// **Die Experten einer Ebene fuer alle Token**: die Wahl aller Token
@@ -3154,15 +4203,15 @@ impl Stromweg {
         let groesse = t.arbeit_puffer.bytes();
         t.karte.warten()?;
         *bump = 0;
+        // ⚑ Zuerst nur die Wahl (je Token k int32, 2026-12-17); den Eingang
+        //   des Gemischs braucht nur die CPU fuer fehlende Experten, er kommt
+        //   unten nur dann herunter. Vorher je Ebene und Stueck beides (bei
+        //   2048 Token 8,4 MB statt 64 KB).
         let mut wahl: Vec<Vec<u16>> = Vec::with_capacity(nt);
-        let mut xg: Vec<Vec<i16>> = Vec::with_capacity(nt);
-        let je_wahl = (ausgerichtet(hs * 2) + 4 * k) / 2;
-        for zeile in self.einsammeln(t, st, t.w.wahl, je_wahl, nt)? {
+        for zeile in self.einsammeln(t, st, t.w.experten, 2 * k, nt)? {
             let roh: Vec<u8> = zeile.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let basis = ausgerichtet(hs * 2);
-            let experten: Vec<u16> = (0..k).map(|j| i32::from_le_bytes(roh[basis + 4 * j..basis + 4 * j + 4].try_into().expect("vier Byte")) as u16).collect();
+            let experten: Vec<u16> = (0..k).map(|j| i32::from_le_bytes(roh[4 * j..4 * j + 4].try_into().expect("vier Byte")) as u16).collect();
             moe.wahl.zaehlen(&experten);
-            xg.push(i16_aus(&roh[..hs * 2]));
             wahl.push(experten);
         }
         let paar = g.muster_je.first().is_some_and(|m3| m3[0].art & 0x400 != 0);
@@ -3243,6 +4292,9 @@ impl Stromweg {
             }
         }
         if !je_fehlend.is_empty() {
+            // Der Eingang des Gemischs, nur fuer die CPU (siehe oben). Der
+            // Sammelpuffer ist frei: die Listen der Experten liegen in `listen`.
+            let xg: Vec<Vec<i16>> = self.einsammeln(t, st, t.w.wahl, hs, nt)?;
             let vs = m.vierstrom.as_deref().ok_or("ohne vier Stroeme")?;
             let acc = &vs.ebenen[plan.ebene].gemisch_aus_fracs;
             let benutzt: Vec<usize> = je_fehlend.keys().map(|&e| e as usize).collect();

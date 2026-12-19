@@ -57,8 +57,14 @@ fn main() {
     // ⚑ **Hat ein Rechenwerk gerechnet?** `run.sh` liest die Zahlen fuer
     //   die Vektoren, die ein Buendel rechnen (`linear_vierbit`); sonst
     //   bestuende die CPU unter dem Namen der GPU (Fund 33).
-    println!("metal_buendel_auf_der_gpu {}", integer_llm_kernels::ressourcen::metal::gerechnet());
-    println!("karten_buendel_auf_der_gpu {}", integer_llm_kernels::ressourcen::karten::gerechnet());
+    println!(
+        "metal_buendel_auf_der_gpu {}",
+        integer_llm_kernels::ressourcen::metal::gerechnet()
+    );
+    println!(
+        "karten_buendel_auf_der_gpu {}",
+        integer_llm_kernels::ressourcen::beschleunigt::gerechnet()
+    );
     if ergebnis.bestanden {
         println!("PASS: {}", ergebnis.name);
         std::process::exit(0);

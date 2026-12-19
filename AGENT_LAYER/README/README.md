@@ -1,6 +1,6 @@
 # AGENT_LAYER: vom Modell zum Agenten (`myl-agent`, `myl-local-agent`, `book2skill`)
 
-> **Version:** 0.75.0 (`myl-agent` 0.10.1, `myl-local-agent` 0.59.0, `book2skill` 0.7.0)
+> **Version:** 0.75.1 (`myl-agent` 0.10.1, `myl-local-agent` 0.59.1, `book2skill` 0.7.0)
 > **Datum:** 2026-12-09
 > **Status:** Der Agent auf dem eigenen Rechner läuft: Werkzeuge,
 > Werkzeugkisten, Skills, Loop, Notaus, Gedächtnis, und Befehle wie
@@ -81,6 +81,11 @@ umbenannt, weil er in jedem `use` steht.
   was die Ausgabe eines Schritts einer geltenden Kette ist.
 
 ## Changelog
+
+### v0.75.1 (2026-12-18, `myl-local-agent` 0.59.1): Werte der XML-Aufrufe nach dem Schema gelesen
+
+- 🐞 **`werkzeug::xml_lesen` nahm jeden Wert als JSON, der so aussah.** Schrieb ein Modell in der XML-Form `write_file` mit dem Inhalt `28310` oder mit einem JSON-Manifest, kam `inhalt` als Zahl bzw. Objekt an, und die Typprüfung wies den Aufruf ab, weil `inhalt` Text ist; in Agentenläufen scheiterten Aufgaben daran und nicht am Modell. Außerdem wäre aus `1.50` wieder `1.5` geworden. Jetzt ist jeder Wert zunächst wortgetreu Text.
+- ⚑ **`werkzeug::nach_schema_lesen`** (in `schleife` vor `argumente_pruefen`): Ein Text wird nur gelesen, wo das Schema für sein Feld `number`, `integer`, `boolean`, `array` oder `object` erklärt und der Text als JSON genau diesen Typ ergibt; ein Feld vom Typ `string` bleibt wortgetreu, die Typprüfung danach ist unverändert. Gilt für beide Aufrufformen. Probe `die_xml_form_wird_gelesen` mit der Zahl, einem Manifest, `1.50`, `true`, einer Liste und `null` als Inhalt sowie den Fällen, in denen nicht gelesen wird.
 
 ### v0.75.0 (2026-12-15): Ein Modell kann ohne Hausregel laufen (`myl-local-agent` 0.59.0)
 

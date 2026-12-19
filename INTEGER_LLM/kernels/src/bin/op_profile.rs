@@ -86,7 +86,9 @@ fn miss_linear(n_in: usize, n_out: usize, wdh: usize) -> f64 {
 }
 
 fn main() {
-    let arg = std::env::args().nth(1).unwrap_or_else(|| "0.5b".to_string());
+    let arg = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "0.5b".to_string());
     let g = if arg.contains("7") { QWEN_7B } else { QWEN_05B };
 
     println!("=== Operationsprofil: {} ===", g.name);
@@ -120,7 +122,15 @@ fn main() {
     let mut norm_out = Vec::new();
     let rms = miss(wdh * 10, || {
         norm_out = rmsnorm_i16(
-            &x, &x_shifts, &gamma, &gamma_shifts, &rsqrt_lut, 10, 15, inv_n_q20, 8,
+            &x,
+            &x_shifts,
+            &gamma,
+            &gamma_shifts,
+            &rsqrt_lut,
+            10,
+            15,
+            inv_n_q20,
+            8,
         );
     });
     let rms_je_layer = 2.0 * rms;
@@ -140,7 +150,9 @@ fn main() {
     // damit der konservative fuer diese Auswertung.
     let seq = 32usize;
     let scores: Vec<i32> = (0..seq).map(|i| (i as i32 % 97) - 48).collect();
-    let exp_lut: Vec<i16> = (0..4096i32).map(|i| (32767 - i * 8).max(0) as i16).collect();
+    let exp_lut: Vec<i16> = (0..4096i32)
+        .map(|i| (32767 - i * 8).max(0) as i16)
+        .collect();
     let mut sm_out = Vec::new();
     let sm = miss(wdh * 10, || {
         sm_out = softmax_int(&scores, &exp_lut, 8, 15);
@@ -159,13 +171,21 @@ fn main() {
     println!("{:<28} {:>12} {:>10}", "Operation", "µs/Token", "Anteil");
     println!("{}", "-".repeat(52));
     for (name, wert) in [
-        ("linear_w8a16 (alle Layer)", linear_je_layer * g.layers as f64),
+        (
+            "linear_w8a16 (alle Layer)",
+            linear_je_layer * g.layers as f64,
+        ),
         ("linear_w8a16 (LM-Head)", lm),
         ("rmsnorm", je_token_rms),
         ("rope", je_token_rope),
         ("softmax", je_token_softmax),
     ] {
-        println!("{:<28} {:>12.1} {:>9.2}%", name, wert, 100.0 * wert / gesamt);
+        println!(
+            "{:<28} {:>12.1} {:>9.2}%",
+            name,
+            wert,
+            100.0 * wert / gesamt
+        );
     }
     println!("{}", "-".repeat(52));
     println!("{:<28} {:>12.1} {:>9.2}%", "SUMME", gesamt, 100.0);

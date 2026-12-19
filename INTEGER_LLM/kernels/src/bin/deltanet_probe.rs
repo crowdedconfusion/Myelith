@@ -89,7 +89,11 @@ struct Gleitkomma {
 
 impl Gleitkomma {
     fn neu(dk: usize, dv: usize) -> Self {
-        Self { s: vec![0.0; dv * dk], dk, dv }
+        Self {
+            s: vec![0.0; dv * dk],
+            dk,
+            dv,
+        }
     }
 
     fn schritt(&mut self, k: &[f64], v: &[f64], q: &[f64], a: f64, b: f64) -> Vec<f64> {
@@ -135,7 +139,13 @@ struct Ganzzahl {
 
 impl Ganzzahl {
     fn neu(dk: usize, dv: usize, sk: Skalen) -> Self {
-        Self { s: vec![0; dv * dk], dk, dv, sk, geklemmt: 0 }
+        Self {
+            s: vec![0; dv * dk],
+            dk,
+            dv,
+            sk,
+            geklemmt: 0,
+        }
     }
 
     /// ⚑ **Ohne Leihe auf `self`**, damit die Zustandsschleife
@@ -162,7 +172,11 @@ impl Ganzzahl {
         let mut u = vec![0i64; self.dv];
         for (i, ui) in u.iter_mut().enumerate() {
             let zeile = &self.s[i * self.dk..(i + 1) * self.dk];
-            let acc: i64 = zeile.iter().zip(k).map(|(s, kk)| *s as i64 * *kk as i64).sum();
+            let acc: i64 = zeile
+                .iter()
+                .zip(k)
+                .map(|(s, kk)| *s as i64 * *kk as i64)
+                .sum();
             // Skala: s_frac + ein_frac -> s_frac
             *ui = rescale_i64(acc, sk.s_frac + sk.ein_frac, sk.s_frac);
         }
@@ -204,7 +218,11 @@ impl Ganzzahl {
         let mut o = vec![0i16; self.dv];
         for (i, oi) in o.iter_mut().enumerate() {
             let zeile = &self.s[i * self.dk..(i + 1) * self.dk];
-            let acc: i64 = zeile.iter().zip(q).map(|(s, qq)| *s as i64 * *qq as i64).sum();
+            let acc: i64 = zeile
+                .iter()
+                .zip(q)
+                .map(|(s, qq)| *s as i64 * *qq as i64)
+                .sum();
             *oi = clamp_i16_from_i64(rescale_i64(acc, sk.s_frac + sk.ein_frac, sk.aus_frac));
         }
         o

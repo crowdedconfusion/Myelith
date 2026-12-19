@@ -57,13 +57,21 @@ impl Fall {
         let w: Gewichtsmatrix<'_> = match &self.daten {
             Daten::Int8(w) => Gewichtsmatrix::Int8(w),
             Daten::Ternaer { muster, betraege } => {
-                crate::ternaer::Ternaermatrix::neu(muster, betraege, self.zeilen, self.spalten)?.into()
+                crate::ternaer::Ternaermatrix::neu(muster, betraege, self.zeilen, self.spalten)?
+                    .into()
             }
             Daten::Vierbit { codes, gitter } => {
                 crate::vierbit::Vierbitmatrix::neu(codes, gitter, self.zeilen, self.spalten)?.into()
             }
         };
-        Ok(crate::linear::linear_matrix_pc_stapel_cpu(&xs, w, self.spalten, &self.w_shifts, self.act, &self.ziele))
+        Ok(crate::linear::linear_matrix_pc_stapel_cpu(
+            &xs,
+            w,
+            self.spalten,
+            &self.w_shifts,
+            self.act,
+            &self.ziele,
+        ))
     }
 }
 
@@ -85,40 +93,87 @@ pub(super) fn faelle() -> Vec<Fall> {
     let mut f = Vec::new();
     // Abstaende 20, 14, 0, -1 der Reihe nach.
     let shifts_int8 = |zeilen: usize| -> (Vec<u8>, Vec<u8>) {
-        ((0..zeilen).map(|r| [9u8, 3, 0, 0][r % 4]).collect(), (0..zeilen).map(|r| [0u8, 0, 11, 12][r % 4]).collect())
+        (
+            (0..zeilen).map(|r| [9u8, 3, 0, 0][r % 4]).collect(),
+            (0..zeilen).map(|r| [0u8, 0, 11, 12][r % 4]).collect(),
+        )
     };
-    for (name, zeilen, spalten, stapel) in
-        [("Extremwerte", 67usize, 9_728usize, 17usize), ("Zufall", 130, 1_003, 33), ("klein", 3, 5, 2), ("eine Zelle", 1, 1, 1)]
-    {
+    for (name, zeilen, spalten, stapel) in [
+        ("Extremwerte", 67usize, 9_728usize, 17usize),
+        ("Zufall", 130, 1_003, 33),
+        ("klein", 3, 5, 2),
+        ("eine Zelle", 1, 1, 1),
+    ] {
         let extrem = name == "Extremwerte";
         let w: Vec<i8> = (0..zeilen * spalten)
-            .map(|i| if extrem { if (i / spalten) % 2 == 0 { -128 } else { 127 } } else { z.naechste() as i8 })
+            .map(|i| {
+                if extrem {
+                    if (i / spalten) % 2 == 0 {
+                        -128
+                    } else {
+                        127
+                    }
+                } else {
+                    z.naechste() as i8
+                }
+            })
             .collect();
         let eingaben: Vec<Vec<i16>> = (0..stapel)
             .map(|b| {
                 (0..spalten)
-                    .map(|_| if extrem { if b % 2 == 0 { i16::MIN } else { i16::MAX } } else { z.naechste() as i16 })
+                    .map(|_| {
+                        if extrem {
+                            if b % 2 == 0 {
+                                i16::MIN
+                            } else {
+                                i16::MAX
+                            }
+                        } else {
+                            z.naechste() as i16
+                        }
+                    })
                     .collect()
             })
             .collect();
         let (w_shifts, ziele) = shifts_int8(zeilen);
-        f.push(Fall { name: name.into(), zeilen, spalten, daten: Daten::Int8(w), eingaben, w_shifts, ziele, act: 11 });
+        f.push(Fall {
+            name: name.into(),
+            zeilen,
+            spalten,
+            daten: Daten::Int8(w),
+            eingaben,
+            w_shifts,
+            ziele,
+            act: 11,
+        });
     }
     for (nummer, (zeilen, spalten, stapel)) in
-        [(67usize, 1_280usize, 17usize), (130, 384, 33), (3, 128, 2)].into_iter().enumerate()
+        [(67usize, 1_280usize, 17usize), (130, 384, 33), (3, 128, 2)]
+            .into_iter()
+            .enumerate()
     {
         let gruppen = spalten / crate::ternaer::GRUPPE;
         let muster: Vec<u8> = (0..zeilen * spalten / 4)
             .map(|i| {
                 let r = z.naechste();
                 (0..4).fold(0u8, |b, s| {
-                    let code = if nummer == 0 && i % 97 == 0 { 3 } else { ((r >> (8 * s)) % 3) as u8 };
+                    let code = if nummer == 0 && i % 97 == 0 {
+                        3
+                    } else {
+                        ((r >> (8 * s)) % 3) as u8
+                    };
                     b | (code << (2 * s))
                 })
             })
             .collect();
         let betraege: Vec<i16> = (0..zeilen * gruppen)
-            .map(|i| if nummer == 0 && i % 5 == 0 { i16::MAX } else { (z.naechste() % 16_384) as i16 })
+            .map(|i| {
+                if nummer == 0 && i % 5 == 0 {
+                    i16::MAX
+                } else {
+                    (z.naechste() % 16_384) as i16
+                }
+            })
             .collect();
         let eingaben: Vec<Vec<i16>> = (0..stapel)
             .map(|b| {
@@ -145,11 +200,19 @@ pub(super) fn faelle() -> Vec<Fall> {
         });
     }
     for (nummer, (zeilen, spalten, stapel)) in
-        [(67usize, 1_280usize, 17usize), (130, 384, 33), (3, 128, 2)].into_iter().enumerate()
+        [(67usize, 1_280usize, 17usize), (130, 384, 33), (3, 128, 2)]
+            .into_iter()
+            .enumerate()
     {
         let gruppen = spalten / crate::vierbit::GRUPPE;
         let codes: Vec<u8> = (0..zeilen * spalten / 2)
-            .map(|i| if nummer == 0 && i % 89 == 0 { 0xFF } else { z.naechste() as u8 })
+            .map(|i| {
+                if nummer == 0 && i % 89 == 0 {
+                    0xFF
+                } else {
+                    z.naechste() as u8
+                }
+            })
             .collect();
         // Im ersten Fall jede siebte Gruppe mit Schritt 255 und Versatz
         // -128, jede elfte mit Schritt 0.
@@ -193,16 +256,26 @@ pub(super) fn faelle() -> Vec<Fall> {
 /// Die erste Abweichung, fuer die Meldung.
 pub(super) fn abweichung(name: &str, karte: &[Vec<i16>], cpu: &[Vec<i16>]) -> Option<String> {
     if karte.len() != cpu.len() {
-        return Some(format!("{name}: {} statt {} Eingaben", karte.len(), cpu.len()));
+        return Some(format!(
+            "{name}: {} statt {} Eingaben",
+            karte.len(),
+            cpu.len()
+        ));
     }
     karte.iter().zip(cpu).enumerate().find_map(|(b, (k, c))| {
         if k.len() != c.len() {
-            return Some(format!("{name}: Eingabe {b} hat {} statt {} Zeilen", k.len(), c.len()));
+            return Some(format!(
+                "{name}: Eingabe {b} hat {} statt {} Zeilen",
+                k.len(),
+                c.len()
+            ));
         }
-        k.iter()
-            .zip(c)
-            .position(|(k, c)| k != c)
-            .map(|z| format!("{name}: zuerst Eingabe {b}, Zeile {z}: Karte {} gegen CPU {}", k[z], c[z]))
+        k.iter().zip(c).position(|(k, c)| k != c).map(|z| {
+            format!(
+                "{name}: zuerst Eingabe {b}, Zeile {z}: Karte {} gegen CPU {}",
+                k[z], c[z]
+            )
+        })
     })
 }
 
@@ -211,22 +284,43 @@ pub(super) fn abweichung(name: &str, karte: &[Vec<i16>], cpu: &[Vec<i16>]) -> Op
 pub(super) fn selbstpruefung(k: &super::treiber::Karte) -> Result<(), String> {
     use super::verteiler::Teil;
     let faelle = faelle();
-    let scheiben: Vec<Vec<&[i16]>> = faelle.iter().map(|f| f.eingaben.iter().map(|e| e.as_slice()).collect()).collect();
+    let scheiben: Vec<Vec<&[i16]>> = faelle
+        .iter()
+        .map(|f| f.eingaben.iter().map(|e| e.as_slice()).collect())
+        .collect();
     let jobs: Vec<super::Job<'_>> = faelle
         .iter()
         .zip(&scheiben)
-        .map(|(f, xs)| super::Job { xs, w: f.gewichte(), spalten: f.spalten, abstaende: f.abstaende() })
+        .map(|(f, xs)| super::Job {
+            xs,
+            w: f.gewichte(),
+            spalten: f.spalten,
+            abstaende: f.abstaende(),
+        })
         .collect();
-    let erwartet: Vec<Vec<Vec<i16>>> = faelle.iter().map(Fall::erwartet).collect::<Result<_, _>>()?;
-    if !erwartet[0].iter().flatten().any(|&v| v != 0 && v != i16::MAX && v != i16::MIN)
-        && !erwartet[1].iter().flatten().any(|&v| v != 0 && v != i16::MAX && v != i16::MIN)
+    let erwartet: Vec<Vec<Vec<i16>>> = faelle
+        .iter()
+        .map(Fall::erwartet)
+        .collect::<Result<_, _>>()?;
+    if !erwartet[0]
+        .iter()
+        .flatten()
+        .any(|&v| v != 0 && v != i16::MAX && v != i16::MIN)
+        && !erwartet[1]
+            .iter()
+            .flatten()
+            .any(|&v| v != 0 && v != i16::MAX && v != i16::MIN)
     {
         return Err("die Pruefung rechnet nur Nullen oder Saettigung".into());
     }
 
     // 1. Jeder Fall fuer sich.
     for (i, f) in faelle.iter().enumerate() {
-        let teil = [Teil { auftrag: i, von: 0, bis: f.zeilen }];
+        let teil = [Teil {
+            auftrag: i,
+            von: 0,
+            bis: f.zeilen,
+        }];
         let mut aus = super::auf_karte(k, &teil, &jobs)?;
         let karte = entflechten(aus.pop().unwrap_or_default(), f.zeilen);
         if let Some(a) = abweichung(&f.name, &karte, &erwartet[i]) {
@@ -241,14 +335,29 @@ pub(super) fn selbstpruefung(k: &super::treiber::Karte) -> Result<(), String> {
     for (i, f) in faelle.iter().enumerate() {
         if f.zeilen > 64 {
             let mitte = f.zeilen / 2 + 3;
-            teile.push(Teil { auftrag: i, von: 0, bis: mitte });
-            teile.push(Teil { auftrag: i, von: mitte, bis: f.zeilen });
+            teile.push(Teil {
+                auftrag: i,
+                von: 0,
+                bis: mitte,
+            });
+            teile.push(Teil {
+                auftrag: i,
+                von: mitte,
+                bis: f.zeilen,
+            });
         } else {
-            teile.push(Teil { auftrag: i, von: 0, bis: f.zeilen });
+            teile.push(Teil {
+                auftrag: i,
+                von: 0,
+                bis: f.zeilen,
+            });
         }
     }
     let aus = super::auf_karte(k, &teile, &jobs)?;
-    let mut zusammen: Vec<Vec<Vec<i16>>> = faelle.iter().map(|f| vec![vec![0i16; f.zeilen]; f.eingaben.len()]).collect();
+    let mut zusammen: Vec<Vec<Vec<i16>>> = faelle
+        .iter()
+        .map(|f| vec![vec![0i16; f.zeilen]; f.eingaben.len()])
+        .collect();
     for (t, werte) in teile.iter().zip(aus) {
         let n = t.bis - t.von;
         for (b, zeile) in zusammen[t.auftrag].iter_mut().enumerate() {
@@ -256,7 +365,11 @@ pub(super) fn selbstpruefung(k: &super::treiber::Karte) -> Result<(), String> {
         }
     }
     for (i, f) in faelle.iter().enumerate() {
-        if let Some(a) = abweichung(&format!("{} im Buendel", f.name), &zusammen[i], &erwartet[i]) {
+        if let Some(a) = abweichung(
+            &format!("{} im Buendel", f.name),
+            &zusammen[i],
+            &erwartet[i],
+        ) {
             return Err(a);
         }
     }
@@ -273,7 +386,11 @@ pub(super) fn selbstpruefung(k: &super::treiber::Karte) -> Result<(), String> {
 
 /// **Die Vektorkerne** (`myl_mv8`, `myl_mv3`, `myl_mv4`): jeder Fall, jede
 /// Eingabe einzeln, gegen dieselbe Erwartung der CPU wie die Kachelkerne.
-fn vektoren_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<Vec<i16>>]) -> Result<(), String> {
+fn vektoren_pruefen(
+    k: &super::treiber::Karte,
+    faelle: &[Fall],
+    erwartet: &[Vec<Vec<i16>>],
+) -> Result<(), String> {
     use super::treiber::Kern;
     for (f, cpu) in faelle.iter().zip(erwartet) {
         let mut belegt = Vec::new();
@@ -289,7 +406,10 @@ fn vektoren_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<
             };
             let (kern, gewichte) = match &f.daten {
                 Daten::Int8(w) => (Kern::Mv8, vec![neu(super::bytes_i8(w))?]),
-                Daten::Ternaer { muster, betraege } => (Kern::Mv3, vec![neu(muster)?, neu(super::bytes_i16(betraege))?]),
+                Daten::Ternaer { muster, betraege } => (
+                    Kern::Mv3,
+                    vec![neu(muster)?, neu(super::bytes_i16(betraege))?],
+                ),
                 Daten::Vierbit { codes, gitter } => (Kern::Mv4, vec![neu(codes)?, neu(gitter)?]),
             };
             let pa = neu(super::bytes_i8(&f.abstaende()))?;
@@ -302,7 +422,11 @@ fn vektoren_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<
                 k.warten()?;
                 let mut karte = vec![0i16; f.zeilen];
                 k.runter(super::bytes_i16_mut(&mut karte), po)?;
-                if let Some(a) = abweichung(&format!("{} als Vektor, Eingabe {b}", f.name), &[karte], &cpu[b..b + 1]) {
+                if let Some(a) = abweichung(
+                    &format!("{} als Vektor, Eingabe {b}", f.name),
+                    &[karte],
+                    &cpu[b..b + 1],
+                ) {
                     return Err(a);
                 }
             }
@@ -319,7 +443,11 @@ fn vektoren_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<
 /// **Der Sammelkern** (`myl_mv_sammel`): alle Faelle in einem Start, je
 /// Fall seine letzte Eingabe, dazu jeder zweimal hintereinander (dieselbe
 /// Matrix in zwei Auftraegen). Gegen dieselbe Erwartung der CPU.
-fn sammel_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<Vec<i16>>]) -> Result<(), String> {
+fn sammel_pruefen(
+    k: &super::treiber::Karte,
+    faelle: &[Fall],
+    erwartet: &[Vec<Vec<i16>>],
+) -> Result<(), String> {
     let mut belegt = Vec::new();
     let ergebnis = (|| -> Result<(), String> {
         let _tor = super::weg::tor(k.nummer);
@@ -339,7 +467,9 @@ fn sammel_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<Ve
                 let b = f.eingaben.len() - 1;
                 let (art, w, hilf) = match &f.daten {
                     Daten::Int8(w) => (0, neu(super::bytes_i8(w))?, 0),
-                    Daten::Ternaer { muster, betraege } => (1, neu(muster)?, neu(super::bytes_i16(betraege))?),
+                    Daten::Ternaer { muster, betraege } => {
+                        (1, neu(muster)?, neu(super::bytes_i16(betraege))?)
+                    }
                     Daten::Vierbit { codes, gitter } => (2, neu(codes)?, neu(gitter)?),
                 };
                 let x = neu(super::bytes_i16(&f.eingaben[b]))?;
@@ -356,12 +486,23 @@ fn sammel_pruefen(k: &super::treiber::Karte, faelle: &[Fall], erwartet: &[Vec<Ve
                     art,
                     block0,
                 });
-                block0 += f.zeilen.div_ceil(super::treiber::sammel_zeilen(art, f.spalten)) as i32;
-                ziele.push((aus, f.zeilen, cpu[b].clone(), format!("{} im Sammelkern, Runde {runde}", f.name)));
+                block0 += f
+                    .zeilen
+                    .div_ceil(super::treiber::sammel_zeilen(art, f.spalten))
+                    as i32;
+                ziele.push((
+                    aus,
+                    f.zeilen,
+                    cpu[b].clone(),
+                    format!("{} im Sammelkern, Runde {runde}", f.name),
+                ));
             }
         }
         let mut roh = vec![0u8; tabelle.len() * super::Sammelauftrag::BYTES];
-        for (a, ziel) in tabelle.iter().zip(roh.as_chunks_mut::<{ super::Sammelauftrag::BYTES }>().0) {
+        for (a, ziel) in tabelle
+            .iter()
+            .zip(roh.as_chunks_mut::<{ super::Sammelauftrag::BYTES }>().0)
+        {
             a.schreiben(ziel);
         }
         let pt = neu(&roh)?;
@@ -399,7 +540,10 @@ pub(super) struct Zustandsfall {
 pub(super) type Zustandseingabe = (Vec<i16>, Vec<i16>, Vec<i16>, Vec<i64>, Vec<i16>);
 
 /// Je Token Ausgaben und Skalen, dazu der Zustand am Ende.
-pub(super) type Zustandserwartung = (Vec<(Vec<i16>, Vec<u8>)>, Vec<crate::zustandsschicht::Zustand>);
+pub(super) type Zustandserwartung = (
+    Vec<(Vec<i16>, Vec<u8>)>,
+    Vec<crate::zustandsschicht::Zustand>,
+);
 
 impl Zustandsfall {
     /// **Die Erwartung der CPU**: je Token Ausgaben und Skalen aus
@@ -414,11 +558,20 @@ impl Zustandsfall {
                 1,
                 |h, _| {
                     let s = h / f;
-                    (&q[s * sd..(s + 1) * sd], &k[s * sd..(s + 1) * sd], &v[h * wd..(h + 1) * wd], g[h], beta[h])
+                    (
+                        &q[s * sd..(s + 1) * sd],
+                        &k[s * sd..(s + 1) * sd],
+                        &v[h * wd..(h + 1) * wd],
+                        g[h],
+                        beta[h],
+                    )
                 },
                 1,
             );
-            je_token.push((aus.pop().expect("ein Token"), fracs.pop().expect("ein Token")));
+            je_token.push((
+                aus.pop().expect("ein Token"),
+                fracs.pop().expect("ein Token"),
+            ));
         }
         (je_token, z)
     }
@@ -470,7 +623,14 @@ pub(super) fn zustandsfall() -> Zustandsfall {
         let beta: Vec<i16> = (0..koepfe).map(|h| extrem(&mut z, h + t)).collect();
         schritte.push((q, k, v, g, beta));
     }
-    Zustandsfall { koepfe, sd, wd, faecher, anfang, schritte }
+    Zustandsfall {
+        koepfe,
+        sd,
+        wd,
+        faecher,
+        anfang,
+        schritte,
+    }
 }
 
 /// **Der Zustandsschritt auf der Karte `k`**, gegen die CPU: Ausgaben und
@@ -496,12 +656,29 @@ fn zustand_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
         p
     };
     let ergebnis = (|| -> Result<(), String> {
-        for (t, ((q, kk, v, g, beta), (aus, fracs))) in f.schritte.iter().zip(&erwartet).enumerate() {
-            let (karte, kfracs) = super::zustand_schritt_auf(k, werte, (f.koepfe, f.sd, f.wd), q, kk, v, g, beta, f.faecher)?;
+        for (t, ((q, kk, v, g, beta), (aus, fracs))) in f.schritte.iter().zip(&erwartet).enumerate()
+        {
+            let (karte, kfracs) = super::zustand_schritt_auf(
+                k,
+                werte,
+                (f.koepfe, f.sd, f.wd),
+                q,
+                kk,
+                v,
+                g,
+                beta,
+                f.faecher,
+            )?;
             if kfracs != *fracs {
-                return Err(format!("Zustandsschritt, Token {t}: Skalen {kfracs:?} gegen CPU {fracs:?}"));
+                return Err(format!(
+                    "Zustandsschritt, Token {t}: Skalen {kfracs:?} gegen CPU {fracs:?}"
+                ));
             }
-            if let Some(a) = abweichung(&format!("Zustandsschritt, Token {t}"), &[karte], std::slice::from_ref(aus)) {
+            if let Some(a) = abweichung(
+                &format!("Zustandsschritt, Token {t}"),
+                &[karte],
+                std::slice::from_ref(aus),
+            ) {
                 return Err(a);
             }
         }
@@ -521,7 +698,11 @@ fn zustand_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
         }
         for (h, (a, b)) in zurueck.iter().zip(&ende).enumerate() {
             if let Some(i) = a.werte().iter().zip(b.werte()).position(|(x, y)| x != y) {
-                return Err(format!("Zustandsschritt: Kopf {h}, Wert {i} am Ende: Karte {} gegen CPU {}", a.werte()[i], b.werte()[i]));
+                return Err(format!(
+                    "Zustandsschritt: Kopf {h}, Wert {i} am Ende: Karte {} gegen CPU {}",
+                    a.werte()[i],
+                    b.werte()[i]
+                ));
             }
         }
         Ok(())
@@ -544,7 +725,10 @@ fn zustand_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
 /// mit vier Werten je Zugriff.
 pub(super) const KOPFMASSE: [(usize, usize); 2] = [(301, 203), (77, 256)];
 
-pub(super) fn kopffall(zeilen: usize, spalten: usize) -> (Vec<i16>, Vec<i16>, Vec<u8>, usize, usize) {
+pub(super) fn kopffall(
+    zeilen: usize,
+    spalten: usize,
+) -> (Vec<i16>, Vec<i16>, Vec<u8>, usize, usize) {
     let mut zustand: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut zahl = || {
         zustand ^= zustand << 13;
@@ -574,7 +758,11 @@ fn kopf_pruefen(k: &super::treiber::Karte) -> Result<(), String> {
     Ok(())
 }
 
-fn kopf_pruefen_mit(k: &super::treiber::Karte, zeilen: usize, spalten: usize) -> Result<(), String> {
+fn kopf_pruefen_mit(
+    k: &super::treiber::Karte,
+    zeilen: usize,
+    spalten: usize,
+) -> Result<(), String> {
     let (w, x, abstaende, zeilen, spalten) = kopffall(zeilen, spalten);
     let mut belegt = Vec::new();
     let ergebnis = (|| -> Result<(), String> {
@@ -586,7 +774,12 @@ fn kopf_pruefen_mit(k: &super::treiber::Karte, zeilen: usize, spalten: usize) ->
             belegt.push(z);
             Ok(z)
         };
-        let (pw, px, pa, po) = (neu(w.len() * 2)?, neu(x.len() * 2)?, neu(zeilen)?, neu(zeilen * 4)?);
+        let (pw, px, pa, po) = (
+            neu(w.len() * 2)?,
+            neu(x.len() * 2)?,
+            neu(zeilen)?,
+            neu(zeilen * 4)?,
+        );
         k.hoch(pw, super::bytes_i16(&w))?;
         k.hoch(px, super::bytes_i16(&x))?;
         k.hoch(pa, &abstaende)?;
@@ -595,12 +788,22 @@ fn kopf_pruefen_mit(k: &super::treiber::Karte, zeilen: usize, spalten: usize) ->
             k.warten()?;
             let mut karte = vec![0i32; zeilen];
             // SAFETY: `i32` hat keine ungueltigen Bitmuster.
-            let bytes = unsafe { std::slice::from_raw_parts_mut(karte.as_mut_ptr() as *mut u8, zeilen * 4) };
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(karte.as_mut_ptr() as *mut u8, zeilen * 4)
+            };
             k.runter(bytes, po)?;
             for z in 0..zeilen {
-                let cpu = super::nachbaukarte::kopf_zeile(&w[z * spalten..(z + 1) * spalten], &x, abstaende[z], zusatz);
+                let cpu = super::nachbaukarte::kopf_zeile(
+                    &w[z * spalten..(z + 1) * spalten],
+                    &x,
+                    abstaende[z],
+                    zusatz,
+                );
                 if karte[z] != cpu {
-                    return Err(format!("Kopf, Zusatz {zusatz}: zuerst Zeile {z}: Karte {} gegen CPU {cpu}", karte[z]));
+                    return Err(format!(
+                        "Kopf, Zusatz {zusatz}: zuerst Zeile {z}: Karte {} gegen CPU {cpu}",
+                        karte[z]
+                    ));
                 }
             }
         }

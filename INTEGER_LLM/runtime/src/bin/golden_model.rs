@@ -106,7 +106,7 @@ fn run_batch(model: &IntegerModel, vectors_dir: &Path) {
     println!("metal_buendel_auf_der_gpu {}", integer_llm_kernels::ressourcen::metal::gerechnet());
     // Dasselbe fuer die Steckkarten (`run.sh cuda`, `run.sh rocm`).
     #[cfg(any(feature = "cuda", feature = "rocm"))]
-    println!("karten_buendel_auf_der_gpu {}", integer_llm_kernels::ressourcen::karten::gerechnet());
+    println!("karten_buendel_auf_der_gpu {}", integer_llm_kernels::ressourcen::beschleunigt::gerechnet());
     if !errors.is_empty() {
         eprintln!("Fehlgeschlagen: {:?}", errors);
         std::process::exit(1);

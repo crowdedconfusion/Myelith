@@ -40,8 +40,18 @@ const STUFEN: u32 = 10;
 /// 1024, gesaettigt auf i16. Ist der Shift negativ, wird exakt nach links
 /// geschoben (in i64), dann gesaettigt.
 pub fn drehen(x: &[i16], x_frac: u8, vorzeichen: &[i8], ziel_frac: u8) -> Vec<i16> {
-    assert_eq!(x.len(), vorzeichen.len(), "drehen: {} Werte, {} Vorzeichen", x.len(), vorzeichen.len());
-    assert!(x.len().is_multiple_of(BLOCK), "drehen: {} Werte sind kein Vielfaches von {BLOCK}", x.len());
+    assert_eq!(
+        x.len(),
+        vorzeichen.len(),
+        "drehen: {} Werte, {} Vorzeichen",
+        x.len(),
+        vorzeichen.len()
+    );
+    assert!(
+        x.len().is_multiple_of(BLOCK),
+        "drehen: {} Werte sind kein Vielfaches von {BLOCK}",
+        x.len()
+    );
     let mut t: Vec<i32> = x
         .iter()
         .zip(vorzeichen)
@@ -76,7 +86,11 @@ pub fn drehen(x: &[i16], x_frac: u8, vorzeichen: &[i8], ziel_frac: u8) -> Vec<i1
     t.into_iter()
         .map(|v| {
             let v = i64::from(v);
-            let y = if shift >= 0 { rshift_round_i64(v, shift as u8) } else { v << (-shift) as u32 };
+            let y = if shift >= 0 {
+                rshift_round_i64(v, shift as u8)
+            } else {
+                v << (-shift) as u32
+            };
             clamp_i16_from_i64(y)
         })
         .collect()
@@ -156,7 +170,8 @@ impl Eingangsdrehung<'_> {
     /// Zeiger erkannt, dann am Inhalt.
     pub fn gleich(&self, andere: &Eingangsdrehung<'_>) -> bool {
         self.frac == andere.frac
-            && (std::ptr::eq(self.vorzeichen, andere.vorzeichen) || self.vorzeichen == andere.vorzeichen)
+            && (std::ptr::eq(self.vorzeichen, andere.vorzeichen)
+                || self.vorzeichen == andere.vorzeichen)
     }
 }
 
@@ -201,8 +216,18 @@ pub fn eingang<'x>(
 /// Gerechnet wird in i64 und ohne Saettigung: Der Aufrufer summiert oft
 /// erst mehrere Beitraege und saettigt dann einmal.
 pub fn gradient_zurueckdrehen(g: &[i64], vorzeichen: &[i8]) -> Vec<i64> {
-    assert_eq!(g.len(), vorzeichen.len(), "gradient_zurueckdrehen: {} Werte, {} Vorzeichen", g.len(), vorzeichen.len());
-    assert!(g.len().is_multiple_of(BLOCK), "gradient_zurueckdrehen: {} Werte sind kein Vielfaches von {BLOCK}", g.len());
+    assert_eq!(
+        g.len(),
+        vorzeichen.len(),
+        "gradient_zurueckdrehen: {} Werte, {} Vorzeichen",
+        g.len(),
+        vorzeichen.len()
+    );
+    assert!(
+        g.len().is_multiple_of(BLOCK),
+        "gradient_zurueckdrehen: {} Werte sind kein Vielfaches von {BLOCK}",
+        g.len()
+    );
     let mut t = g.to_vec();
     for block in t.as_chunks_mut::<BLOCK>().0 {
         let mut h = 1;
@@ -242,7 +267,11 @@ mod tests {
 
     /// `H[i][j]` der Sylvester-Konstruktion: `(-1)^popcount(i & j)`.
     fn h(i: usize, j: usize) -> i64 {
-        if (i & j).count_ones().is_multiple_of(2) { 1 } else { -1 }
+        if (i & j).count_ones().is_multiple_of(2) {
+            1
+        } else {
+            -1
+        }
     }
 
     /// **Dieselbe Zahl wie die ausmultiplizierte Matrix**, mit Rundung,
@@ -254,17 +283,30 @@ mod tests {
         let mut x: Vec<i16> = r[..n].iter().map(|&v| v as u16 as i16).collect();
         x[0] = i16::MIN;
         x[5] = i16::MAX;
-        let vz: Vec<i8> = r[n..].iter().map(|&v| if v & 1 == 0 { 1 } else { -1 }).collect();
+        let vz: Vec<i8> = r[n..]
+            .iter()
+            .map(|&v| if v & 1 == 0 { 1 } else { -1 })
+            .collect();
         for (x_frac, ziel_frac) in [(6u8, 6u8), (6, 2), (3, 9), (0, 0), (10, 1)] {
             let ist = drehen(&x, x_frac, &vz, ziel_frac);
             let shift = i32::from(x_frac) + 5 - i32::from(ziel_frac);
             for b in 0..2 {
                 for i in [0usize, 1, 2, 511, 1000, 1023] {
                     let summe: i64 = (0..BLOCK)
-                        .map(|j| h(i, j) * i64::from(x[b * BLOCK + j]) * i64::from(vz[b * BLOCK + j]))
+                        .map(|j| {
+                            h(i, j) * i64::from(x[b * BLOCK + j]) * i64::from(vz[b * BLOCK + j])
+                        })
                         .sum();
-                    let soll = if shift >= 0 { rshift_round_i64(summe, shift as u8) } else { summe << (-shift) };
-                    assert_eq!(ist[b * BLOCK + i], clamp_i16_from_i64(soll), "Block {b}, Zeile {i}, {x_frac}->{ziel_frac}");
+                    let soll = if shift >= 0 {
+                        rshift_round_i64(summe, shift as u8)
+                    } else {
+                        summe << (-shift)
+                    };
+                    assert_eq!(
+                        ist[b * BLOCK + i],
+                        clamp_i16_from_i64(soll),
+                        "Block {b}, Zeile {i}, {x_frac}->{ziel_frac}"
+                    );
                 }
             }
         }
@@ -279,14 +321,21 @@ mod tests {
         let r = zufall(2 * BLOCK, 5);
         // Kleine Werte, damit die erste Drehung ohne Rundung in i16 passt.
         let x: Vec<i16> = r[..BLOCK].iter().map(|&v| (v % 64) as i16 - 32).collect();
-        let vz: Vec<i8> = r[BLOCK..].iter().map(|&v| if v & 1 == 0 { 1 } else { -1 }).collect();
+        let vz: Vec<i8> = r[BLOCK..]
+            .iter()
+            .map(|&v| if v & 1 == 0 { 1 } else { -1 })
+            .collect();
         // Erste Drehung ohne Normierung: Zielskala x_frac + 5.
         let eins = drehen(&x, 0, &vz, 5);
         // Zweite Drehung mit Vorzeichen +1, dann die Vorzeichen: ergibt 32 * x
         // auf Skala 5, also x auf Skala 0 nach der Normierung.
         let plus = vec![1i8; BLOCK];
         let zwei = drehen(&eins, 5, &plus, 5);
-        let zurueck: Vec<i16> = zwei.iter().zip(&vz).map(|(&v, &s)| v * i16::from(s) / 32).collect();
+        let zurueck: Vec<i16> = zwei
+            .iter()
+            .zip(&vz)
+            .map(|(&v, &s)| v * i16::from(s) / 32)
+            .collect();
         assert_eq!(zurueck, x);
     }
 
@@ -312,8 +361,15 @@ mod tests {
         let r = zufall(2 * BLOCK, 99);
         let mut x: Vec<i16> = r[..BLOCK].iter().map(|&v| v as u16 as i16).collect();
         x[..8].copy_from_slice(&[i16::MIN, i16::MAX, 1, -1, 0, 2, -2, 3]);
-        let vz: Vec<i8> = r[BLOCK..].iter().map(|&v| if v & 1 == 0 { 1 } else { -1 }).collect();
-        let mut t: Vec<i32> = x.iter().zip(&vz).map(|(&v, &s)| i32::from(v) * i32::from(s)).collect();
+        let vz: Vec<i8> = r[BLOCK..]
+            .iter()
+            .map(|&v| if v & 1 == 0 { 1 } else { -1 })
+            .collect();
+        let mut t: Vec<i32> = x
+            .iter()
+            .zip(&vz)
+            .map(|(&v, &s)| i32::from(v) * i32::from(s))
+            .collect();
         walsh_hadamard_ab(&mut t, 1);
         for x_frac in 0u8..=30 {
             for ziel_frac in [0u8, 3, 8] {
@@ -322,10 +378,18 @@ mod tests {
                     .iter()
                     .map(|&v| {
                         let v = i64::from(v);
-                        clamp_i16_from_i64(if shift >= 0 { rshift_round_i64(v, shift as u8) } else { v << (-shift) as u32 })
+                        clamp_i16_from_i64(if shift >= 0 {
+                            rshift_round_i64(v, shift as u8)
+                        } else {
+                            v << (-shift) as u32
+                        })
                     })
                     .collect();
-                assert_eq!(drehen(&x, x_frac, &vz, ziel_frac), soll, "{x_frac} -> {ziel_frac}");
+                assert_eq!(
+                    drehen(&x, x_frac, &vz, ziel_frac),
+                    soll,
+                    "{x_frac} -> {ziel_frac}"
+                );
             }
         }
     }
@@ -343,11 +407,24 @@ mod tests {
     #[test]
     fn der_rueckweg_ist_die_transponierte() {
         let n = 2 * BLOCK;
-        let x: Vec<i16> = zufall(n, 11).iter().map(|v| (*v % 2001) as i16 - 1000).collect();
-        let s: Vec<i8> = zufall(n, 12).iter().map(|v| if v % 2 == 0 { 1 } else { -1 }).collect();
-        let g: Vec<i64> = zufall(n, 13).iter().map(|v| (*v % 200_001) as i64 - 100_000).collect();
+        let x: Vec<i16> = zufall(n, 11)
+            .iter()
+            .map(|v| (*v % 2001) as i16 - 1000)
+            .collect();
+        let s: Vec<i8> = zufall(n, 12)
+            .iter()
+            .map(|v| if v % 2 == 0 { 1 } else { -1 })
+            .collect();
+        let g: Vec<i64> = zufall(n, 13)
+            .iter()
+            .map(|v| (*v % 200_001) as i64 - 100_000)
+            .collect();
         // Hinweg ohne Rundung: H * (s ⊙ x).
-        let mut hx: Vec<i32> = x.iter().zip(&s).map(|(a, b)| i32::from(*a) * i32::from(*b)).collect();
+        let mut hx: Vec<i32> = x
+            .iter()
+            .zip(&s)
+            .map(|(a, b)| i32::from(*a) * i32::from(*b))
+            .collect();
         for b in hx.as_chunks_mut::<BLOCK>().0 {
             walsh_hadamard(b);
         }
@@ -365,8 +442,14 @@ mod tests {
     #[test]
     fn hin_und_zurueck_ist_die_identitaet() {
         let n = BLOCK;
-        let s: Vec<i8> = zufall(n, 21).iter().map(|v| if v % 2 == 0 { 1 } else { -1 }).collect();
-        let x: Vec<i16> = zufall(n, 22).iter().map(|v| (*v % 20_001) as i16 - 10_000).collect();
+        let s: Vec<i8> = zufall(n, 21)
+            .iter()
+            .map(|v| if v % 2 == 0 { 1 } else { -1 })
+            .collect();
+        let x: Vec<i16> = zufall(n, 22)
+            .iter()
+            .map(|v| (*v % 20_001) as i16 - 10_000)
+            .collect();
         let y = drehen(&x, 9, &s, 9);
         let y64: Vec<i64> = y.iter().map(|v| i64::from(*v)).collect();
         let z = gradient_zurueckdrehen(&y64, &s);
@@ -374,20 +457,46 @@ mod tests {
             assert!((i64::from(*a) - b).abs() <= 8, "{a} gegen {b}");
         }
         // Gegenprobe: mit falschen Vorzeichen kommt etwas anderes zurueck.
-        let falsch: Vec<i8> = s.iter().enumerate().map(|(i, v)| if i % 3 == 0 { -v } else { *v }).collect();
+        let falsch: Vec<i8> = s
+            .iter()
+            .enumerate()
+            .map(|(i, v)| if i % 3 == 0 { -v } else { *v })
+            .collect();
         let w = gradient_zurueckdrehen(&y64, &falsch);
-        assert!(x.iter().zip(&w).any(|(a, b)| (i64::from(*a) - b).abs() > 1000));
+        assert!(x
+            .iter()
+            .zip(&w)
+            .any(|(a, b)| (i64::from(*a) - b).abs() > 1000));
     }
 
     #[test]
     fn gleiche_drehungen_werden_erkannt() {
         let (a, b) = (vec![1i8, -1, 1], vec![1i8, -1, 1]);
-        let d = Eingangsdrehung { vorzeichen: &a, frac: 9 };
-        assert!(d.gleich(&Eingangsdrehung { vorzeichen: &a, frac: 9 }));
-        assert!(d.gleich(&Eingangsdrehung { vorzeichen: &b, frac: 9 }));
-        assert!(!d.gleich(&Eingangsdrehung { vorzeichen: &a, frac: 8 }));
-        assert!(!d.gleich(&Eingangsdrehung { vorzeichen: &[1, 1, 1], frac: 9 }));
-        assert!(gleiche_drehung(None, None) && gleiche_drehung(Some(d), Some(d)) && !gleiche_drehung(Some(d), None));
+        let d = Eingangsdrehung {
+            vorzeichen: &a,
+            frac: 9,
+        };
+        assert!(d.gleich(&Eingangsdrehung {
+            vorzeichen: &a,
+            frac: 9
+        }));
+        assert!(d.gleich(&Eingangsdrehung {
+            vorzeichen: &b,
+            frac: 9
+        }));
+        assert!(!d.gleich(&Eingangsdrehung {
+            vorzeichen: &a,
+            frac: 8
+        }));
+        assert!(!d.gleich(&Eingangsdrehung {
+            vorzeichen: &[1, 1, 1],
+            frac: 9
+        }));
+        assert!(
+            gleiche_drehung(None, None)
+                && gleiche_drehung(Some(d), Some(d))
+                && !gleiche_drehung(Some(d), None)
+        );
         let x = [5i16, 6, 7];
         let (e, f) = eingang(None, &x, 4);
         assert_eq!((&*e, f), (&x[..], 4));

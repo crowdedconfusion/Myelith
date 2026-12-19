@@ -55,7 +55,7 @@ pub struct Zustandsspeicher {
     /// Je rekurrenter Ebene der Zustand auf Karten, falls er dort liegt: je
     /// Teil der erste Kopf und die Karte mit den folgenden Koepfen (eine
     /// Karte alle, oder beim Kartenweg zu zweit je Karte die Haelfte).
-    karten: Vec<Vec<(usize, integer_llm_kernels::ressourcen::karten::Zustandskarte)>>,
+    karten: Vec<Vec<(usize, integer_llm_kernels::ressourcen::beschleunigt::Zustandskarte)>>,
     /// Eine Karte nahm den Zustand nicht an; dann nicht bei jedem Token neu
     /// versuchen.
     karte_aus: bool,
@@ -257,9 +257,9 @@ impl Zustandsspeicher {
     pub fn wegzustand_teile(
         &mut self,
         ebene: usize,
-        teile: &[(integer_llm_kernels::ressourcen::karten::Wegkarte, usize, usize, Vec<(usize, usize)>)],
+        teile: &[(integer_llm_kernels::ressourcen::beschleunigt::Wegkarte, usize, usize, Vec<(usize, usize)>)],
     ) -> Option<Vec<(u64, u64)>> {
-        use integer_llm_kernels::ressourcen::karten::Zustandskarte;
+        use integer_llm_kernels::ressourcen::beschleunigt::Zustandskarte;
         let p = self.platz(ebene);
         let passt = self.karten[p].len() == teile.len()
             && self.karten[p].iter().zip(teile).all(|((kopf0, k), (karte, t0, n, _))| {
@@ -305,7 +305,7 @@ impl Zustandsspeicher {
     /// **Ein Zustandsschritt fuer ein Token auf einer Karte** (12.99i, Stufe
     /// 2b, 2026-12-13): Beim ersten Mal geht der Zustand der Ebene hinauf und
     /// bleibt dort. Eingaben und Rueckgabe wie
-    /// [`integer_llm_kernels::ressourcen::karten::Zustandskarte::schritt`].
+    /// [`integer_llm_kernels::ressourcen::beschleunigt::Zustandskarte::schritt`].
     /// `None`: keine Karte (dann rechnet die CPU, der Zustand bleibt hier).
     ///
     /// ⛔️ Scheitert ein Schritt auf der Karte, ist der Stand verloren (dort
@@ -321,7 +321,7 @@ impl Zustandsspeicher {
         beta: &[i16],
         faecher: usize,
     ) -> Option<(Vec<i16>, Vec<u8>)> {
-        use integer_llm_kernels::ressourcen::karten::Zustandskarte;
+        use integer_llm_kernels::ressourcen::beschleunigt::Zustandskarte;
         let p = self.platz(ebene);
         // Nur mit einer Karte fuer alle Koepfe und ohne Fenster dort (die
         // Faltung rechnet auf diesem Weg die CPU); sonst erst zurueck.

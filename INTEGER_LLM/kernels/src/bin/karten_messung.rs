@@ -26,7 +26,7 @@
 //! Zeiten in Mikrosekunden, ganzzahlig; je Zeile der beste von drei Laeufen.
 
 use integer_llm_kernels::linear;
-use integer_llm_kernels::ressourcen::{karten, metal};
+use integer_llm_kernels::ressourcen::{beschleunigt, metal};
 use std::time::Instant;
 
 /// Die Formen: (Name, Zeilen, Spalten).
@@ -66,11 +66,11 @@ fn bester<T>(mut f: impl FnMut() -> T) -> (u128, T) {
 fn main() {
     // Metal rechnet hier nie mit: gemessen werden CPU und Steckkarten.
     metal::schwelle_setzen(0);
-    let karten = karten::karten();
+    let karten = beschleunigt::karten();
     if karten.is_empty() {
         eprintln!(
             "Keine Karte bereit: {}",
-            karten::nicht_verfuegbar_weil().unwrap_or_else(|| "ohne Grund".into())
+            beschleunigt::nicht_verfuegbar_weil().unwrap_or_else(|| "ohne Grund".into())
         );
         std::process::exit(2);
     }
@@ -83,7 +83,11 @@ fn main() {
     for k in &karten {
         println!(
             "| {} | {} | {} | {} | {} | {}/{} |",
-            if k.nachgebildet { "nachbau" } else { k.hersteller.rechenweg() },
+            if k.nachgebildet {
+                "nachbau"
+            } else {
+                k.hersteller.rechenweg()
+            },
             k.nummer,
             k.name,
             k.architektur,
@@ -94,7 +98,9 @@ fn main() {
     }
     println!(
         "\nKerne der CPU: {}",
-        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
     );
 
     let mut z = Zufall(0x2545_f491_4f6c_dd1d);
@@ -109,14 +115,18 @@ fn main() {
         let ziele: Vec<u8> = (0..zeilen).map(|r| [0u8, 0, 11, 12][r % 4]).collect();
         let mut ab = None;
         for stapel in STAPEL {
-            let eingaben: Vec<Vec<i16>> =
-                (0..stapel).map(|_| (0..spalten).map(|_| z.naechste() as i16).collect()).collect();
+            let eingaben: Vec<Vec<i16>> = (0..stapel)
+                .map(|_| (0..spalten).map(|_| z.naechste() as i16).collect())
+                .collect();
             let xs: Vec<&[i16]> = eingaben.iter().map(|e| e.as_slice()).collect();
-            karten::schwelle_setzen(0);
-            let (cpu_us, cpu) = bester(|| linear::linear_w8a16_pc_stapel(&xs, &w, spalten, &w_shifts, 11, &ziele));
-            karten::schwelle_setzen(1);
-            let (karte_us, karte) =
-                bester(|| karten::stapel(&xs, &w, spalten, &w_shifts, 11, &|r| ziele[r]).expect("die Karte rechnet nicht"));
+            beschleunigt::schwelle_setzen(0);
+            let (cpu_us, cpu) =
+                bester(|| linear::linear_w8a16_pc_stapel(&xs, &w, spalten, &w_shifts, 11, &ziele));
+            beschleunigt::schwelle_setzen(1);
+            let (karte_us, karte) = bester(|| {
+                beschleunigt::stapel(&xs, &w, spalten, &w_shifts, 11, &|r| ziele[r])
+                    .expect("die Karte rechnet nicht")
+            });
             let gleich = karte == cpu;
             abweichung |= !gleich;
             if ab.is_none() && karte_us < cpu_us {
@@ -138,8 +148,10 @@ fn main() {
     let x: Vec<i16> = (0..spalten).map(|_| z.naechste() as i16).collect();
     let xs = [x.as_slice()];
     let w_shifts = vec![9u8; zeilen];
-    karten::schwelle_setzen(1);
-    let (us, _) = bester(|| karten::stapel(&xs, &w, spalten, &w_shifts, 11, &|_| 0).expect("die Karte rechnet nicht"));
+    beschleunigt::schwelle_setzen(1);
+    let (us, _) = bester(|| {
+        beschleunigt::stapel(&xs, &w, spalten, &w_shifts, 11, &|_| 0).expect("die Karte rechnet nicht")
+    });
     println!(
         "\nHochladen und eine Eingabe, {} MiB Gewichte: {us} us, also hoechstens {} MiB/s",
         (zeilen * spalten) >> 20,
@@ -150,10 +162,20 @@ fn main() {
     // eine Gemischebene in der Vorbereitung.
     println!("\n# 128 Experten, je 8 Eingaben, ein Buendel\n");
     let (ez, es) = (768usize, 2_048usize);
-    let experten: Vec<Vec<i8>> = (0..128).map(|_| (0..ez * es).map(|_| z.naechste() as i8).collect()).collect();
-    let eingaben: Vec<Vec<Vec<i16>>> =
-        (0..128).map(|_| (0..8).map(|_| (0..es).map(|_| z.naechste() as i16).collect()).collect()).collect();
-    let scheiben: Vec<Vec<&[i16]>> = eingaben.iter().map(|e| e.iter().map(|v| v.as_slice()).collect()).collect();
+    let experten: Vec<Vec<i8>> = (0..128)
+        .map(|_| (0..ez * es).map(|_| z.naechste() as i8).collect())
+        .collect();
+    let eingaben: Vec<Vec<Vec<i16>>> = (0..128)
+        .map(|_| {
+            (0..8)
+                .map(|_| (0..es).map(|_| z.naechste() as i16).collect())
+                .collect()
+        })
+        .collect();
+    let scheiben: Vec<Vec<&[i16]>> = eingaben
+        .iter()
+        .map(|e| e.iter().map(|v| v.as_slice()).collect())
+        .collect();
     let shifts = vec![9u8; ez];
     let ziele = vec![0u8; ez];
     let auftraege: Vec<linear::Stapelauftrag<'_>> = experten
@@ -168,36 +190,50 @@ fn main() {
             aus: linear::Ausgangsskala::JeZeile(&ziele),
         })
         .collect();
-    karten::schwelle_setzen(0);
+    beschleunigt::schwelle_setzen(0);
     let (cpu_us, cpu) = bester(|| linear::linear_w8a16_stapel_viele(&auftraege));
-    karten::schwelle_setzen(1);
-    let vorher = karten::gerechnet();
+    beschleunigt::schwelle_setzen(1);
+    let vorher = beschleunigt::gerechnet();
     let (karte_us, karte) = bester(|| linear::linear_w8a16_stapel_viele(&auftraege));
-    let gleich = karte == cpu && karten::gerechnet() > vorher;
+    let gleich = karte == cpu && beschleunigt::gerechnet() > vorher;
     abweichung |= karte != cpu;
-    println!("CPU {cpu_us} us, Karten {karte_us} us, gleich: {}", if gleich { "ja" } else { "ABWEICHUNG oder nicht gerechnet" });
+    println!(
+        "CPU {cpu_us} us, Karten {karte_us} us, gleich: {}",
+        if gleich {
+            "ja"
+        } else {
+            "ABWEICHUNG oder nicht gerechnet"
+        }
+    );
 
     // ⚑ **Ueber wie viele Karten es sich verteilt**: dasselbe Buendel auf
     // der ersten, den ersten zwei, … allen Karten. Die anderen werden je
     // Lauf abgeschaltet und danach alle wieder an.
     if karten.len() > 1 {
         println!("\n# Skalierung ueber die Karten\n");
-        println!("Buendel: {} x {} mit 256 Eingaben, dazu die 128 Experten von oben.\n", FORMEN[0].1, FORMEN[0].2);
+        println!(
+            "Buendel: {} x {} mit 256 Eingaben, dazu die 128 Experten von oben.\n",
+            FORMEN[0].1, FORMEN[0].2
+        );
         println!("| Karten | Matrix us | Experten us | gleich |");
         println!("|---|---|---|---|");
-        let eingaben: Vec<Vec<i16>> = (0..256).map(|_| (0..spalten).map(|_| z.naechste() as i16).collect()).collect();
+        let eingaben: Vec<Vec<i16>> = (0..256)
+            .map(|_| (0..spalten).map(|_| z.naechste() as i16).collect())
+            .collect();
         let xs: Vec<&[i16]> = eingaben.iter().map(|e| e.as_slice()).collect();
         let ziele0 = vec![0u8; zeilen];
-        karten::schwelle_setzen(0);
+        beschleunigt::schwelle_setzen(0);
         let cpu_matrix = linear::linear_w8a16_pc_stapel(&xs, &w, spalten, &w_shifts, 11, &ziele0);
-        karten::schwelle_setzen(1);
+        beschleunigt::schwelle_setzen(1);
         let mut erste: Option<(u128, u128)> = None;
         for n in 1..=karten.len() {
             for (i, k) in karten.iter().enumerate() {
-                karten::karte_setzen(&k.pci, i < n);
+                beschleunigt::karte_setzen(&k.pci, i < n);
             }
-            let (m_us, matrix) =
-                bester(|| karten::stapel(&xs, &w, spalten, &w_shifts, 11, &|_| 0).expect("die Karten rechnen nicht"));
+            let (m_us, matrix) = bester(|| {
+                beschleunigt::stapel(&xs, &w, spalten, &w_shifts, 11, &|_| 0)
+                    .expect("die Karten rechnen nicht")
+            });
             let (e_us, experten) = bester(|| linear::linear_w8a16_stapel_viele(&auftraege));
             let gleich = matrix == cpu_matrix && experten == cpu;
             abweichung |= !gleich;
@@ -210,7 +246,7 @@ fn main() {
             );
         }
         for k in &karten {
-            karten::karte_setzen(&k.pci, true);
+            beschleunigt::karte_setzen(&k.pci, true);
         }
         println!("\nIn Klammern: schneller als mit einer Karte, mal hundert.");
     }
@@ -218,9 +254,16 @@ fn main() {
     println!("\n# Je Karte gerechnet\n");
     println!("| Karte | PCI | Teile | Zeilen | ausgefallen |");
     println!("|---|---|---|---|---|");
-    for k in karten::karten() {
-        let weg = if k.nachgebildet { "nachbau" } else { k.hersteller.rechenweg() };
-        println!("| {weg}:{} | {} | {} | {} | {} |", k.nummer, k.pci, k.teile, k.zeilen, k.ausgefallen);
+    for k in beschleunigt::karten() {
+        let weg = if k.nachgebildet {
+            "nachbau"
+        } else {
+            k.hersteller.rechenweg()
+        };
+        println!(
+            "| {weg}:{} | {} | {} | {} | {} |",
+            k.nummer, k.pci, k.teile, k.zeilen, k.ausgefallen
+        );
         abweichung |= k.ausgefallen;
     }
 
@@ -228,12 +271,20 @@ fn main() {
     for (name, ab) in &schwelle_je_form {
         match ab {
             Some(s) => println!("- {name}: Karten schneller ab {s} Eingaben"),
-            None => println!("- {name}: Karten bis {} Eingaben nie schneller", STAPEL[STAPEL.len() - 1]),
+            None => println!(
+                "- {name}: Karten bis {} Eingaben nie schneller",
+                STAPEL[STAPEL.len() - 1]
+            ),
         }
     }
-    let alle: Option<usize> = schwelle_je_form.iter().map(|(_, a)| *a).try_fold(0, |m, a| a.map(|a| m.max(a)));
+    let alle: Option<usize> = schwelle_je_form
+        .iter()
+        .map(|(_, a)| *a)
+        .try_fold(0, |m, a| a.map(|a| m.max(a)));
     match alle {
-        Some(s) => println!("\nMYL_GPU_AB={s} waere fuer alle Formen nirgends langsamer als die CPU."),
+        Some(s) => {
+            println!("\nMYL_GPU_AB={s} waere fuer alle Formen nirgends langsamer als die CPU.")
+        }
         None => println!("\nKeine Schwelle passt fuer alle Formen; die Karten bleiben besser aus."),
     }
     if abweichung {

@@ -35,7 +35,7 @@
 //! legt `QTensor::auf_karte` nichts mehr an ([`KARTENWEG_AKTIV`]), sonst laege
 //! das Modell doppelt auf der Karte.
 
-use integer_llm_kernels::ressourcen::karten::{Dauermatrix, Gewichte, Wegauftrag, Wegkarte, Wegkern, Wegpuffer};
+use integer_llm_kernels::ressourcen::beschleunigt::{Dauermatrix, Gewichte, Wegauftrag, Wegkarte, Wegkern, Wegpuffer};
 
 use crate::kv_cache::KVCache;
 use crate::model::{Feedforward, IntegerModel, Mischer, QTensor};
@@ -184,6 +184,33 @@ pub(crate) struct Tafel {
     pub(crate) anzahl: usize,
     pub(crate) bloecke: usize,
     pub(crate) eintraege: Vec<Wegauftrag>,
+}
+
+/// **Spaltenteilung im Sammelkern?** (Merkbit 0x1000, 2026-12-17): fuer
+/// wenige lange int8-Zeilen (ab 2048 Spalten, hoechstens 1024 Zeilen, kein
+/// Paar) rechnen alle Warps einer Fadengruppe an einer Zeile (`sammel_gruppe`
+/// in `kerne.cu`): der Router und das Ab der Torbloecke liefen sonst mit 65
+/// Fadengruppen. Dieselben Zahlen. `MYL_SAMMEL_SPALTEN=0` schaltet ab.
+/// ⚑ Nur im Stromweg ([`tabelle_geteilt`]): Gemessen an einem 35B mit vier
+/// Stroemen eine Karte 97,2 auf 100,3 Token/s, am Netzmodell im Kartenweg
+/// 142,0 auf 141,1 (abwechselnd je zweimal, Abdruecke gleich).
+fn spalten_teilen(v: &Wegauftrag) -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_SAMMEL_SPALTEN").is_ok_and(|w| w.trim() == "0")) && v.art & 0xcff == 0 && v.spalten >= 2048 && v.zeilen <= 1024
+}
+
+/// Wie [`tabelle`], mit Spaltenteilung, wo sie traegt ([`spalten_teilen`]).
+pub(crate) fn tabelle_geteilt(eintraege: Vec<(Wegauftrag, u64, u64)>, a: &mut Ablage) -> Tafel {
+    let eintraege = eintraege
+        .into_iter()
+        .map(|(mut v, x, aus)| {
+            if spalten_teilen(&v) {
+                v.art |= 0x1000;
+            }
+            (v, x, aus)
+        })
+        .collect();
+    tabelle(eintraege, a)
 }
 
 /// Legt eine Tabelle an: x und aus je Eintrag, block0 fortlaufend.
@@ -469,7 +496,7 @@ struct Teil {
 type Abgeholt = (Vec<Vec<i16>>, Option<Vec<i32>>);
 
 /// Der Kopf auf den Karten und der Zusatz seiner Umskalierung.
-pub type Wegkopf<'a> = (&'a integer_llm_kernels::ressourcen::karten::Kopfkarte, i32);
+pub type Wegkopf<'a> = (&'a integer_llm_kernels::ressourcen::beschleunigt::Kopfkarte, i32);
 
 /// Je Karte der Anteil einer rekurrenten Ebene: erster Kopf, Koepfe und die
 /// Kanalbereiche des Fensters.
@@ -2286,7 +2313,7 @@ struct Graphweg {
 }
 
 enum Graphteil {
-    Ablauf(integer_llm_kernels::ressourcen::karten::Weggraph),
+    Ablauf(integer_llm_kernels::ressourcen::beschleunigt::Weggraph),
     /// Ein Start; `zahlen[pos_stelle]` ist je Token `pos + plus`.
     Kern {
         neben: bool,
@@ -2371,7 +2398,7 @@ struct Stapelpuffer {
     kachel_hilfe: Wegpuffer,
     /// Festgehaltener Spiegel von `listen` fuer das Hinauf im Strom (nicht
     /// bei jedem Treiber).
-    wirt: std::sync::Mutex<Option<integer_llm_kernels::ressourcen::karten::Wirtspuffer>>,
+    wirt: std::sync::Mutex<Option<integer_llm_kernels::ressourcen::beschleunigt::Wirtspuffer>>,
 }
 
 /// Ein Schritt, im Vorlauf aufbewahrt; die Tabellen nur beim ersten Token.
@@ -2997,7 +3024,7 @@ pub(crate) struct Stapelort<'a> {
     pub(crate) e_hoch: Option<usize>,
     pub(crate) listen: &'a Wegpuffer,
     pub(crate) x_zerlegt: &'a Wegpuffer,
-    pub(crate) wirt: &'a std::sync::Mutex<Option<integer_llm_kernels::ressourcen::karten::Wirtspuffer>>,
+    pub(crate) wirt: &'a std::sync::Mutex<Option<integer_llm_kernels::ressourcen::beschleunigt::Wirtspuffer>>,
 }
 
 /// Legt `roh` ab `bump` in die Listen und laesst den Strom darauf warten.
@@ -3039,14 +3066,19 @@ pub(crate) fn stapel_starten_ort(o: &Stapelort<'_>, bump: &mut usize, auftraege:
     let o_a = o_x + ausgerichtet(token * 8);
     let mut roh = vec![0u8; bytes];
     // Der Kachelkern, wo die ganze Tabelle passt (`myl_mm_stapel` in
-    // `kerne.cu`: int8 mit durch vier teilbaren, hoechstens 4096 Spalten,
+    // `kerne.cu`: int8 mit durch vier teilbaren, hoechstens 16384 Spalten
+    // (2026-12-17, vorher 4096: das Ab der Torbloecke mit 4 mal 2048 Spalten
+    // lief im allgemeinen Kern, 4,6 ms je 2048 Token),
     // vier Bit mit ganzen Gruppen), sonst der allgemeine.
     // ⚑ Teilsummen (0x100, zwei Karten) nur auf den Tensor Cores
     //   (2026-12-16; vorher alle im allgemeinen Stapelkern: bei 60 k
     //   Positionen 10,9 s je Karte), sonst im allgemeinen.
     let teilsummen = auftraege.iter().any(|(v, _)| v.art & 0x100 != 0);
-    let mm = auftraege.iter().all(|(v, _)| match v.art & 0xff {
-        0 => v.art & 0x600 == 0 && v.spalten % 4 == 0 && v.spalten <= 4096,
+    // Ueber 4096 Spalten nur, wo die zerlegten Eingaben aller Token in den
+    // Puffer passen (sonst der allgemeine, wie vorher).
+    let mm = auftraege.iter().all(|(v, l)| match v.art & 0xff {
+        // SiLU nach dem Schreiben (0x2000) kennt nur der allgemeine.
+        0 => v.art & 0x2600 == 0 && v.spalten % 4 == 0 && (v.spalten <= 4096 || (v.spalten <= 16384 && v.spalten as usize * 2 * l.len() <= o.x_zerlegt.bytes())),
         2 => v.spalten % integer_llm_kernels::vierbit::GRUPPE as i32 == 0,
         _ => false,
     });

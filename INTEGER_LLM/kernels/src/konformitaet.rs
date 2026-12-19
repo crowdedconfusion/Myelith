@@ -93,7 +93,11 @@ pub fn hash_tensor(data: &[i64], dtype: &str) -> String {
     }
     let mut hasher = Sha256::new();
     hasher.update(&payload);
-    hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 /// Prüft die deklarierten Hashes aller Ein- und Ausgabetensoren.
@@ -200,7 +204,12 @@ pub fn trainingsvektor_pruefen(gv: &GoldenVector) -> VektorErgebnis {
     let mut gruende: Vec<String> = Vec::new();
 
     if !tensor_hashes_pruefen(gv, &mut gruende) {
-        return VektorErgebnis { name, bestanden: false, gruende, integer_verletzt: true };
+        return VektorErgebnis {
+            name,
+            bestanden: false,
+            gruende,
+            integer_verletzt: true,
+        };
     }
 
     let (bestanden, weitere) = match gv.name.as_str() {
@@ -211,10 +220,18 @@ pub fn trainingsvektor_pruefen(gv: &GoldenVector) -> VektorErgebnis {
         "optimierer_schritt" => run_optimierer_schritt(gv),
         "optimierer_schritt_normiert" => run_optimierer_schritt_normiert(gv),
         "softmax_vokabular" => run_softmax_vokabular(gv),
-        _ => (false, vec![format!("Unbekannter Trainingsvektor: {}", gv.name)]),
+        _ => (
+            false,
+            vec![format!("Unbekannter Trainingsvektor: {}", gv.name)],
+        ),
     };
     gruende.extend(weitere);
-    VektorErgebnis { name, bestanden, gruende, integer_verletzt: false }
+    VektorErgebnis {
+        name,
+        bestanden,
+        gruende,
+        integer_verletzt: false,
+    }
 }
 
 /// Prüft einen Vektor des **MoE-Routingpfades** (Umfang `moe`).
@@ -239,7 +256,12 @@ pub fn moe_vektor_pruefen(gv: &GoldenVector) -> VektorErgebnis {
     let mut gruende: Vec<String> = Vec::new();
 
     if !tensor_hashes_pruefen(gv, &mut gruende) {
-        return VektorErgebnis { name, bestanden: false, gruende, integer_verletzt: true };
+        return VektorErgebnis {
+            name,
+            bestanden: false,
+            gruende,
+            integer_verletzt: true,
+        };
     }
 
     let (bestanden, weitere) = match gv.name.as_str() {
@@ -248,7 +270,12 @@ pub fn moe_vektor_pruefen(gv: &GoldenVector) -> VektorErgebnis {
         _ => (false, vec![format!("Unbekannter MoE-Vektor: {}", gv.name)]),
     };
     gruende.extend(weitere);
-    VektorErgebnis { name, bestanden, gruende, integer_verletzt: false }
+    VektorErgebnis {
+        name,
+        bestanden,
+        gruende,
+        integer_verletzt: false,
+    }
 }
 
 /// Prüft eine Datei als MoE-Vektor.
@@ -271,8 +298,16 @@ fn run_routing(gv: &GoldenVector) -> (bool, Vec<String>) {
     );
     let mut gruende = Vec::new();
     let experten: Vec<i32> = routing.experten.iter().map(|e| i32::from(*e)).collect();
-    let soll_e: Vec<i32> = gv.outputs["experten"].data.iter().map(|v| *v as i32).collect();
-    let soll_w: Vec<i32> = gv.outputs["gewichte"].data.iter().map(|v| *v as i32).collect();
+    let soll_e: Vec<i32> = gv.outputs["experten"]
+        .data
+        .iter()
+        .map(|v| *v as i32)
+        .collect();
+    let soll_w: Vec<i32> = gv.outputs["gewichte"]
+        .data
+        .iter()
+        .map(|v| *v as i32)
+        .collect();
     let a = vergleiche("experten", &experten, &soll_e, &mut gruende);
     let b = vergleiche("gewichte", &routing.gewichte, &soll_w, &mut gruende);
     (a && b, gruende)
@@ -280,8 +315,9 @@ fn run_routing(gv: &GoldenVector) -> (bool, Vec<String>) {
 
 fn run_mischung(gv: &GoldenVector) -> (bool, Vec<String>) {
     let n = zahl(gv, "experten") as usize;
-    let ausgaben: Vec<Vec<i16>> =
-        (0..n).map(|i| als_i16(&gv.inputs[&format!("a{i}")])).collect();
+    let ausgaben: Vec<Vec<i16>> = (0..n)
+        .map(|i| als_i16(&gv.inputs[&format!("a{i}")]))
+        .collect();
     let gewichte = als_i32(&gv.inputs["gewichte"]);
     let y = crate::moe::mische_experten(&ausgaben, &gewichte, zahl(gv, "frac_bits") as u8);
     let ist: Vec<i32> = y.iter().map(|v| i32::from(*v)).collect();
@@ -309,7 +345,12 @@ pub fn ternaer_vektor_pruefen(gv: &GoldenVector) -> VektorErgebnis {
     let mut gruende: Vec<String> = Vec::new();
 
     if !tensor_hashes_pruefen(gv, &mut gruende) {
-        return VektorErgebnis { name, bestanden: false, gruende, integer_verletzt: true };
+        return VektorErgebnis {
+            name,
+            bestanden: false,
+            gruende,
+            integer_verletzt: true,
+        };
     }
 
     let (bestanden, weitere) = match gv.name.as_str() {
@@ -317,10 +358,18 @@ pub fn ternaer_vektor_pruefen(gv: &GoldenVector) -> VektorErgebnis {
         "packen_ternaer" => run_packen_ternaer(gv),
         "ternaer_aus_master" => run_ternaer_aus_master(gv),
         "drehen" | "drehen_saettigung" => run_drehen(gv),
-        _ => (false, vec![format!("Unbekannter ternärer Vektor: {}", gv.name)]),
+        _ => (
+            false,
+            vec![format!("Unbekannter ternärer Vektor: {}", gv.name)],
+        ),
     };
     gruende.extend(weitere);
-    VektorErgebnis { name, bestanden, gruende, integer_verletzt: false }
+    VektorErgebnis {
+        name,
+        bestanden,
+        gruende,
+        integer_verletzt: false,
+    }
 }
 
 /// Prüft einen Vektor des **Vierbitformats** (Umfang `vierbit`, seit dem
@@ -333,15 +382,28 @@ pub fn vierbit_vektor_pruefen(gv: &GoldenVector) -> VektorErgebnis {
     let name = gv.name.clone();
     let mut gruende: Vec<String> = Vec::new();
     if !tensor_hashes_pruefen(gv, &mut gruende) {
-        return VektorErgebnis { name, bestanden: false, gruende, integer_verletzt: true };
+        return VektorErgebnis {
+            name,
+            bestanden: false,
+            gruende,
+            integer_verletzt: true,
+        };
     }
     let (bestanden, weitere) = match gv.name.as_str() {
         "linear_vierbit" => run_linear_vierbit(gv),
         "packen_vierbit" => run_packen_vierbit(gv),
-        _ => (false, vec![format!("Unbekannter Vierbitvektor: {}", gv.name)]),
+        _ => (
+            false,
+            vec![format!("Unbekannter Vierbitvektor: {}", gv.name)],
+        ),
     };
     gruende.extend(weitere);
-    VektorErgebnis { name, bestanden, gruende, integer_verletzt: false }
+    VektorErgebnis {
+        name,
+        bestanden,
+        gruende,
+        integer_verletzt: false,
+    }
 }
 
 /// Prüft eine Datei als Vektor des Vierbitformats.
@@ -352,7 +414,10 @@ pub fn vierbit_vektor_aus_datei(pfad: &Path) -> Result<VektorErgebnis, String> {
 
 fn run_linear_vierbit(gv: &GoldenVector) -> (bool, Vec<String>) {
     let x = als_i16(&gv.inputs["x"]);
-    let (codes, gitter) = match (musterbytes(&gv.inputs["codes"]), musterbytes(&gv.inputs["gitter"])) {
+    let (codes, gitter) = match (
+        musterbytes(&gv.inputs["codes"]),
+        musterbytes(&gv.inputs["gitter"]),
+    ) {
         (Ok(c), Ok(g)) => (c, g),
         (Err(f), _) | (_, Err(f)) => return (false, vec![f]),
     };
@@ -394,13 +459,22 @@ fn run_linear_vierbit(gv: &GoldenVector) -> (bool, Vec<String>) {
     );
     for (b, y) in buendel.iter().enumerate() {
         let ist: Vec<i32> = y.iter().map(|v| i32::from(*v)).collect();
-        ok &= vergleiche(&format!("y im Buendel, Eingabe {b}"), &ist, &soll, &mut gruende);
+        ok &= vergleiche(
+            &format!("y im Buendel, Eingabe {b}"),
+            &ist,
+            &soll,
+            &mut gruende,
+        );
     }
     (ok, gruende)
 }
 
 fn run_packen_vierbit(gv: &GoldenVector) -> (bool, Vec<String>) {
-    let werte: Vec<i8> = match als_i16(&gv.inputs["werte"]).iter().map(|&v| i8::try_from(v)).collect() {
+    let werte: Vec<i8> = match als_i16(&gv.inputs["werte"])
+        .iter()
+        .map(|&v| i8::try_from(v))
+        .collect()
+    {
         Ok(w) => w,
         Err(_) => return (false, vec!["ein Wert liegt ausserhalb von int8".into()]),
     };
@@ -411,8 +485,18 @@ fn run_packen_vierbit(gv: &GoldenVector) -> (bool, Vec<String>) {
     let codes: Vec<i32> = gepackt.codes.iter().map(|v| i32::from(*v)).collect();
     let gitter: Vec<i32> = gepackt.gitter.iter().map(|v| i32::from(*v)).collect();
     let mut gruende = Vec::new();
-    let a = vergleiche("codes", &codes, &als_i32(&gv.outputs["codes"]), &mut gruende);
-    let b = vergleiche("gitter", &gitter, &als_i32(&gv.outputs["gitter"]), &mut gruende);
+    let a = vergleiche(
+        "codes",
+        &codes,
+        &als_i32(&gv.outputs["codes"]),
+        &mut gruende,
+    );
+    let b = vergleiche(
+        "gitter",
+        &gitter,
+        &als_i32(&gv.outputs["gitter"]),
+        &mut gruende,
+    );
     (a && b, gruende)
 }
 
@@ -427,7 +511,9 @@ pub fn ternaer_vektor_aus_datei(pfad: &Path) -> Result<VektorErgebnis, String> {
 fn musterbytes(t: &TensorData) -> Result<Vec<u8>, String> {
     t.data
         .iter()
-        .map(|&v| u8::try_from(v).map_err(|_| format!("Musterbyte {v} liegt ausserhalb eines Bytes")))
+        .map(|&v| {
+            u8::try_from(v).map_err(|_| format!("Musterbyte {v} liegt ausserhalb eines Bytes"))
+        })
         .collect()
 }
 
@@ -471,8 +557,18 @@ fn run_packen_ternaer(gv: &GoldenVector) -> (bool, Vec<String>) {
     let muster: Vec<i32> = gepackt.muster.iter().map(|v| i32::from(*v)).collect();
     let betraege: Vec<i32> = gepackt.betraege.iter().map(|v| i32::from(*v)).collect();
     let mut gruende = Vec::new();
-    let a = vergleiche("muster", &muster, &als_i32(&gv.outputs["muster"]), &mut gruende);
-    let b = vergleiche("betraege", &betraege, &als_i32(&gv.outputs["betraege"]), &mut gruende);
+    let a = vergleiche(
+        "muster",
+        &muster,
+        &als_i32(&gv.outputs["muster"]),
+        &mut gruende,
+    );
+    let b = vergleiche(
+        "betraege",
+        &betraege,
+        &als_i32(&gv.outputs["betraege"]),
+        &mut gruende,
+    );
     (a && b, gruende)
 }
 
@@ -486,15 +582,34 @@ fn run_ternaer_aus_master(gv: &GoldenVector) -> (bool, Vec<String>) {
     let w: Vec<i32> = w.iter().map(|v| i32::from(*v)).collect();
     let shifts: Vec<i32> = shifts.iter().map(|v| i32::from(*v)).collect();
     let mut gruende = Vec::new();
-    let a = vergleiche("gewichte", &w, &als_i32(&gv.outputs["gewichte"]), &mut gruende);
-    let b = vergleiche("shifts", &shifts, &als_i32(&gv.outputs["shifts"]), &mut gruende);
+    let a = vergleiche(
+        "gewichte",
+        &w,
+        &als_i32(&gv.outputs["gewichte"]),
+        &mut gruende,
+    );
+    let b = vergleiche(
+        "shifts",
+        &shifts,
+        &als_i32(&gv.outputs["shifts"]),
+        &mut gruende,
+    );
     (a && b, gruende)
 }
 
 fn run_drehen(gv: &GoldenVector) -> (bool, Vec<String>) {
     let x = als_i16(&gv.inputs["x"]);
-    let vorzeichen: Vec<i8> = gv.inputs["vorzeichen"].data.iter().map(|&v| v as i8).collect();
-    let y = crate::drehung::drehen(&x, zahl(gv, "x_frac") as u8, &vorzeichen, zahl(gv, "ziel_frac") as u8);
+    let vorzeichen: Vec<i8> = gv.inputs["vorzeichen"]
+        .data
+        .iter()
+        .map(|&v| v as i8)
+        .collect();
+    let y = crate::drehung::drehen(
+        &x,
+        zahl(gv, "x_frac") as u8,
+        &vorzeichen,
+        zahl(gv, "ziel_frac") as u8,
+    );
     let ist: Vec<i32> = y.iter().map(|v| i32::from(*v)).collect();
     let mut gruende = Vec::new();
     let ok = vergleiche("y", &ist, &als_i32(&gv.outputs["y"]), &mut gruende);
@@ -527,33 +642,59 @@ fn run_rmsnorm(gv: &GoldenVector) -> (bool, Vec<String>) {
     // zur alten Skalar-Behandlung (bewiesen in kernels/src/rmsnorm.rs,
     // test_rmsnorm_per_channel_uniform_shifts_matches_legacy).
     let x_shifts: Vec<u8> = if let Some(shifts) = gv.metadata.get("x_shifts") {
-        shifts.as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u8).collect()
+        shifts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as u8)
+            .collect()
     } else {
         vec![0u8; x.len()]
     };
     let gamma: Vec<i8> = gv.inputs["gamma"].data.iter().map(|&v| v as i8).collect();
     let gamma_shifts: Vec<u8> = if let Some(shifts) = gv.metadata.get("gamma_shifts") {
-        shifts.as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u8).collect()
+        shifts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as u8)
+            .collect()
     } else {
         let gamma_shift = gv.metadata["gamma_shift"].as_u64().unwrap() as u8;
         vec![gamma_shift; gamma.len()]
     };
-    let rsqrt_lut: Vec<i16> = gv.metadata["rsqrt_lut"].as_array().unwrap()
-        .iter().map(|v| v.as_i64().unwrap() as i16).collect();
+    let rsqrt_lut: Vec<i16> = gv.metadata["rsqrt_lut"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap() as i16)
+        .collect();
     let lut_input_shift = gv.metadata["lut_input_shift"].as_u64().unwrap() as u8;
     let lut_output_frac = gv.metadata["lut_output_frac"].as_u64().unwrap() as u8;
     let inv_n_q20 = gv.metadata["inv_n_q20"].as_i64().unwrap();
     let out_frac = gv.metadata["out_frac"].as_u64().unwrap() as u8;
 
     let result = crate::rmsnorm::rmsnorm_i16(
-        &x, &x_shifts, &gamma, &gamma_shifts, &rsqrt_lut, lut_input_shift, lut_output_frac, inv_n_q20, out_frac);
+        &x,
+        &x_shifts,
+        &gamma,
+        &gamma_shifts,
+        &rsqrt_lut,
+        lut_input_shift,
+        lut_output_frac,
+        inv_n_q20,
+        out_frac,
+    );
     let expected: Vec<i16> = gv.outputs["y"].data.iter().map(|&v| v as i16).collect();
 
     if result != expected {
-        return (false, vec![
-            format!("Expected: {:?}", expected),
-            format!("Got:      {:?}", result),
-        ]);
+        return (
+            false,
+            vec![
+                format!("Expected: {:?}", expected),
+                format!("Got:      {:?}", result),
+            ],
+        );
     }
     (true, Vec::new())
 }
@@ -576,7 +717,12 @@ fn run_linear(gv: &GoldenVector) -> (bool, Vec<String>) {
         .collect();
     let act_frac = gv.metadata["act_frac"].as_u64().unwrap() as u8;
     let w_shifts: Vec<u8> = if let Some(shifts) = gv.metadata.get("w_shifts") {
-        shifts.as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u8).collect()
+        shifts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as u8)
+            .collect()
     } else {
         let weight_frac = gv.metadata["weight_frac"].as_u64().unwrap() as u8;
         // **Eine Skala je Ausgabe-Zeile, nicht je Gewicht.** Vor der
@@ -592,10 +738,13 @@ fn run_linear(gv: &GoldenVector) -> (bool, Vec<String>) {
     let expected: Vec<i16> = gv.outputs["y"].data.iter().map(|&v| v as i16).collect();
 
     if result != expected {
-        return (false, vec![
-            format!("Expected: {:?}", expected),
-            format!("Got:      {:?}", result),
-        ]);
+        return (
+            false,
+            vec![
+                format!("Expected: {:?}", expected),
+                format!("Got:      {:?}", result),
+            ],
+        );
     }
     (true, Vec::new())
 }
@@ -610,11 +759,14 @@ fn run_softmax(gv: &GoldenVector) -> (bool, Vec<String>) {
     // verstieße gegen die Ganzzahldisziplin; alle Vektoren seit
     // Aufnahme der exp_lut in die Metadaten tragen sie.
     let Some(lut) = gv.metadata.get("exp_lut") else {
-        return (false, vec![
-            "metadata.exp_lut fehlt: Vektor stammt aus einer Fassung vor der \
+        return (
+            false,
+            vec![
+                "metadata.exp_lut fehlt: Vektor stammt aus einer Fassung vor der \
              LUT-Aufnahme und ist mit diesem Prüfweg nicht vergleichbar"
-                .to_string(),
-        ]);
+                    .to_string(),
+            ],
+        );
     };
     let exp_lut: Vec<i16> = lut
         .as_array()
@@ -627,10 +779,13 @@ fn run_softmax(gv: &GoldenVector) -> (bool, Vec<String>) {
     let expected: Vec<i32> = gv.outputs["probs"].data.iter().map(|&v| v as i32).collect();
 
     if result != expected {
-        return (false, vec![
-            format!("Expected: {:?}", expected),
-            format!("Got:      {:?}", result),
-        ]);
+        return (
+            false,
+            vec![
+                format!("Expected: {:?}", expected),
+                format!("Got:      {:?}", result),
+            ],
+        );
     }
     (true, Vec::new())
 }
@@ -649,13 +804,17 @@ fn run_backward_linear(gv: &GoldenVector) -> (bool, Vec<String>) {
     let x: Vec<i16> = gv.inputs["x"].data.iter().map(|&v| v as i16).collect();
     let w: Vec<i8> = gv.inputs["W"].data.iter().map(|&v| v as i8).collect();
     let in_features = gv.metadata["in_features"].as_u64().unwrap() as usize;
-    let w_shifts: Vec<u8> = gv.metadata["w_shifts"].as_array().unwrap()
-        .iter().map(|v| v.as_u64().unwrap() as u8).collect();
+    let w_shifts: Vec<u8> = gv.metadata["w_shifts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as u8)
+        .collect();
     let g_frac = gv.metadata["g_frac"].as_u64().unwrap() as u8;
     let gx_frac = gv.metadata["gx_frac"].as_u64().unwrap() as u8;
 
-    let (gx, gw) = crate::backward::linear_backward(
-        &g, &x, &w, in_features, &w_shifts, g_frac, gx_frac);
+    let (gx, gw) =
+        crate::backward::linear_backward(&g, &x, &w, in_features, &w_shifts, g_frac, gx_frac);
 
     let gx_soll: Vec<i32> = als_i32(&gv.outputs["gx"]);
     let gw_soll: Vec<i64> = gv.outputs["gW"].data.clone();
@@ -679,7 +838,10 @@ fn run_backward_softmax(gv: &GoldenVector) -> (bool, Vec<String>) {
     let out = crate::backward::softmax_backward(&g, &p, frac);
     let soll = als_i32(&gv.outputs["gz"]);
     if out != soll {
-        return (false, vec![format!("erwartet {:?}, erhalten {:?}", soll, out)]);
+        return (
+            false,
+            vec![format!("erwartet {:?}, erhalten {:?}", soll, out)],
+        );
     }
     (true, Vec::new())
 }
@@ -692,7 +854,10 @@ fn run_backward_rope(gv: &GoldenVector) -> (bool, Vec<String>) {
     let out = crate::backward::rope_backward(&g, &cos, &sin, frac);
     let soll = als_i32(&gv.outputs["gx"]);
     if out != soll {
-        return (false, vec![format!("erwartet {:?}, erhalten {:?}", soll, out)]);
+        return (
+            false,
+            vec![format!("erwartet {:?}, erhalten {:?}", soll, out)],
+        );
     }
     (true, Vec::new())
 }
@@ -710,13 +875,17 @@ fn als_u8(t: &TensorData) -> Vec<u8> {
 }
 
 fn zahl(gv: &GoldenVector, feld: &str) -> i64 {
-    gv.metadata[feld].as_i64().unwrap_or_else(|| panic!("{feld} fehlt in den Metadaten"))
+    gv.metadata[feld]
+        .as_i64()
+        .unwrap_or_else(|| panic!("{feld} fehlt in den Metadaten"))
 }
 
 /// Zerlegt einen flachen Tensor in `zeilen` gleich lange Stuecke.
 fn in_zeilen(flach: &[i16], zeilen: usize) -> Vec<Vec<i16>> {
     let breite = flach.len() / zeilen;
-    (0..zeilen).map(|z| flach[z * breite..(z + 1) * breite].to_vec()).collect()
+    (0..zeilen)
+        .map(|z| flach[z * breite..(z + 1) * breite].to_vec())
+        .collect()
 }
 
 fn vergleiche(name: &str, ist: &[i32], soll: &[i32], gruende: &mut Vec<String>) -> bool {
@@ -749,14 +918,18 @@ fn run_backward_attention(gv: &GoldenVector) -> (bool, Vec<String>) {
         prob_frac: zahl(gv, "prob_frac") as u8,
     };
 
-    let (gq, gk, gvv) =
-        crate::backward::attention_backward(&g, &q, &k, &v, &p, &maske, skalen);
+    let (gq, gk, gvv) = crate::backward::attention_backward(&g, &q, &k, &v, &p, &maske, skalen);
     let flach = |z: &[Vec<i32>]| -> Vec<i32> { z.iter().flatten().copied().collect() };
 
     let mut gruende = Vec::new();
     let mut ok = vergleiche("gq", &gq, &als_i32(&gv.outputs["gq"]), &mut gruende);
     ok &= vergleiche("gk", &flach(&gk), &als_i32(&gv.outputs["gk"]), &mut gruende);
-    ok &= vergleiche("gv", &flach(&gvv), &als_i32(&gv.outputs["gv"]), &mut gruende);
+    ok &= vergleiche(
+        "gv",
+        &flach(&gvv),
+        &als_i32(&gv.outputs["gv"]),
+        &mut gruende,
+    );
     (ok, gruende)
 }
 
@@ -805,7 +978,9 @@ fn run_backward_rmsnorm(gv: &GoldenVector) -> (bool, Vec<String>) {
     let mut ok = vergleiche("gx", &gx, &als_i32(&gv.outputs["gx"]), &mut gruende);
     let ggamma_soll = &gv.outputs["ggamma"].data;
     if &ggamma != ggamma_soll {
-        gruende.push(format!("ggamma: erwartet {ggamma_soll:?}, erhalten {ggamma:?}"));
+        gruende.push(format!(
+            "ggamma: erwartet {ggamma_soll:?}, erhalten {ggamma:?}"
+        ));
         ok = false;
     }
     (ok, gruende)
@@ -827,7 +1002,10 @@ fn run_backward_embedding(gv: &GoldenVector) -> (bool, Vec<String>) {
     }
     let soll = &gv.outputs["ziel"].data;
     if &ziel != soll {
-        return (false, vec![format!("ziel: erwartet {soll:?}, erhalten {ziel:?}")]);
+        return (
+            false,
+            vec![format!("ziel: erwartet {soll:?}, erhalten {ziel:?}")],
+        );
     }
     (true, Vec::new())
 }
@@ -872,8 +1050,11 @@ fn run_optimierer_schritt(gv: &GoldenVector) -> (bool, Vec<String>) {
     let wuerfe_soll = &gv.outputs["wuerfe"].data;
     let wuerfe: Vec<i64> = (0..master.len())
         .map(|i| {
-            crate::optimierer::wuerfel(kennung.ebene, kennung.schritt, kennung.index_versatz + i as u64)
-                as i64
+            crate::optimierer::wuerfel(
+                kennung.ebene,
+                kennung.schritt,
+                kennung.index_versatz + i as u64,
+            ) as i64
         })
         .collect();
     if &wuerfe != wuerfe_soll {
@@ -888,10 +1069,14 @@ fn run_optimierer_schritt(gv: &GoldenVector) -> (bool, Vec<String>) {
         zahl(gv, "lr_zaehler"),
         zahl(gv, "lr_nenner"),
     );
-    ok &= vergleiche("master_neu", &master, &als_i32(&gv.outputs["master_neu"]), &mut gruende);
+    ok &= vergleiche(
+        "master_neu",
+        &master,
+        &als_i32(&gv.outputs["master_neu"]),
+        &mut gruende,
+    );
     (ok, gruende)
 }
-
 
 /// Der **normierte** Schritt, wie ihn das Protokoll seit dem 2026-09-06
 /// rechnet.
@@ -946,13 +1131,19 @@ mod tests {
     /// stillschweigend anderer dtype machte jeden Vektor ungültig.
     #[test]
     fn hash_vertrag_le_und_dtypes() {
-        assert_eq!(hash_tensor(&[], "int8"),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            hash_tensor(&[], "int8"),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
         // 0x0102 als int16 little-endian: 02 01.
         let h16 = hash_tensor(&[0x0102], "int16");
         let mut hasher = Sha256::new();
         hasher.update([0x02u8, 0x01]);
-        let soll: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+        let soll: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect();
         assert_eq!(h16, soll);
         // Unbekannter dtype ist nicht prüfbar, nicht falsch.
         assert_eq!(hash_tensor(&[1, 2], "float16"), "");
@@ -963,7 +1154,8 @@ mod tests {
     /// einem begründeten Fehlschlag.
     #[test]
     fn manipulierte_daten_fallen_an_der_hash_pruefung_auf() {
-        let mut gv: GoldenVector = serde_json::from_str(r#"{
+        let mut gv: GoldenVector = serde_json::from_str(
+            r#"{
             "name": "rmsnorm_basic",
             "level": "op",
             "theta_v_hash": "sha256:00",
@@ -972,7 +1164,9 @@ mod tests {
                 "x": { "dtype": "int16", "shape": [2], "hash": "falscher-hash", "data": [1, 2] }
             },
             "outputs": {}
-        }"#).expect("Testvektor parsebar");
+        }"#,
+        )
+        .expect("Testvektor parsebar");
         let mut gruende = Vec::new();
         assert!(!tensor_hashes_pruefen(&gv, &mut gruende));
         assert!(gruende[0].contains("Hash-Abweichung"));
@@ -991,7 +1185,8 @@ mod tests {
     /// trägt der Lauf selbst — hier geht es um den Prüfweg.)
     #[test]
     fn op_vektoren_des_repositoriums_bestehen() {
-        let wurzel = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../conformance/vectors/op");
+        let wurzel =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../conformance/vectors/op");
         if !wurzel.is_dir() {
             eprintln!("SKIP: {} nicht vorhanden", wurzel.display());
             return;
@@ -1003,11 +1198,19 @@ mod tests {
             .filter(|p| p.to_string_lossy().ends_with(".golden.json"))
             .collect();
         dateien.sort();
-        assert_eq!(dateien.len(), 6, "erwartet werden die sechs Operations-Vektoren");
+        assert_eq!(
+            dateien.len(),
+            6,
+            "erwartet werden die sechs Operations-Vektoren"
+        );
         for p in dateien {
             let e = op_vektor_aus_datei(&p).expect("prüfbar");
             assert!(e.bestanden, "{}: {:?}", p.display(), e.gruende);
-            assert!(!e.integer_verletzt, "{}: Hash-Prüfung verletzt", p.display());
+            assert!(
+                !e.integer_verletzt,
+                "{}: Hash-Prüfung verletzt",
+                p.display()
+            );
         }
     }
 
@@ -1056,8 +1259,8 @@ mod tests {
     /// ⚑ **Der MoE-Routingpfad, seit dem 2026-09-05 belegt** (Fund 180).
     #[test]
     fn moe_vektoren_des_repositoriums_bestehen() {
-        let verzeichnis = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../conformance/vectors/moe");
+        let verzeichnis =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../conformance/vectors/moe");
         let mut gesehen = 0;
         for eintrag in std::fs::read_dir(&verzeichnis).expect("MoE-Vektoren fehlen") {
             let pfad = eintrag.expect("Verzeichniseintrag").path();
@@ -1083,8 +1286,8 @@ mod tests {
     /// (`conformance/ternaer_erzeugen.py`).
     #[test]
     fn ternaere_vektoren_des_repositoriums_bestehen() {
-        let verzeichnis = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../conformance/vectors/ternaer");
+        let verzeichnis =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../conformance/vectors/ternaer");
         let mut gesehen = 0;
         for eintrag in std::fs::read_dir(&verzeichnis).expect("ternäre Vektoren fehlen") {
             let pfad = eintrag.expect("Verzeichniseintrag").path();
@@ -1109,7 +1312,8 @@ mod tests {
     /// aus einer getrennten Umsetzung (`conformance/vierbit_erzeugen.py`).
     #[test]
     fn vierbitvektoren_des_repositoriums_bestehen() {
-        let verzeichnis = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../conformance/vectors/vierbit");
+        let verzeichnis =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../conformance/vectors/vierbit");
         let mut gesehen = 0;
         for eintrag in std::fs::read_dir(&verzeichnis).expect("Vierbitvektoren fehlen") {
             let pfad = eintrag.expect("Verzeichniseintrag").path();
@@ -1118,7 +1322,11 @@ mod tests {
             }
             let gv = vektor_lesen(&pfad).expect("Vektor lesbar");
             assert_eq!(gv.level, "vierbit", "{}: falsche Ebene", gv.name);
-            assert_eq!(gv.herkunft, "unabhaengig", "{}: ein selbsterzeugter Vektor belegt keine Richtigkeit", gv.name);
+            assert_eq!(
+                gv.herkunft, "unabhaengig",
+                "{}: ein selbsterzeugter Vektor belegt keine Richtigkeit",
+                gv.name
+            );
             let e = vierbit_vektor_pruefen(&gv);
             assert!(e.bestanden, "{}: {:?}", e.name, e.gruende);
             gesehen += 1;
@@ -1130,23 +1338,31 @@ mod tests {
     /// abgeschnitten: `256 as u8` wäre still eine Null.
     #[test]
     fn ein_musterbyte_ueber_255_wird_abgelehnt() {
-        let t: TensorData = serde_json::from_str(r#"{"dtype": "int32", "shape": [2], "hash": "", "data": [3, 256]}"#)
-            .expect("Tensor");
+        let t: TensorData = serde_json::from_str(
+            r#"{"dtype": "int32", "shape": [2], "hash": "", "data": [3, 256]}"#,
+        )
+        .expect("Tensor");
         assert!(musterbytes(&t).is_err());
     }
 
     #[test]
     fn unbekannter_vektor_wird_abgelehnt() {
-        let gv: GoldenVector = serde_json::from_str(r#"{
+        let gv: GoldenVector = serde_json::from_str(
+            r#"{
             "name": "gibt_es_nicht",
             "level": "op",
             "theta_v_hash": "sha256:00",
             "metadata": {},
             "inputs": {},
             "outputs": {}
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let e = op_vektor_pruefen(&gv);
         assert!(!e.bestanden);
-        assert!(e.gruende.iter().any(|g| g.contains("Unknown golden vector")));
+        assert!(e
+            .gruende
+            .iter()
+            .any(|g| g.contains("Unknown golden vector")));
     }
 }

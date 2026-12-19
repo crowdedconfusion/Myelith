@@ -45,6 +45,7 @@
 //! | `--zeilenweise` | ⚑ **Je Zeile normieren statt je Matrix**, Fund 206 |
 //! | `--je-durchgang N` | ⚑ **Minibatch**: Durchgang `k` nimmt die Folgen `k·N` bis `k·N+N` aus dem Vorrat (`--folgen`), umlaufend. Ohne den Schalter jede Folge in jedem Durchgang |
 //! | `--ternaer` | ⚑ **Ternaer nachtrainieren**: Die Master starten aus den int8-Gewichten, die Rechnung sieht je 128er-Gruppe -a, 0, +a (Straight-Through). Ein ternaeres Artefakt trainiert ohne den Schalter ternaer |
+//! | `--int8` | Ein Artefakt mit Vierbitexperten trainiert ohne den Schalter in seiner Form (16 Stufen des Gitters der Quelle je 128er-Gruppe, Gitter und Zeilenshift fest); mit ihm in int8 wie bis 2026-12-17. ⚠️ `stand_ins_artefakt` braucht dann denselben Schalter |
 //! | `--lehrer` | ⚑ **Destillation**: Jede Position lernt gegen die Verteilung, die das geladene Modell mit seinen eigenen, ungeaenderten Gewichten gibt, statt gegen das naechste Wort. Mit `--ternaer` lehrt so das int8-Modell seine ternaere Fassung |
 //! | `--stand-schreiben P` | ⚑ Die trainierten Gewichte nach `P` |
 //! | `--stand-lesen P` | Dort weitermachen, wo ein Lauf aufhoerte |
@@ -292,6 +293,7 @@ fn main() {
     let mut kopf_nenner: Option<i64> = None;
     let mut zeilenweise = false;
     let mut ternaer = false;
+    let mut int8_form = false;
     let mut je_durchgang: usize = 0;
     let mut lehrer = false;
     let mut spitze: usize = 0;
@@ -483,6 +485,9 @@ fn main() {
             }
             "--ternaer" => {
                 ternaer = true;
+            }
+            "--int8" => {
+                int8_form = true;
             }
             "--lehrer" => {
                 lehrer = true;
@@ -751,6 +756,8 @@ fn main() {
         gewichte
             .form_setzen(integer_llm_kernels::trainingsschritt::Gewichtsform::Ternaer)
             .expect("ternaere Form");
+    } else if int8_form {
+        gewichte.form_setzen(integer_llm_kernels::trainingsschritt::Gewichtsform::Int8).expect("int8-Form");
     }
     eprintln!("[trainingsguete] Gewichtsform: {:?}", gewichte.form());
     if lehrer {

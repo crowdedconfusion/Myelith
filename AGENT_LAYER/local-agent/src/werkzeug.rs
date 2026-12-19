@@ -462,11 +462,18 @@ fn nachsichtig_lesen(inhalt: &str) -> Option<Vorschlag> {
 /// Hausregel in dieser Form; jeder galt als unlesbar, und der Agent blieb
 /// nach drei Versuchen stecken.
 ///
-/// ⚑ **Ein Wert ist JSON, wenn er sich als Zahl, Wahrheitswert, Liste oder
-/// Objekt liest, sonst Text**, wie die Vorlage des Modells ihn schreibt; ein
-/// Zeilenumbruch direkt nach der oeffnenden und vor der schliessenden Marke
-/// gehoert zur Form, nicht zum Wert. Alles andere als diese Form ist
-/// unlesbar.
+/// ⚑ **Jeder Wert ist zunaechst wortgetreu Text**; ein Zeilenumbruch direkt
+/// nach der oeffnenden und vor der schliessenden Marke gehoert zur Form,
+/// nicht zum Wert. Welchen Typ ein Wert hat, sagt das Schema des Werkzeugs
+/// ([`nach_schema_lesen`]), nicht sein Aussehen. Alles andere als diese Form
+/// ist unlesbar.
+///
+/// 📌 **Fund (2026-12-18, Duell der beiden 35B):** Bis dahin galt ein Wert
+/// als JSON, sobald er sich so las. `write_file` mit dem Inhalt `28310`
+/// (die gesuchte Zahl) oder mit einem JSON-Manifest kam als Zahl bzw.
+/// Objekt an, und die Typpruefung wies es ab, weil `inhalt` Text ist: in
+/// sechs von sechs betroffenen Laeufen scheiterte die Aufgabe daran, nicht
+/// am Modell. Ausserdem waere aus `1.50` wieder `1.5` geworden.
 fn xml_lesen(t: &str) -> Option<Vorschlag> {
     let (name, mut rest) = t.strip_prefix("<function=")?.split_once('>')?;
     let name = name.trim();
@@ -483,8 +490,7 @@ fn xml_lesen(t: &str) -> Option<Vorschlag> {
         let (wert, nach) = nach.split_once("</parameter>")?;
         let wert = wert.strip_prefix('\n').unwrap_or(wert);
         let wert = wert.strip_suffix('\n').unwrap_or(wert);
-        let als_json = serde_json::from_str::<serde_json::Value>(wert.trim()).ok().filter(|v| !v.is_string() && !v.is_null());
-        argumente.insert(schluessel.trim().to_string(), als_json.unwrap_or_else(|| serde_json::Value::String(wert.to_string())));
+        argumente.insert(schluessel.trim().to_string(), serde_json::Value::String(wert.to_string()));
         rest = nach;
     }
     Some(Vorschlag { name: name.to_string(), arguments: serde_json::Value::Object(argumente) })
@@ -891,6 +897,40 @@ pub fn huelle_aufloesen(werkzeug: &Werkzeug, v: &Vorschlag) -> Option<Vorschlag>
     argumente_pruefen(werkzeug, &neu).ok().map(|_| neu)
 }
 
+/// **Text, wo das Schema einen anderen Typ erklaert, nach diesem Typ
+/// gelesen**, oder `None`, wenn nichts zu lesen war.
+///
+/// ⚑ **Anlass (2026-12-18):** Die XML-Form schreibt jeden Wert als Text
+/// ([`xml_lesen`]), auch `3` fuer die Tiefe. Was ein Wert ist, steht im
+/// Schema des Werkzeugs, und nur dort.
+///
+/// ⛔️ **Nur in eine Richtung und nur, wenn es aufgeht:** Ein Text wird
+/// gelesen, wenn das Schema fuer sein Feld `number`, `integer`, `boolean`,
+/// `array` oder `object` erklaert und der Text als JSON genau diesen Typ
+/// ergibt. Ein Feld vom Typ `string` bleibt immer wortgetreu, ein Wert, der
+/// schon kein Text ist, bleibt, wie er ist, und die Typpruefung
+/// ([`argumente_pruefen`]) laeuft danach unveraendert.
+pub fn nach_schema_lesen(werkzeug: &Werkzeug, v: &Vorschlag) -> Option<Vorschlag> {
+    let felder = v.arguments.as_object()?;
+    let schema = werkzeug.parameter.get("properties").and_then(|p| p.as_object())?;
+    let mut neu = felder.clone();
+    let mut gelesen = false;
+    for (name, wert) in neu.iter_mut() {
+        let serde_json::Value::String(text) = wert else { continue };
+        let Some(erwartet) = schema.get(name).and_then(|s| s.get("type")).and_then(|t| t.as_str()) else { continue };
+        // Nur diese Typen werden gelesen; ein Feld vom Typ `string` bleibt Text.
+        if !["number", "integer", "boolean", "array", "object"].contains(&erwartet) {
+            continue;
+        }
+        let Ok(w) = serde_json::from_str::<serde_json::Value>(text.trim()) else { continue };
+        if typ_passt(erwartet, &w) {
+            *wert = w;
+            gelesen = true;
+        }
+    }
+    gelesen.then(|| Vorschlag { name: v.name.clone(), arguments: serde_json::Value::Object(neu) })
+}
+
 /// Ein Vorschlag ohne Argumente gegen ein Schema mit Pflichtfeldern.
 fn leere_pruefen(werkzeug: &Werkzeug) -> Result<(), Argumentfehler> {
     if let Some(noetig) = werkzeug.parameter.get("required").and_then(|r| r.as_array()) {
@@ -938,10 +978,34 @@ mod feld_proben {
         let v = vorschlaege(a);
         let v = v[0].as_ref().expect("lesbar");
         assert_eq!(v.name, "list_directory");
-        assert_eq!(v.arguments, serde_json::json!({"tiefe": 3}));
+        assert_eq!(v.arguments, serde_json::json!({"tiefe": "3"}));
+        let mut liste = Werkzeug::ohne_parameter("list_directory", "");
+        liste.parameter = serde_json::json!({"type": "object", "properties": {"tiefe": {"type": "integer"}}});
+        let gelesen = nach_schema_lesen(&liste, v).expect("nach Schema gelesen");
+        assert_eq!(gelesen.arguments, serde_json::json!({"tiefe": 3}));
+        assert!(argumente_pruefen(&liste, &gelesen).is_ok());
         let b = "<tool_call><function=write_file><parameter=pfad>a.txt</parameter><parameter=inhalt>\nZeile 1\nZeile 2\n</parameter></function></tool_call>";
         let v = vorschlaege(b);
         assert_eq!(v[0].as_ref().expect("lesbar").arguments, serde_json::json!({"pfad": "a.txt", "inhalt": "Zeile 1\nZeile 2"}));
+        // Fund 2026-12-18: Ein Text, der wie JSON aussieht, bleibt Text, wo
+        // das Schema Text verlangt (die gesuchte Zahl, ein Manifest, 1.50).
+        let mut schreiben = Werkzeug::ohne_parameter("write_file", "");
+        schreiben.parameter = serde_json::json!({"type": "object", "properties": {"pfad": {"type": "string"}, "inhalt": {"type": "string"}}, "required": ["pfad", "inhalt"]});
+        for inhalt in ["28310", "{\n  \"name\": \"iban_pruefen\"\n}", "1.50", "true", "[1, 2]", "null"] {
+            let t = format!("<tool_call><function=write_file><parameter=pfad>a.txt</parameter><parameter=inhalt>\n{inhalt}\n</parameter></function></tool_call>");
+            let v = vorschlaege(&t);
+            let v = v[0].as_ref().expect("lesbar");
+            assert_eq!(v.arguments, serde_json::json!({"pfad": "a.txt", "inhalt": inhalt}), "{inhalt}");
+            assert!(nach_schema_lesen(&schreiben, v).is_none(), "{inhalt}");
+            assert!(argumente_pruefen(&schreiben, v).is_ok(), "{inhalt}");
+        }
+        // Wo das Schema eine Zahl verlangt, wird nur gelesen, was aufgeht.
+        let mut zahl = Werkzeug::ohne_parameter("z", "");
+        zahl.parameter = serde_json::json!({"type": "object", "properties": {"n": {"type": "integer"}}});
+        for (text, soll) in [("4", Some(serde_json::json!(4))), ("4.5", None), ("vier", None), ("\"4\"", None)] {
+            let v = Vorschlag { name: "z".into(), arguments: serde_json::json!({"n": text}) };
+            assert_eq!(nach_schema_lesen(&zahl, &v).map(|g| g.arguments["n"].clone()), soll, "{text}");
+        }
         for kaputt in ["<function=>x</function>", "<function=a><parameter=b>offen</function>", "<function=a b></function>"] {
             assert!(vorschlaege(&format!("<tool_call>{kaputt}</tool_call>"))[0].is_err(), "{kaputt}");
         }

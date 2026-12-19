@@ -76,7 +76,7 @@ use integer_llm_kernels::optimierer::{
 };
 use integer_llm_kernels::backward::silu_grad_aus_lut;
 use integer_llm_kernels::trainingsschritt::{
-    gewicht_aus_master, gewicht_aus_master_als, gradienten_der_ebene_aus_gradient, vorwaerts_der_ebene,
+    gewicht_aus_master, gewicht_aus_master_als, gradienten_der_ebene_aus_gradient, vierbit_aus_master, vorwaerts_der_ebene,
     Ebenenspur, Gewichtsform,
     Ebenentabellen,
 };
@@ -164,6 +164,11 @@ impl Formregel {
     /// Die Form fuer die Matrix, deren Tensor im Artefakt `t` ist.
     pub fn fuer(self, t: &crate::model::QTensor) -> Gewichtsform {
         match self {
+            // ⚑ Vierbit nur, wo das Artefakt Vierbit traegt (Experten);
+            //   Router, geteilter Experte und die uebrigen Matrizen haben kein
+            //   Gitter und bleiben int8.
+            Formregel::Einheitlich(Gewichtsform::Vierbit) if t.ist_vierbit() => Gewichtsform::Vierbit,
+            Formregel::Einheitlich(Gewichtsform::Vierbit) => Gewichtsform::Int8,
             Formregel::Einheitlich(f) => f,
             Formregel::WieArtefakt if t.ist_ternaer() => Gewichtsform::Ternaer,
             Formregel::WieArtefakt => Gewichtsform::Int8,
@@ -174,6 +179,11 @@ impl Formregel {
     /// tragen in jedem bekannten ternaeren Artefakt dieselbe Form.
     pub fn fuer_ebene(self, ebene: &crate::model::TransformerLayer) -> Gewichtsform {
         match self {
+            // ⚠️ Eine dichte Ebene rechnet ihre sieben Matrizen ohne die
+            //   Tensoren der Quelle, also ohne Gitter: Sie trainiert int8, und
+            //   der Stand schreibt sie int8 (die Werte bleiben beim Start
+            //   gleich, das Artefakt wird groesser).
+            Formregel::Einheitlich(Gewichtsform::Vierbit) => Gewichtsform::Int8,
             Formregel::Einheitlich(f) => f,
             Formregel::WieArtefakt if ebene.ist_ternaer() => Gewichtsform::Ternaer,
             Formregel::WieArtefakt => Gewichtsform::Int8,
@@ -193,6 +203,24 @@ impl Formregel {
 /// `in_proj_b`, `in_proj_a` (eine Zeile je Wertkopf) und die Faltung bleiben
 /// int8, wie beim gepackten 27B. `out_proj` ist ternaer nur, wenn das
 /// Artefakt es ternaer traegt (L13: ungedreht entgleist es ternaer).
+/// **Das Gewicht einer Matrix aus ihren Mastern, in der Form `f`, mit dem
+/// Tensor der Quelle zur Hand.** Fuer [`Gewichtsform::Vierbit`] liefert er
+/// Gitter und Zeilenshifts ([`vierbit_aus_master`]); die anderen Formen
+/// brauchen ihn nicht.
+///
+/// ⛔️ Vierbit fuer einen Tensor ohne Gitter ist ein Fehler der Formwahl
+/// ([`Formregel::fuer`] gibt es nur fuer Vierbittensoren) und bricht ab.
+pub fn gewicht_wie_quelle(quelle: &crate::model::QTensor, mm: &[Master], breite: usize, f: Gewichtsform) -> (Vec<i8>, Vec<u8>) {
+    match (f, &*quelle.data) {
+        (Gewichtsform::Vierbit, crate::model::Gewichtsdaten::Vierbit(vd)) => {
+            let m = vd.matrix();
+            vierbit_aus_master(mm, breite, MASTER_FRAC, &quelle.shifts, m.gitter())
+        }
+        (Gewichtsform::Vierbit, _) => panic!("gewicht_wie_quelle: Vierbitform fuer einen Tensor ohne Gitter"),
+        _ => gewicht_aus_master_als(mm, breite, MASTER_FRAC, f),
+    }
+}
+
 pub fn zustandsformen(zs: &crate::model::Zustandsschicht, form: Formregel) -> [Gewichtsform; 6] {
     let int8 = Gewichtsform::Int8;
     let aus = if zs.out_proj.ist_ternaer() { form.fuer(&zs.out_proj) } else { int8 };
@@ -236,6 +264,70 @@ pub type Matrixpaare<'a> = (usize, Vec<Vec<Master>>, Vec<&'a [Master]>);
 /// nicht zu lesen und nicht zu aendern, ohne an drei Stellen zu zaehlen,
 /// an welcher Stelle welche Matrix steht.
 type QuantisierterExperte = (Vec<i8>, Vec<u8>, Vec<i8>, Vec<u8>, Vec<i8>, Vec<u8>);
+
+/// **Die umgerechneten Gewichte der gewaehlten Experten**, je Nummer.
+///
+/// ⚑ **Ein Zwischenspeicher, kein zweiter Stand** (2026-12-18): Der
+/// Gemischblock rechnete fuer jede Position jeden gewaehlten Experten aus
+/// seinen Mastern neu um (in vier Bit je Gewicht die Suche der Stufe), am
+/// 35B mit vier Stroemen rund 1,5 Milliarden Operationen je Position. Solange sich die
+/// Master nicht aendern, ist das Ergebnis dasselbe; der Aufrufer legt die
+/// Halde deshalb genau dort an, wo sie sich nicht aendern, und wirft sie vor
+/// der naechsten Fortschreibung weg.
+pub(crate) type Expertenhalde = std::collections::BTreeMap<u16, QuantisierterExperte>;
+
+/// **Fuellt die Halde fuer viele Experten auf mehreren Faeden** (2026-12-18):
+/// je Experte dieselbe Umrechnung wie [`experte_aus_halde`]; die Experten
+/// sind voneinander unabhaengig, also dieselben Zahlen. Am 35B mit vier
+/// Stroemen war die Umrechnung auf einem Faden der groesste Rest des
+/// gebuendelten Vorwaertswegs.
+fn halde_fuellen(
+    halde: &mut Expertenhalde,
+    nummern: &[u16],
+    experten: &std::collections::BTreeMap<u16, [Vec<Master>; 3]>,
+    moe: &crate::model::MoeLayer,
+    hs: usize,
+    is: usize,
+    form: Formregel,
+) {
+    let fehlend: Vec<u16> = nummern.iter().copied().filter(|nr| !halde.contains_key(nr)).collect();
+    if fehlend.is_empty() {
+        return;
+    }
+    let faeden = integer_llm_kernels::linear::kerngrenze();
+    let fertig = integer_llm_kernels::fadenpool::verteilen(fehlend.len(), faeden, |i| {
+        let nr = fehlend[i];
+        let mm = &experten[&nr];
+        let ex = &moe.experts[nr as usize];
+        let (gw, gs) = gewicht_wie_quelle(&ex.gate_proj, &mm[0], hs, form.fuer(&ex.gate_proj));
+        let (uw, us) = gewicht_wie_quelle(&ex.up_proj, &mm[1], hs, form.fuer(&ex.up_proj));
+        let (dw, ds) = gewicht_wie_quelle(&ex.down_proj, &mm[2], is, form.fuer(&ex.down_proj));
+        (gw, gs, uw, us, dw, ds)
+    });
+    for (nr, q) in fehlend.into_iter().zip(fertig) {
+        halde.insert(nr, q);
+    }
+}
+
+/// Der Experte `nr` aus der Halde, beim ersten Gebrauch aus seinen Mastern
+/// umgerechnet.
+fn experte_aus_halde<'h>(
+    halde: &'h mut Expertenhalde,
+    nr: u16,
+    mm: &[Vec<Master>; 3],
+    moe: &crate::model::MoeLayer,
+    hs: usize,
+    is: usize,
+    form: Formregel,
+) -> &'h QuantisierterExperte {
+    halde.entry(nr).or_insert_with(|| {
+        let ex = &moe.experts[nr as usize];
+        let (gw, gs) = gewicht_wie_quelle(&ex.gate_proj, &mm[0], hs, form.fuer(&ex.gate_proj));
+        let (uw, us) = gewicht_wie_quelle(&ex.up_proj, &mm[1], hs, form.fuer(&ex.up_proj));
+        let (dw, ds) = gewicht_wie_quelle(&ex.down_proj, &mm[2], is, form.fuer(&ex.down_proj));
+        (gw, gs, uw, us, dw, ds)
+    })
+}
 
 pub enum Ebenenstand {
     /// Q, K, V, O, Gate, Up, Down.
@@ -384,9 +476,22 @@ pub struct Sammlung {
     /// ⚑ **Der Unterschied ist, was eine Lernrate bedeutet.** Ohne
     /// Normierung hängt sie an der Gradientenskala des Modells und
     /// bedeutet auf jedem etwas anderes (Fund 194); mit ihr sagt
-    /// `lr_nenner`, in wie vielen Aktualisierungen das grösste Gewicht
-    /// einer Matrix eine Rasterstufe wandert.
+    /// `lr_nenner` den Kehrwert des Anteils, um den sich das grösste
+    /// Gewicht einer Matrix (je Zeile: einer Zeile) je Aktualisierung
+    /// **bezogen auf sich selbst** bewegt (`schritt_normiert`). 📌 Hier
+    /// stand bis 2026-12-18 „in wie vielen Aktualisierungen eine
+    /// Rasterstufe“; bei int8 und Hoechstwert 127 ist `1/32` aber rund vier
+    /// Stufen.
     normiert: bool,
+    /// ⚑ **Ein eigener Nenner fuer die Mischer** (Aufmerksamkeit, Zustand),
+    /// falls gesetzt (2026-12-18). Der normierte Schritt bewegt das groesste
+    /// Gewicht einer Zeile um `1/Nenner` **seines eigenen Betrags**; bei einer
+    /// int8-Zeile mit Hoechstwert 127 sind das bei 32 rund vier Rasterstufen.
+    /// Fuer die Experten in vier Bit (Hoechstwert 15) ist das eine halbe Stufe,
+    /// fuer `o_proj` der letzten Ebene des Modells mit vier Stroemen war es zu
+    /// viel: ein Schritt, Haltemenge +529 %, waehrend q, k und v allein sie
+    /// senkten.
+    nenner_mischer: Option<i64>,
 }
 
 impl Sammlung {
@@ -481,8 +586,39 @@ impl Sammlung {
     }
 
     /// Eine Sammlung, die vor dem Anwenden **normiert**.
+    /// Verwirft alles, was fuer die Ebene `i` des Shards gesammelt wurde
+    /// (Proben: nur eine Ebene bewegen).
+    #[cfg(test)]
+    pub(crate) fn ebene_verwerfen(&mut self, i: usize) {
+        self.summen.retain(|(e, _), _| *e != i);
+    }
+
+    /// Dreht jede gesammelte Summe um (Gegenprobe: gegen den Gradienten).
+    #[cfg(test)]
+    pub(crate) fn vorzeichen_umdrehen(&mut self) {
+        for (_, summe) in self.summen.values_mut() {
+            for x in summe.iter_mut() {
+                *x = -*x;
+            }
+        }
+    }
+
     pub fn normiert() -> Self {
         Self { normiert: true, ..Self::default() }
+    }
+
+    /// Setzt den eigenen Nenner der Mischer (siehe das Feld).
+    pub fn mischer_nenner_setzen(&mut self, n: i64) {
+        assert!(n > 0, "der Nenner der Mischer muss > 0 sein");
+        self.nenner_mischer = Some(n);
+    }
+
+    /// Der Nenner fuer die Matrix `k`: der eigene der Mischer, sonst `vorgabe`.
+    pub fn nenner_fuer(&self, k: Matrixkennung, vorgabe: i64) -> i64 {
+        match k {
+            Matrixkennung::Aufmerksamkeit(_) | Matrixkennung::Zustand(_) => self.nenner_mischer.unwrap_or(vorgabe),
+            _ => vorgabe,
+        }
     }
 
     /// Ob diese Sammlung normiert.
@@ -535,6 +671,51 @@ impl Sammlung {
         self.laeufe += 1;
     }
 
+    /// Wie `addiere`, der Gradient aber als int64 (die Summe ueber eine ganze
+    /// Gruppe von Folgen, ungekappt). Normiert: roh abgezogen wie
+    /// `sammle_roh`; sonst je Eintrag auf int32 gekappt und wie bisher.
+    fn addiere_i64(&mut self, i: usize, k: Matrixkennung, versatz: u64, grad: &[i64], nenner: i64) {
+        if !self.normiert {
+            let g32: Vec<i32> = grad.iter().copied().map(integer_llm_kernels::trainingsschritt::begrenze).collect();
+            return self.addiere(i, k, versatz, &g32, nenner);
+        }
+        let (_, ziel) = self.summen.entry((i, k)).or_insert_with(|| (versatz, vec![0i64; grad.len()]));
+        // Elementweise, also in Stuecken auf mehreren Faeden dieselbe Zahl; bei
+        // Millionen Werten je Experte war das sonst der groesste Teil der
+        // Fortschreibung.
+        let faeden = integer_llm_kernels::linear::kerngrenze().max(1);
+        if grad.len() < (1 << 18) || faeden < 2 {
+            for (z, g) in ziel.iter_mut().zip(grad) {
+                *z = z.saturating_sub(*g);
+            }
+            return;
+        }
+        let je = grad.len().div_ceil(faeden);
+        std::thread::scope(|bereich| {
+            for (zs, gs) in ziel.chunks_mut(je).zip(grad.chunks(je)) {
+                bereich.spawn(move || {
+                    for (z, g) in zs.iter_mut().zip(gs) {
+                        *z = z.saturating_sub(*g);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Wie `addiere_i64`, nimmt das Feld aber ueber: Ist der Eintrag neu (wie
+    /// je Schritt bei jeder Matrix), wird es an Ort und Stelle zu `0 - g`
+    /// (saettigend, dieselbe Zahl wie `sammle_roh` auf Nullen) und eingesetzt,
+    /// ohne neues Feld und ohne zweiten Durchlauf.
+    fn addiere_i64_eigen(&mut self, i: usize, k: Matrixkennung, versatz: u64, mut grad: Vec<i64>, nenner: i64) {
+        if !self.normiert || self.summen.contains_key(&(i, k)) {
+            return self.addiere_i64(i, k, versatz, &grad, nenner);
+        }
+        for g in grad.iter_mut() {
+            *g = 0i64.saturating_sub(*g);
+        }
+        self.summen.insert((i, k), (versatz, grad));
+    }
+
     fn addiere(&mut self, i: usize, k: Matrixkennung, versatz: u64, grad: &[i32], nenner: i64) {
         let normiert = self.normiert;
         let (_, ziel) = self
@@ -558,9 +739,34 @@ pub enum Fortschreibung<'a> {
     Sofort,
     /// Erst sammeln; angewandt wird später mit [`sammlung_anwenden`].
     Sammeln(&'a mut Sammlung),
+    /// Nur messen: die Logits ohne Rueckweg (Haltemenge). Nur die Stufen V1a
+    /// und V1b kennen das; die anderen Wege rechnen den Rueckweg und
+    /// verwerfen ihn.
+    Messen,
 }
 
 impl Fortschreibung<'_> {
+    /// Wie `tue` mit einem int64-Gradienten: Beim Sammeln ungekappt, sonst
+    /// auf int32 gekappt (wie bisher je Folge).
+    /// Wie `tue_i64`, das Feld aber uebernommen (siehe `addiere_i64_eigen`).
+    fn tue_i64_eigen(&mut self, i: usize, k: Matrixkennung, mm: &mut [Master], gg: Vec<i64>, kn: Schrittkennung, nenner: i64) {
+        match self {
+            Self::Sammeln(s) => s.addiere_i64_eigen(i, k, kn.index_versatz, gg, nenner),
+            _ => self.tue_i64(i, k, mm, &gg, kn, nenner),
+        }
+    }
+
+    fn tue_i64(&mut self, i: usize, k: Matrixkennung, mm: &mut [Master], gg: &[i64], kn: Schrittkennung, nenner: i64) {
+        match self {
+            Self::Sammeln(s) => s.addiere_i64(i, k, kn.index_versatz, gg, nenner),
+            Self::Messen => {}
+            Self::Sofort => {
+                let g32: Vec<i32> = gg.iter().copied().map(integer_llm_kernels::trainingsschritt::begrenze).collect();
+                self.tue(i, k, mm, &g32, kn, nenner);
+            }
+        }
+    }
+
     fn tue(
         &mut self,
         i: usize,
@@ -573,6 +779,7 @@ impl Fortschreibung<'_> {
         match self {
             Self::Sofort => schritt(mm, gg, kn, 1, nenner),
             Self::Sammeln(s) => s.addiere(i, k, kn.index_versatz, gg, nenner),
+            Self::Messen => {}
         }
     }
 }
@@ -816,8 +1023,15 @@ impl Shardgewichte {
         //   vor L13, als ein Gemisch ternaer nicht trainierbar war und kein
         //   Artefakt Ebenen beider Arten trug. Ein ternaeres Gemisch, dessen
         //   empfindliche Ebenen int8 bleiben, waere sonst nie trainierbar.
+        // ⚑ **Traegt es Vierbitgewichte (und keine ternaeren), trainieren sie
+        //   in ihrer Form** (2026-12-18, [`Formregel::fuer`]): Vier Bit ist
+        //   die Zielform der Gemischexperten, und ein Training in int8 mit
+        //   Packen danach rundete ein zweites Mal. `form_setzen(Int8)` holt
+        //   den alten Weg zurueck.
         let form = if bereich.iter().any(|e| e.ist_ternaer()) {
             Formregel::WieArtefakt
+        } else if bereich.iter().any(|e| e.ist_vierbit()) {
+            Formregel::Einheitlich(Gewichtsform::Vierbit)
         } else {
             Formregel::Einheitlich(Gewichtsform::Int8)
         };
@@ -1404,8 +1618,6 @@ fn gemisch_vorwaerts(
     form: Formregel,
 ) -> Result<Gemischebenenspur, Shardfehler> {
     use integer_llm_kernels::fixed_point::rescale_i64;
-    use integer_llm_kernels::mlp::{mlp_int_mit_spur, Mlpspur};
-    use integer_llm_kernels::moe::{mische_experten, route_top_k};
     use integer_llm_kernels::trainingsschritt::vorwaerts_der_aufmerksamkeit;
 
     let Ebenenstand::Gemisch { mischer, router, geteilt, experten } = stand else {
@@ -1449,7 +1661,7 @@ fn gemisch_vorwaerts(
             let a_breiten = [hs, hs, hs, m.num_heads * m.head_dim];
             let a_umgerechnet: Vec<(Vec<i8>, Vec<u8>)> = (0..4)
                 .map(|n| {
-                    gewicht_aus_master_als(&aufmerksamkeit[n], a_breiten[n], MASTER_FRAC, form.fuer(achtsamkeitstensor(ebene, n)))
+                    gewicht_wie_quelle(achtsamkeitstensor(ebene, n), &aufmerksamkeit[n], a_breiten[n], form.fuer(achtsamkeitstensor(ebene, n)))
                 })
                 .collect();
             let a_gew = integer_llm_kernels::trainingsschritt::Aufmerksamkeitsgewichte {
@@ -1498,6 +1710,8 @@ fn gemisch_vorwaerts(
     //   Experte mit seinem Tor, der hochaufgeloeste Pfad neben den ternaeren
     //   Experten.
     let (rw, rs) = gewicht_aus_master(router, hs, MASTER_FRAC);
+    // Die Master stehen ueber den ganzen Vorwaertsweg still.
+    let mut halde = Expertenhalde::new();
     for (nr, h) in hidden.iter().enumerate() {
         let o_aus = &mischer_aus[nr];
         let mut residual = vec![0i16; hs];
@@ -1521,77 +1735,8 @@ fn gemisch_vorwaerts(
         );
 
         // Der Router, aus dem Master.
-        let logits: Vec<i32> = integer_llm_kernels::linear::linear_w8a16(
-            &norm, &rw, hs, &rs, m_vorgaben.act_frac, moe.router_frac,
-        )
-        .iter()
-        .map(|l| i32::from(*l))
-        .collect();
-        let routing = route_top_k(
-            &logits, moe.top_k, tab.exp, exp_shift, cfg.prob_frac_bits, moe.norm_topk_prob,
-        );
-
-        // ⚑ **Erst hier kommt ein Experte zu seinem Master.**
-        for i in &routing.experten {
-            experten.entry(*i).or_insert_with(|| {
-                let ex = &moe.experts[*i as usize];
-                [
-                    master_aus_gewicht(&ex.gate_proj),
-                    master_aus_gewicht(&ex.up_proj),
-                    master_aus_gewicht(&ex.down_proj),
-                ]
-            });
-        }
-
-        let mut teile: Vec<Mlpspur> = Vec::with_capacity(routing.experten.len());
-        let mut ausgaben: Vec<Vec<i16>> = Vec::with_capacity(routing.experten.len());
-        for i in &routing.experten {
-            let mm = &experten[i];
-            let ex = &moe.experts[*i as usize];
-            let (gw, gs) = gewicht_aus_master_als(&mm[0], hs, MASTER_FRAC, form.fuer(&ex.gate_proj));
-            let (uw, us) = gewicht_aus_master_als(&mm[1], hs, MASTER_FRAC, form.fuer(&ex.up_proj));
-            let (dw, ds) = gewicht_aus_master_als(&mm[2], is, MASTER_FRAC, form.fuer(&ex.down_proj));
-            let mut sp = Mlpspur::default();
-            let aus = mlp_int_mit_spur(
-                &norm, &gw, &uw, &dw, hs, is, &gs, &us, &ds, tab.silu,
-                m_vorgaben.act_frac, m_vorgaben.gate_frac, m_vorgaben.up_frac,
-                m_vorgaben.down_in_frac, m_vorgaben.silu_in_frac, m_vorgaben.silu_lut_offset,
-                m_vorgaben.silu_out_frac, &acc_mlp, Some(&mut sp),
-            );
-            ausgaben.push(aus);
-            teile.push(sp);
-        }
-        let block = mische_experten(&ausgaben, &routing.gewichte, cfg.prob_frac_bits);
-        // ⚑ **Der geteilte Experte, Wert fuer Wert wie die Inferenz**
-        //   (`geteilten_experten_addieren`): sein MLP auf demselben normierten
-        //   Strom, sein Tor als eine Zeile, `gemischt + rshift(geteilt · s)`.
-        let (block, geteilt_teil) = match &geteilt_gew {
-            Some((ge, w)) => {
-                let mut sp = Mlpspur::default();
-                let aus = mlp_int_mit_spur(
-                    &norm, &w[0].0, &w[1].0, &w[2].0, hs, ge.zwischen, &w[0].1, &w[1].1, &w[2].1, tab.silu,
-                    m_vorgaben.act_frac, ge.gate_frac, ge.up_frac, ge.down_in_frac,
-                    m_vorgaben.silu_in_frac, m_vorgaben.silu_lut_offset, m_vorgaben.silu_out_frac,
-                    &acc_mlp, Some(&mut sp),
-                );
-                let tor_roh = integer_llm_kernels::linear::linear_w8a16(
-                    &norm, &w[3].0, hs, &w[3].1, m_vorgaben.act_frac, ge.tor_frac,
-                )[0];
-                let s = integer_llm_kernels::integer_math::torfaktor(
-                    tor_roh, ge.tor_frac, &m.sigmoid_lut, m.sigmoid_versatz, m.sigmoid_ein_frac, m.sigmoid_aus_frac,
-                );
-                let summe: Vec<i16> = block
-                    .iter()
-                    .zip(&aus)
-                    .map(|(&g, &x)| {
-                        let beitrag = integer_llm_kernels::fixed_point::rshift_round_i64(i64::from(x) * s, m.sigmoid_aus_frac);
-                        integer_llm_kernels::fixed_point::clamp_i16_from_i64(i64::from(g) + beitrag)
-                    })
-                    .collect();
-                (summe, Some(Geteiltteil { spur: sp, ausgabe: aus, faktor: s }))
-            }
-            None => (block, None),
-        };
+        let (block, gemischteil) =
+            gemischblock_vorwaerts(m, moe, &norm, (&rw, &rs), experten, &mut halde, geteilt_gew.as_ref(), m_vorgaben, &acc_mlp, tab, exp_shift, form);
 
         let mut y = vec![0i16; hs];
         for i in 0..hs {
@@ -1606,20 +1751,1727 @@ fn gemisch_vorwaerts(
         spur.residual.push(residual);
         spur.norm_mitte.push(norm);
         spur.norm_mitte_spur.push(ns);
-        spur.gemisch.push(Gemischteil {
-            experten: routing.experten,
-            gewichte: routing.gewichte,
-            ausgaben,
-            teile,
-            logits,
-            geteilt: geteilt_teil,
-        });
+        spur.gemisch.push(gemischteil);
         spur.y.push(y);
     }
     Ok(spur)
 }
 
 /// Ein quantisiertes Gewicht mit seinen Zeilenskalen.
+/// **Der Gemischblock einer Position, vorwaerts**: vom Eingang des Gemischs
+/// (`x`, auf `m_vorgaben.act_frac`) ueber Router, gewaehlte Experten (aus
+/// ihren Mastern, in der Form des Trainings), Mischung und geteilten Experten
+/// mit Tor zur Summe auf `acc_mlp`, dazu die Spur fuer den Rueckweg.
+///
+/// ⚑ **Herausgeloest aus `gemisch_vorwaerts` (2026-12-18)**, damit die Bauart
+/// mit vier Stroemen denselben Block rechnet: Dort steht vor dem Gemisch ein
+/// Torblock statt einer Norm, dahinter ein Einspeisen statt der
+/// Residualaddition; der Block selbst ist derselbe. Eine Wahrheit statt zwei.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemischblock_vorwaerts(
+    m: &IntegerModel,
+    moe: &crate::model::MoeLayer,
+    x: &[i16],
+    router_gewicht: (&[i8], &[u8]),
+    experten: &mut std::collections::BTreeMap<u16, [Vec<Master>; 3]>,
+    halde: &mut Expertenhalde,
+    geteilt_gew: Option<&(&crate::model::GeteilterExperte, [Quantisiert; 4])>,
+    m_vorgaben: integer_llm_kernels::trainingsschritt::Mlpvorgaben,
+    acc_mlp: &[u8],
+    tab: Ebenentabellen<'_>,
+    exp_shift: u8,
+    form: Formregel,
+) -> (Vec<i16>, Gemischteil) {
+    use integer_llm_kernels::mlp::{mlp_int_mit_spur, Mlpspur};
+    use integer_llm_kernels::moe::{mische_experten, route_top_k};
+    let cfg = &m.config;
+    let hs = m.hidden_size;
+    let is = moe.experts[0].gate_proj.shape[0];
+    let norm = x;
+    let (rw, rs) = router_gewicht;
+    let logits: Vec<i32> = integer_llm_kernels::linear::linear_w8a16(
+        norm, rw, hs, rs, m_vorgaben.act_frac, moe.router_frac,
+    )
+    .iter()
+    .map(|l| i32::from(*l))
+    .collect();
+    let routing = route_top_k(
+        &logits, moe.top_k, tab.exp, exp_shift, cfg.prob_frac_bits, moe.norm_topk_prob,
+    );
+
+    // ⚑ **Erst hier kommt ein Experte zu seinem Master.**
+    for i in &routing.experten {
+        experten.entry(*i).or_insert_with(|| {
+            let ex = &moe.experts[*i as usize];
+            [
+                master_aus_gewicht(&ex.gate_proj),
+                master_aus_gewicht(&ex.up_proj),
+                master_aus_gewicht(&ex.down_proj),
+            ]
+        });
+    }
+
+    let mut teile: Vec<Mlpspur> = Vec::with_capacity(routing.experten.len());
+    let mut ausgaben: Vec<Vec<i16>> = Vec::with_capacity(routing.experten.len());
+    for i in &routing.experten {
+        let (gw, gs, uw, us, dw, ds) = experte_aus_halde(halde, *i, &experten[i], moe, hs, is, form);
+        let mut sp = Mlpspur::default();
+        let aus = mlp_int_mit_spur(
+            norm, gw, uw, dw, hs, is, gs, us, ds, tab.silu,
+            m_vorgaben.act_frac, m_vorgaben.gate_frac, m_vorgaben.up_frac,
+            m_vorgaben.down_in_frac, m_vorgaben.silu_in_frac, m_vorgaben.silu_lut_offset,
+            m_vorgaben.silu_out_frac, acc_mlp, Some(&mut sp),
+        );
+        ausgaben.push(aus);
+        teile.push(sp);
+    }
+    let block = mische_experten(&ausgaben, &routing.gewichte, cfg.prob_frac_bits);
+    // ⚑ **Der geteilte Experte, Wert fuer Wert wie die Inferenz**
+    //   (`geteilten_experten_addieren`): sein MLP auf demselben normierten
+    //   Strom, sein Tor als eine Zeile, `gemischt + rshift(geteilt · s)`.
+    let (block, geteilt_teil) = match geteilt_gew {
+        Some((ge, w)) => {
+            let mut sp = Mlpspur::default();
+            let aus = mlp_int_mit_spur(
+                norm, &w[0].0, &w[1].0, &w[2].0, hs, ge.zwischen, &w[0].1, &w[1].1, &w[2].1, tab.silu,
+                m_vorgaben.act_frac, ge.gate_frac, ge.up_frac, ge.down_in_frac,
+                m_vorgaben.silu_in_frac, m_vorgaben.silu_lut_offset, m_vorgaben.silu_out_frac,
+                acc_mlp, Some(&mut sp),
+            );
+            let tor_roh = integer_llm_kernels::linear::linear_w8a16(
+                norm, &w[3].0, hs, &w[3].1, m_vorgaben.act_frac, ge.tor_frac,
+            )[0];
+            let s = integer_llm_kernels::integer_math::torfaktor(
+                tor_roh, ge.tor_frac, &m.sigmoid_lut, m.sigmoid_versatz, m.sigmoid_ein_frac, m.sigmoid_aus_frac,
+            );
+            let summe: Vec<i16> = block
+                .iter()
+                .zip(&aus)
+                .map(|(&g, &x)| {
+                    let beitrag = integer_llm_kernels::fixed_point::rshift_round_i64(i64::from(x) * s, m.sigmoid_aus_frac);
+                    integer_llm_kernels::fixed_point::clamp_i16_from_i64(i64::from(g) + beitrag)
+                })
+                .collect();
+            (summe, Some(Geteiltteil { spur: sp, ausgabe: aus, faktor: s }))
+        }
+        None => (block, None),
+    };
+    (
+        block,
+        Gemischteil { experten: routing.experten, gewichte: routing.gewichte, ausgaben, teile, logits, geteilt: geteilt_teil },
+    )
+}
+
+/// **Der Gemischblock fuer viele Positionen vorwaerts**, je Experte
+/// gebuendelt (2026-12-18): dieselben Zahlen wie [`gemischblock_vorwaerts`]
+/// je Position (Probe `v2_gleich_v1b`: V2 rechnet so, V1b je Position). Der
+/// Router je Position auf der CPU; je Experte alle Positionen, die ihn
+/// waehlen, durch `gate`/`up` und `down` mit `linear_w8a16_stapel_viele` (auf
+/// der Karte, wenn sich die Buendelung lohnt, sonst die CPU mit denselben
+/// Zahlen); SiLU-Produkt, Mischen und das Tor des geteilten Experten je
+/// Position wie bisher.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemischbloecke_vorwaerts_stapel(
+    m: &IntegerModel,
+    moe: &crate::model::MoeLayer,
+    xs: &[Vec<i16>],
+    router_gewicht: (&[i8], &[u8]),
+    experten: &mut std::collections::BTreeMap<u16, [Vec<Master>; 3]>,
+    halde: &mut Expertenhalde,
+    geteilt_gew: Option<&(&crate::model::GeteilterExperte, [Quantisiert; 4])>,
+    m_vorgaben: integer_llm_kernels::trainingsschritt::Mlpvorgaben,
+    acc_mlp: &[u8],
+    tab: Ebenentabellen<'_>,
+    exp_shift: u8,
+    form: Formregel,
+) -> Vec<(Vec<i16>, Gemischteil)> {
+    use integer_llm_kernels::linear::{linear_w8a16_stapel_viele, Ausgangsskala, Gewichtsmatrix, Stapelauftrag};
+    use integer_llm_kernels::mlp::{silu_produkt, Mlpspur};
+    use integer_llm_kernels::moe::{mische_experten, route_top_k};
+    let cfg = &m.config;
+    let hs = m.hidden_size;
+    let is = moe.experts[0].gate_proj.shape[0];
+    let (rw, rs) = router_gewicht;
+    let n = xs.len();
+    let mv = m_vorgaben;
+    // Der Router je Position.
+    let mut routen: Vec<(Vec<i32>, integer_llm_kernels::moe::Routing)> = xs
+        .iter()
+        .map(|x| {
+            let logits: Vec<i32> = integer_llm_kernels::linear::linear_w8a16(x, rw, hs, rs, mv.act_frac, moe.router_frac).iter().map(|l| i32::from(*l)).collect();
+            let routing = route_top_k(&logits, moe.top_k, tab.exp, exp_shift, cfg.prob_frac_bits, moe.norm_topk_prob);
+            (logits, routing)
+        })
+        .collect();
+    let mut je_experte: std::collections::BTreeMap<u16, Vec<(usize, usize)>> = std::collections::BTreeMap::new();
+    for (p, (_, r)) in routen.iter().enumerate() {
+        for (k, e) in r.experten.iter().enumerate() {
+            je_experte.entry(*e).or_default().push((p, k));
+            experten.entry(*e).or_insert_with(|| {
+                let ex = &moe.experts[*e as usize];
+                [master_aus_gewicht(&ex.gate_proj), master_aus_gewicht(&ex.up_proj), master_aus_gewicht(&ex.down_proj)]
+            });
+        }
+    }
+    // Ein MLP fuer viele Eingaben: gate/up gebuendelt, SiLU je Eingabe, down
+    // gebuendelt. Gibt je Eingabe (Ausgabe, Spur).
+    let mlp_stapel = |ein: &[&[i16]], g: (&[i8], &[u8]), u: (&[i8], &[u8]), d: (&[i8], &[u8]), zwischen: usize, gate_frac: u8, up_frac: u8, down_in_frac: u8| {
+        let gu = linear_w8a16_stapel_viele(&[
+            Stapelauftrag { xs: ein, w: Gewichtsmatrix::Int8(g.0), in_features: hs, w_shifts: g.1, act_frac_bits: mv.act_frac, aus: Ausgangsskala::Eine(gate_frac) },
+            Stapelauftrag { xs: ein, w: Gewichtsmatrix::Int8(u.0), in_features: hs, w_shifts: u.1, act_frac_bits: mv.act_frac, aus: Ausgangsskala::Eine(up_frac) },
+        ]);
+        let hs_: Vec<Vec<i16>> = gu[0]
+            .iter()
+            .zip(&gu[1])
+            .map(|(ga, up)| silu_produkt(ga, up, tab.silu, gate_frac, up_frac, down_in_frac, mv.silu_in_frac, mv.silu_lut_offset, mv.silu_out_frac))
+            .collect();
+        let h_refs: Vec<&[i16]> = hs_.iter().map(Vec::as_slice).collect();
+        let aus = linear_w8a16_stapel_viele(&[Stapelauftrag {
+            xs: &h_refs,
+            w: Gewichtsmatrix::Int8(d.0),
+            in_features: zwischen,
+            w_shifts: d.1,
+            act_frac_bits: down_in_frac,
+            aus: Ausgangsskala::JeZeile(acc_mlp),
+        }])
+        .pop()
+        .expect("ein Auftrag");
+        let mut gu = gu.into_iter();
+        let (gate, up) = (gu.next().expect("gate"), gu.next().expect("up"));
+        aus.into_iter()
+            .zip(gate)
+            .zip(up)
+            .zip(hs_)
+            .map(|(((a, gate), up), h)| (a, Mlpspur { gate, up, h }))
+            .collect::<Vec<_>>()
+    };
+    // Je Position und gewaehltem Experten: Ausgabe und Spur, sobald gerechnet.
+    type Expertenergebnis = Option<(Vec<i16>, Mlpspur)>;
+    let nummern: Vec<u16> = je_experte.keys().copied().collect();
+    halde_fuellen(halde, &nummern, experten, moe, hs, is, form);
+    let mut ausgaben: Vec<Vec<Expertenergebnis>> = routen.iter().map(|(_, r)| (0..r.experten.len()).map(|_| None).collect()).collect();
+    for (e, liste) in &je_experte {
+        let (gw, gs, uw, us, dw, ds) = experte_aus_halde(halde, *e, &experten[e], moe, hs, is, form);
+        let ein: Vec<&[i16]> = liste.iter().map(|&(p, _)| xs[p].as_slice()).collect();
+        let erg = mlp_stapel(&ein, (gw, gs), (uw, us), (dw, ds), is, mv.gate_frac, mv.up_frac, mv.down_in_frac);
+        for (&(p, k), a) in liste.iter().zip(erg) {
+            ausgaben[p][k] = Some(a);
+        }
+    }
+    // Der geteilte Experte fuer alle Positionen auf einmal.
+    let geteilt_alle: Option<Vec<(Vec<i16>, Mlpspur)>> = geteilt_gew.map(|(ge, w)| {
+        let ein: Vec<&[i16]> = xs.iter().map(Vec::as_slice).collect();
+        mlp_stapel(&ein, (&w[0].0, &w[0].1), (&w[1].0, &w[1].1), (&w[2].0, &w[2].1), ge.zwischen, ge.gate_frac, ge.up_frac, ge.down_in_frac)
+    });
+    let mut geteilt_iter = geteilt_alle.map(|v| v.into_iter());
+    let mut aus = Vec::with_capacity(n);
+    for (p, (logits, routing)) in routen.drain(..).enumerate() {
+        let (ausg, teile): (Vec<Vec<i16>>, Vec<Mlpspur>) = ausgaben[p].iter_mut().map(|a| a.take().expect("jeder Experte gerechnet")).unzip();
+        let block = mische_experten(&ausg, &routing.gewichte, cfg.prob_frac_bits);
+        let (block, geteilt_teil) = match (geteilt_gew, geteilt_iter.as_mut()) {
+            (Some((ge, w)), Some(it)) => {
+                let (g_aus, sp) = it.next().expect("eine Ausgabe je Position");
+                let tor_roh = integer_llm_kernels::linear::linear_w8a16(&xs[p], &w[3].0, hs, &w[3].1, mv.act_frac, ge.tor_frac)[0];
+                let s = integer_llm_kernels::integer_math::torfaktor(
+                    tor_roh, ge.tor_frac, &m.sigmoid_lut, m.sigmoid_versatz, m.sigmoid_ein_frac, m.sigmoid_aus_frac,
+                );
+                let summe: Vec<i16> = block
+                    .iter()
+                    .zip(&g_aus)
+                    .map(|(&g, &x)| {
+                        let beitrag = integer_llm_kernels::fixed_point::rshift_round_i64(i64::from(x) * s, m.sigmoid_aus_frac);
+                        integer_llm_kernels::fixed_point::clamp_i16_from_i64(i64::from(g) + beitrag)
+                    })
+                    .collect();
+                (summe, Some(Geteiltteil { spur: sp, ausgabe: g_aus, faktor: s }))
+            }
+            _ => (block, None),
+        };
+        aus.push((
+            block,
+            Gemischteil { experten: routing.experten, gewichte: routing.gewichte, ausgaben: ausg, teile, logits, geteilt: geteilt_teil },
+        ));
+    }
+    aus
+}
+
+/// **Der Gemischblock einer Position, rueckwaerts**: aus dem Gradienten der
+/// Blocksumme (`g_block`, auf dem Bus `m_vorgaben.aus_frac`) und der Spur
+/// ([`gemischblock_vorwaerts`]) der Gradient nach dem Eingang des Gemischs (auf
+/// `m_vorgaben.act_frac`); Router-, Experten- und Gradienten des geteilten
+/// Experten werden in die Sammler addiert.
+///
+/// ⚑ **Herausgeloest aus `gemisch_rueckwaerts` (2026-12-18)**, aus demselben
+/// Grund wie [`gemischblock_vorwaerts`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemischblock_rueckwaerts(
+    m: &IntegerModel,
+    moe: &crate::model::MoeLayer,
+    experten: &std::collections::BTreeMap<u16, [Vec<Master>; 3]>,
+    halde: &mut Expertenhalde,
+    form: Formregel,
+    g_block: &[i32],
+    x: &[i16],
+    teil: &Gemischteil,
+    router_gewicht: (&[i8], &[u8]),
+    geteilt_gew: Option<&(&crate::model::GeteilterExperte, [Quantisiert; 4])>,
+    acc_mlp: &[u8],
+    m_vorgaben: integer_llm_kernels::trainingsschritt::Mlpvorgaben,
+    gv: integer_llm_kernels::trainingsschritt::Gemischvorgaben,
+    tab: Ebenentabellen<'_>,
+    g_router: &mut [i64],
+    g_experten: &mut std::collections::BTreeMap<u16, [Vec<i64>; 3]>,
+    g_geteilt: &mut Option<[Vec<i64>; 4]>,
+) -> Vec<i32> {
+    use integer_llm_kernels::trainingsschritt::{begrenze, gradienten_des_gemisches, Expertengewichte};
+    let hs = m.hidden_size;
+    let is = moe.experts[0].gate_proj.shape[0];
+    let m_bus = m_vorgaben.aus_frac;
+    let (rw, rs) = router_gewicht;
+    for i in &teil.experten {
+        let _ = experte_aus_halde(halde, *i, &experten[i], moe, hs, is, form);
+    }
+    let ew: Vec<Expertengewichte<'_>> = teil
+        .experten
+        .iter()
+        .map(|i| &halde[i])
+        .map(|(g, gs, u, us, d, ds)| Expertengewichte {
+            gate: g,
+            gate_skalen: gs,
+            up: u,
+            up_skalen: us,
+            down: d,
+            down_skalen: ds,
+        })
+        .collect();
+
+    // Zweite Residualaddition: beide Zweige bekommen `g_y`, der
+    // Block auf seinem Bus.
+    let gr = gradienten_des_gemisches(
+        g_block,
+        x,
+        &teil.experten,
+        &teil.gewichte,
+        &teil.ausgaben,
+        &teil.teile,
+        &ew,
+        rw,
+        rs,
+        tab.silu,
+        tab.silu_grad,
+        m_vorgaben,
+        gv,
+    );
+    for (z, p) in g_router.iter_mut().zip(gr.router.iter()) {
+        *z = z.saturating_add(i64::from(*p));
+    }
+    // ⚑ **Der geteilte Experte rueckwaerts.** `block = gemischt +
+    //   geteilt · s`: Der Gemischanteil bekommt `g` unveraendert (oben),
+    //   das MLP `g · s`, das Tor `Σ g · geteilt · s · (1 − s)` als eine
+    //   Zahl, die durch seine eine Zeile laeuft. Die Eingangsgradienten
+    //   addieren sich, alle auf `act_frac`.
+    let mut eingang_mlp: Vec<i64> = gr.eingang.iter().map(|x| i64::from(*x)).collect();
+    if let (Some((ge, w)), Some(gt), Some(gsum)) = (geteilt_gew, &teil.geteilt, g_geteilt.as_mut()) {
+        let (g_mlp, g_tor) = torzweig_rueckwaerts(g_block, &gt.ausgabe, gt.faktor, m.sigmoid_aus_frac, acc_mlp);
+        let mv = integer_llm_kernels::trainingsschritt::Mlpvorgaben {
+            intermediate_size: ge.zwischen,
+            gate_frac: ge.gate_frac,
+            up_frac: ge.up_frac,
+            down_in_frac: ge.down_in_frac,
+            ..m_vorgaben
+        };
+        let mg = integer_llm_kernels::trainingsschritt::gradienten_des_mlp_aus_gradient(
+            &g_mlp, x, &gt.spur,
+            &w[0].0, &w[0].1, &w[1].0, &w[1].1, &w[2].0, &w[2].1,
+            tab.silu, tab.silu_grad, Default::default(), mv,
+        );
+        for (ziel, quelle) in gsum.iter_mut().take(3).zip([&mg.gate, &mg.up, &mg.down]) {
+            for (z, p) in ziel.iter_mut().zip(quelle.iter()) {
+                *z = z.saturating_add(i64::from(*p));
+            }
+        }
+        let gx_tor = integer_llm_kernels::backward::linear_backward_summierend(
+            &[g_tor], x, &w[3].0, hs, &w[3].1, m_bus, m_vorgaben.act_frac, &mut gsum[3],
+        );
+        for ((z, a), b) in eingang_mlp.iter_mut().zip(&mg.eingang).zip(&gx_tor) {
+            *z += i64::from(*a) + i64::from(*b);
+        }
+    }
+    let eingang_mlp: Vec<i32> = eingang_mlp.into_iter().map(begrenze).collect();
+    for (i, mg) in &gr.experten {
+        let ziel = g_experten
+            .entry(*i)
+            .or_insert_with(|| [vec![0i64; hs * is], vec![0i64; hs * is], vec![0i64; hs * is]]);
+        for (z, p) in ziel[0].iter_mut().zip(mg.gate.iter()) {
+            *z = z.saturating_add(i64::from(*p));
+        }
+        for (z, p) in ziel[1].iter_mut().zip(mg.up.iter()) {
+            *z = z.saturating_add(i64::from(*p));
+        }
+        for (z, p) in ziel[2].iter_mut().zip(mg.down.iter()) {
+            *z = z.saturating_add(i64::from(*p));
+        }
+    }
+    eingang_mlp
+}
+
+/// **Die Zustaende vor dem Gemisch der letzten Ebene**, je Folge und Position
+/// (bis zur vorletzten Position, deren Nachfolger das Ziel ist), mit der
+/// Inferenz gerechnet. Fuer [`vierstrom_letztes_gemisch_lernen`].
+/// **Ein grosses genulltes Feld fuer Gradientensummen**, fuer grosse Seiten
+/// angemeldet (2026-12-18). Ein Schritt belegt rund 20 GB solcher Summen frisch;
+/// beim ersten Schreiben (die Karte laedt sie herunter) kostete jede 4-KB-Seite
+/// einen Seitenfehler. Mit `MADV_HUGEPAGE` (die Maschine stellt grosse Seiten
+/// auf Anfrage bereit) sind es 512mal weniger. Aendert keine Zahl: Das Feld ist
+/// genullt wie `vec![0; n]`.
+fn nullfeld_gross(n: usize) -> Vec<i64> {
+    let v = vec![0i64; n];
+    #[cfg(target_os = "linux")]
+    {
+        let bytes = n * std::mem::size_of::<i64>();
+        if bytes >= (4 << 20) {
+            let anfang = v.as_ptr() as usize;
+            let seite = 4096usize;
+            let von = anfang.div_ceil(seite) * seite;
+            let bis = (anfang + bytes) / seite * seite;
+            if bis > von {
+                // SAFETY: Der Bereich liegt ganz im eigenen, belegten Feld; ein
+                // Hinweis an den Kern, kein Zugriff. Ein Fehler laesst alles beim
+                // Alten.
+                unsafe {
+                    libc::madvise(von as *mut libc::c_void, bis - von, libc::MADV_HUGEPAGE);
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Ein Stueck fuer [`mlp_rueckwaerts_stapel`]: Gradient nach der Ausgabe,
+/// Eingang und Spur des MLP an einer Position.
+type Mlpstueck<'a> = (&'a [i32], &'a [i16], &'a integer_llm_kernels::mlp::Mlpspur);
+
+/// **Der Rueckweg eines MLP fuer einen Stapel Positionen, die Matrizen auf der
+/// Karte** (2026-12-18): dieselben Zahlen wie
+/// `trainingsschritt::gradienten_des_mlp_aus_gradient` je Position (ohne
+/// Drehung): `down` rueckwaerts (Karte), die SiLU-Ableitung elementweise
+/// (CPU), `gate` und `up` rueckwaerts (Karte), `dx = begrenze(gx_gate +
+/// gx_up)`. Die Gewichtsgradienten kommen je Produkt begrenzt in
+/// `summen[0..3]` (gate, up, down), wie die Aufrufer die je Position
+/// begrenzten Gradienten addieren.
+#[allow(clippy::too_many_arguments)]
+fn mlp_rueckwaerts_stapel(
+    karte: usize,
+    stuecke: &[Mlpstueck<'_>],
+    gew: [(&[i8], &[u8]); 3],
+    v: integer_llm_kernels::trainingsschritt::Mlpvorgaben,
+    silu_lut: &[i16],
+    grad_lut: &[i16],
+    summen: &mut [Vec<i64>],
+    summen_neu: bool,
+) -> Result<Vec<Vec<i32>>, String> {
+    use integer_llm_kernels::backward::{silu_backward, silu_grad_frac};
+    use integer_llm_kernels::fixed_point::{rescale, rescale_i64};
+    use integer_llm_kernels::integer_math::silu_nachschlagen;
+    use integer_llm_kernels::ressourcen::beschleunigt::rueckweg::matrix_rueckwaerts;
+    use integer_llm_kernels::trainingsschritt::begrenze;
+    let (hs, is) = (v.hidden_size, v.intermediate_size);
+    let n = stuecke.len();
+    let mut g = Vec::with_capacity(n * hs);
+    let mut h = Vec::with_capacity(n * is);
+    for (gg, _, sp) in stuecke {
+        g.extend_from_slice(gg);
+        h.extend_from_slice(&sp.h);
+    }
+    let g_h = matrix_rueckwaerts(karte, gew[2].0, gew[2].1, hs, is, &g, &h, v.aus_frac, v.down_in_frac, true, summen_neu, &mut summen[2])?;
+    let mut g_gate_alle = Vec::with_capacity(n * is);
+    let mut g_up_alle = Vec::with_capacity(n * is);
+    let mut x_alle = Vec::with_capacity(n * hs);
+    for (k, (_, x, sp)) in stuecke.iter().enumerate() {
+        let mut g_aktiv = Vec::with_capacity(is);
+        for ((gh, gate_i), up_i) in g_h[k * is..(k + 1) * is].iter().zip(&sp.gate).zip(&sp.up) {
+            let dom = rescale(i32::from(*gate_i), v.gate_frac, v.silu_in_frac);
+            let aktiv = silu_nachschlagen(dom, silu_lut, v.silu_lut_offset, v.silu_in_frac, v.silu_out_frac);
+            let gh = i64::from(*gh);
+            g_aktiv.push(begrenze(rescale_i64(gh * i64::from(*up_i), v.down_in_frac + v.up_frac, v.down_in_frac)));
+            g_up_alle.push(begrenze(rescale_i64(gh * aktiv, v.down_in_frac + v.silu_out_frac, v.down_in_frac)));
+        }
+        g_gate_alle.extend(silu_backward(
+            &g_aktiv,
+            &sp.gate,
+            grad_lut,
+            v.gate_frac,
+            v.silu_in_frac,
+            v.silu_lut_offset,
+            silu_grad_frac(v.silu_in_frac, v.silu_out_frac),
+            v.down_in_frac,
+            v.down_in_frac,
+        ));
+        x_alle.extend_from_slice(x);
+    }
+    let gx_gate = matrix_rueckwaerts(karte, gew[0].0, gew[0].1, is, hs, &g_gate_alle, &x_alle, v.down_in_frac, v.act_frac, true, summen_neu, &mut summen[0])?;
+    let gx_up = matrix_rueckwaerts(karte, gew[1].0, gew[1].1, is, hs, &g_up_alle, &x_alle, v.down_in_frac, v.act_frac, true, summen_neu, &mut summen[1])?;
+    Ok((0..n)
+        .map(|k| (0..hs).map(|j| begrenze(i64::from(gx_gate[k * hs + j]) + i64::from(gx_up[k * hs + j]))).collect())
+        .collect())
+}
+
+/// **Der Rueckweg des Gemischblocks fuer alle Positionen einer Folge**, die
+/// Matrizen der Experten und des geteilten Experten je Experte gebuendelt
+/// auf der Karte (2026-12-18). Dieselben Zahlen wie
+/// [`gemischblock_rueckwaerts`] je Position (Probe: gleicher Abdruck in
+/// `vierstrom_training --karte-rueckwaerts`): `moe_backward` je Position,
+/// je Experte alle Positionen, die ihn waehlen, durch
+/// [`mlp_rueckwaerts_stapel`], dann je Position die Summe der Experten in
+/// Auswahlreihenfolge (saettigend in int32) und der Router auf der CPU.
+/// `Ok(None)`, wenn die Karte nicht rechnet (geprueft vor jeder Summe); der
+/// Aufrufer rechnet dann je Position auf der CPU. `Err` heisst: Die Karte fiel
+/// mitten im Rueckweg aus, die Summen sind halb; der Lauf bricht ab.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemischbloecke_rueckwaerts_stapel(
+    m: &IntegerModel,
+    moe: &crate::model::MoeLayer,
+    experten: &std::collections::BTreeMap<u16, [Vec<Master>; 3]>,
+    halde: &mut Expertenhalde,
+    form: Formregel,
+    g_bloecke: &[Vec<i32>],
+    xs: &[Vec<i16>],
+    teile: &[Gemischteil],
+    router_gewicht: (&[i8], &[u8]),
+    geteilt_gew: Option<&(&crate::model::GeteilterExperte, [Quantisiert; 4])>,
+    acc_mlp: &[u8],
+    m_vorgaben: integer_llm_kernels::trainingsschritt::Mlpvorgaben,
+    gv: integer_llm_kernels::trainingsschritt::Gemischvorgaben,
+    tab: Ebenentabellen<'_>,
+    g_router: &mut [i64],
+    g_experten: &mut std::collections::BTreeMap<u16, [Vec<i64>; 3]>,
+    g_geteilt: &mut Option<[Vec<i64>; 4]>,
+    karte: usize,
+) -> Result<Option<Vec<Vec<i32>>>, String> {
+    use integer_llm_kernels::ressourcen::beschleunigt::rueckweg::matrix_rueckwaerts;
+    use integer_llm_kernels::trainingsschritt::begrenze;
+    let hs = m.hidden_size;
+    let is = moe.experts[0].gate_proj.shape[0];
+    let n = g_bloecke.len();
+    // Rechnet die Karte? Eine winzige Probe, bevor irgendeine Summe waechst;
+    // ohne Karte `Ok(None)` (dann rechnet der Aufrufer auf der CPU).
+    let mut probe = [0i64; 1];
+    if matrix_rueckwaerts(karte, &[1], &[0], 1, 1, &[1], &[1], 0, 0, true, false, &mut probe).is_err() {
+        return Ok(None);
+    }
+    let gemische: Vec<_> = (0..n)
+        .map(|p| {
+            integer_llm_kernels::backward::moe_backward(
+                &g_bloecke[p],
+                &teile[p].experten,
+                &teile[p].gewichte,
+                &teile[p].ausgaben,
+                gv.anzahl_experten,
+                gv.gewicht_frac,
+                m_vorgaben.aus_frac,
+                gv.logit_zusatz_bits,
+            )
+        })
+        .collect();
+    let mut je_experte: std::collections::BTreeMap<u16, Vec<(usize, usize)>> = std::collections::BTreeMap::new();
+    for (p, t) in teile.iter().enumerate() {
+        for (k, e) in t.experten.iter().enumerate() {
+            je_experte.entry(*e).or_default().push((p, k));
+        }
+    }
+    let mut eingang_je: Vec<Vec<Vec<i32>>> = teile.iter().map(|t| vec![Vec::new(); t.experten.len()]).collect();
+    // ⚑ **Alle bereiten Karten** (2026-12-18): die Experten reihum auf die
+    //   Karten, je Karte ein Faden. Die Summen eines Experten gehoeren nur ihm,
+    //   zusammengefuehrt wird danach in fester Reihenfolge; dieselben Zahlen bei
+    //   einer wie bei acht Karten. Eine weitere Karte rechnet ohne Einstellung
+    //   mit (`beschleunigt::rueckweg::bereite_karten`).
+    let nummern: Vec<u16> = je_experte.keys().copied().collect();
+    halde_fuellen(halde, &nummern, experten, moe, hs, is, form);
+    let n_karten = integer_llm_kernels::ressourcen::beschleunigt::rueckweg::bereite_karten().max(1);
+    // Je Karte: (Experte, seine Summen, ob sie neu sind).
+    type Kartenauftrag = (u16, [Vec<i64>; 3], bool);
+    let mut verteilt: Vec<Vec<Kartenauftrag>> = (0..n_karten).map(|_| Vec::new()).collect();
+    for (idx, e) in nummern.iter().enumerate() {
+        // Neu (null), wenn es den Experten in den Summen noch nicht gab.
+        let (summe, neu) = match g_experten.remove(e) {
+            Some(alt) => (alt, false),
+            None => ([nullfeld_gross(hs * is), nullfeld_gross(hs * is), nullfeld_gross(hs * is)], true),
+        };
+        verteilt[idx % n_karten].push((*e, summe, neu));
+    }
+    let halde_ref = &*halde;
+    let (gemische_ref, je_experte_ref) = (&gemische, &je_experte);
+    // Je Karte: (Experte, seine Summen, je Position der Gradient nach dem Eingang).
+    type Kartenteil = Result<Vec<(u16, [Vec<i64>; 3], Vec<Vec<i32>>)>, String>;
+    let ergebnisse: Vec<Kartenteil> = std::thread::scope(|bereich| {
+        let griffe: Vec<_> = verteilt
+            .into_iter()
+            .enumerate()
+            .map(|(kk, meine)| {
+                bereich.spawn(move || -> Kartenteil {
+                    let mut aus = Vec::with_capacity(meine.len());
+                    for (e, mut summe, neu) in meine {
+                        let (gw, gs, uw, us, dw, ds) = &halde_ref[&e];
+                        let liste = &je_experte_ref[&e];
+                        let stuecke: Vec<Mlpstueck<'_>> =
+                            liste.iter().map(|&(p, k)| (&gemische_ref[p].je_ausgabe[k][..], &xs[p][..], &teile[p].teile[k])).collect();
+                        let ein = mlp_rueckwaerts_stapel(karte + kk, &stuecke, [(gw, gs), (uw, us), (dw, ds)], m_vorgaben, tab.silu, tab.silu_grad, &mut summe[..], neu)?;
+                        aus.push((e, summe, ein));
+                    }
+                    Ok(aus)
+                })
+            })
+            .collect();
+        griffe.into_iter().map(|g| g.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+    });
+    for teil in ergebnisse {
+        for (e, summe, ein) in teil? {
+            for (&(p, k), v) in je_experte[&e].iter().zip(ein) {
+                eingang_je[p][k] = v;
+            }
+            g_experten.insert(e, summe);
+        }
+    }
+    let (rw, rs) = router_gewicht;
+    // Der Router fuer alle Positionen als ein Stapel auf der Karte: je Position
+    // `linear_backward`, dessen Gewichtsgradient je Wert begrenzt wird
+    // (`nach_grad`), also die begrenzte Variante des Kerns; dieselben Zahlen.
+    let n_exp = rs.len();
+    let g_logits: Vec<i32> = gemische.iter().flat_map(|g| g.logits.iter().copied()).collect();
+    let x_alle: Vec<i16> = xs.iter().flat_map(|x| x.iter().copied()).collect();
+    let gx_router = matrix_rueckwaerts(
+        karte, rw, rs, n_exp, hs, &g_logits, &x_alle, m_vorgaben.aus_frac + gv.logit_zusatz_bits, m_vorgaben.act_frac, true, false, g_router,
+    )?;
+    let mut aus: Vec<Vec<i64>> = Vec::with_capacity(n);
+    for p in 0..n {
+        let mut eingang = vec![0i32; hs];
+        for v in &eingang_je[p] {
+            for (z, t) in eingang.iter_mut().zip(v) {
+                *z = z.saturating_add(*t);
+            }
+        }
+        for (z, t) in eingang.iter_mut().zip(&gx_router[p * hs..(p + 1) * hs]) {
+            *z = z.saturating_add(*t);
+        }
+        aus.push(eingang.into_iter().map(i64::from).collect());
+    }
+    if let (Some((ge, w)), Some(gsum)) = (geteilt_gew, g_geteilt.as_mut()) {
+        let mut g_mlps = Vec::with_capacity(n);
+        let mut g_tore = Vec::with_capacity(n);
+        for p in 0..n {
+            let gt = teile[p].geteilt.as_ref().ok_or("geteilter Experte ohne Spur")?;
+            let (g_mlp, g_tor) = torzweig_rueckwaerts(&g_bloecke[p], &gt.ausgabe, gt.faktor, m.sigmoid_aus_frac, acc_mlp);
+            g_mlps.push(g_mlp);
+            g_tore.push(g_tor);
+        }
+        let mv = integer_llm_kernels::trainingsschritt::Mlpvorgaben {
+            intermediate_size: ge.zwischen,
+            gate_frac: ge.gate_frac,
+            up_frac: ge.up_frac,
+            down_in_frac: ge.down_in_frac,
+            ..m_vorgaben
+        };
+        let stuecke: Vec<Mlpstueck<'_>> = (0..n)
+            .map(|p| (&g_mlps[p][..], &xs[p][..], &teile[p].geteilt.as_ref().expect("oben geprueft").spur))
+            .collect();
+        let (drei, tor) = gsum.split_at_mut(3);
+        let mg = mlp_rueckwaerts_stapel(
+            karte,
+            &stuecke,
+            [(&w[0].0, &w[0].1), (&w[1].0, &w[1].1), (&w[2].0, &w[2].1)],
+            mv,
+            tab.silu,
+            tab.silu_grad,
+            drei,
+            false,
+        )?;
+        for p in 0..n {
+            let gx_tor = integer_llm_kernels::backward::linear_backward_summierend(
+                &[g_tore[p]],
+                &xs[p],
+                &w[3].0,
+                hs,
+                &w[3].1,
+                m_vorgaben.aus_frac,
+                m_vorgaben.act_frac,
+                &mut tor[0],
+            );
+            for ((z, a), b) in aus[p].iter_mut().zip(&mg[p]).zip(&gx_tor) {
+                *z += i64::from(*a) + i64::from(*b);
+            }
+        }
+    }
+    Ok(Some(aus.into_iter().map(|v| v.into_iter().map(begrenze).collect()).collect()))
+}
+
+/// Ob der Rueckweg des Gemischblocks auf der Karte rechnet (Werkzeug
+/// `vierstrom_training --karte-rueckwaerts`), und auf welcher.
+static KARTE_RUECKWAERTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Schaltet den Rueckweg des Gemischblocks auf der Karte ein oder aus (Stufe
+/// V2; ohne Karte rechnet weiter die CPU, dieselben Zahlen).
+pub fn karte_rueckwaerts_setzen(an: bool) {
+    KARTE_RUECKWAERTS.store(an, std::sync::atomic::Ordering::Relaxed);
+    // Dazu die Projektionen in den Rueckwegen der Mischer.
+    integer_llm_kernels::ressourcen::beschleunigt::rueckweg::setzen(an);
+}
+
+pub fn vierstrom_mitten(m: &IntegerModel, folgen: &[Vec<usize>]) -> Vec<Vec<Vec<i16>>> {
+    folgen
+        .iter()
+        .map(|folge| {
+            // ⚑ Auf den Karten, wenn es geht (gebuendelter Vorlauf mit Abgriff,
+            //   dieselben Zahlen); sonst Token fuer Token auf der CPU.
+            if let Some(mitten) = m.vierstrom_mitten_auf_karten(folge) {
+                return mitten;
+            }
+            let mut cache = crate::kv_cache::KVCache::new(m.num_layers, m.num_kv_heads);
+            (0..folge.len().saturating_sub(1)).map(|pos| m.vierstrom_bis_zum_letzten_gemisch(folge[pos], pos, &mut cache)).collect()
+        })
+        .collect()
+}
+
+/// Je Folge und Position ein Zustand (eine Zeile `i16` je Position).
+pub type Folgenzustaende = Vec<Vec<Vec<i16>>>;
+
+/// **Die Eingaenge der letzten Ebene und die Zustaende vor ihrem Gemisch**, je
+/// Folge und Position (Stufe V1b); Karte, wo es geht, sonst CPU.
+pub fn vierstrom_abgriffe(m: &IntegerModel, folgen: &[Vec<usize>]) -> (Folgenzustaende, Folgenzustaende) {
+    folgen
+        .iter()
+        .map(|folge| {
+            if let Some(ab) = m.vierstrom_abgriff_auf_karten(folge) {
+                return ab;
+            }
+            let mut cache = crate::kv_cache::KVCache::new(m.num_layers, m.num_kv_heads);
+            (0..folge.len().saturating_sub(1)).map(|pos| m.vierstrom_eingang_und_mitte(folge[pos], pos, &mut cache)).unzip()
+        })
+        .unzip()
+}
+
+/// Wie [`vierstrom_abgriffe`], der Eingang aber an der Ebene `von` (Stufe V2).
+pub fn vierstrom_abgriffe_ab(m: &IntegerModel, folgen: &[Vec<usize>], von: usize) -> (Folgenzustaende, Folgenzustaende) {
+    folgen
+        .iter()
+        .map(|folge| {
+            if let Some(ab) = m.vierstrom_abgriff_ab(folge, von) {
+                return ab;
+            }
+            let mut cache = crate::kv_cache::KVCache::new(m.num_layers, m.num_kv_heads);
+            (0..folge.len().saturating_sub(1)).map(|pos| m.vierstrom_eingang_ab(folge[pos], pos, &mut cache, von)).unzip()
+        })
+        .unzip()
+}
+
+/// Was der Vorwaertsweg einer Ebene fuer den Rueckweg festhaelt (Stufe V2).
+struct Vierstromspur {
+    haelfte: Mischerhaelfte,
+    ein2s: Vec<Vec<i16>>,
+    t2s: Vec<Vec<i64>>,
+    spur2: Vec<crate::model::vierstrom::Torblockspur>,
+    bloecke: Vec<Vec<i16>>,
+    teile: Vec<Gemischteil>,
+}
+
+enum Mischspur {
+    Achtsamkeit(std::sync::Arc<Vec<(Vec<i8>, Vec<u8>)>>, Box<integer_llm_kernels::trainingsschritt::Aufmerksamkeitsspur>),
+    Zustand(std::sync::Arc<crate::model::Zustandsschicht>, Box<crate::model::Zustandsspur>),
+}
+
+fn achtsamkeitsgewichte<'a>(
+    a: &'a [(Vec<i8>, Vec<u8>)],
+    ebene: &'a crate::model::TransformerLayer,
+) -> integer_llm_kernels::trainingsschritt::Aufmerksamkeitsgewichte<'a> {
+    integer_llm_kernels::trainingsschritt::Aufmerksamkeitsgewichte {
+        q: &a[0].0,
+        q_skalen: &a[0].1,
+        k: &a[1].0,
+        k_skalen: &a[1].1,
+        v: &a[2].0,
+        v_skalen: &a[2].1,
+        o: &a[3].0,
+        o_skalen: &a[3].1,
+        drehung: crate::trainingsschleife::achtsamkeitsdrehungen(ebene),
+    }
+}
+
+/// Die Bruchbits der Gradienten im Vierstromweg (nach dem reellen Wert).
+///
+/// 📌 **24 statt 16** (2026-12-18): Der Gradient nach dem Eingang eines
+/// Mischers ist klein; auf 14 Bit (`act_frac`) war er am Zustandsmischer fast
+/// ueberall 0 oder 1 (Probe `mischerhaelfte_gegen_differenzen`). Er kommt jetzt
+/// direkt auf dieser Skala, und auch der Strom zwischen den Ebenen traegt sie.
+/// Ein reeller Gradient bis 128 passt in `i32`.
+pub const VIERSTROM_G_FRAC: u8 = 24;
+
+/// Was die Mischerhaelfte einer Ebene (`x → x_mitte`) fuer den Rueckweg
+/// festhaelt.
+struct Mischerhaelfte {
+    t1s: Vec<Vec<i64>>,
+    spur1: Vec<crate::model::vierstrom::Torblockspur>,
+    eins: Vec<Vec<i16>>,
+    y: Vec<Vec<i16>>,
+    mischspur: Mischspur,
+}
+
+/// **Die Mischerhaelfte einer Ebene vorwaerts**, ueber eine Folge: Torblock vor
+/// dem Mischer, Mischer (Aufmerksamkeit oder Zustand, aus den Mastern, Ausgang
+/// auf den Skalen des Mischers), Einspeisen. Gibt die Spur und `x_mitte` je
+/// Position.
+/// Die aus den Mastern umgerechneten Gewichte eines Mischers, einmal je Ebene
+/// und Gruppe (📌 je Folge neu umgerechnet war ein guter Teil von „Mischer
+/// vorwaerts“).
+enum Mischergewichte {
+    Achtsamkeit(std::sync::Arc<Vec<(Vec<i8>, Vec<u8>)>>),
+    Zustand(std::sync::Arc<crate::model::Zustandsschicht>),
+}
+
+fn mischergewichte(m: &IntegerModel, e: usize, mischer: &Mischerstand, form: Formregel) -> Result<Mischergewichte, Shardfehler> {
+    let ebene = &m.layers[e];
+    let hs = m.hidden_size;
+    match (mischer, &ebene.mischer) {
+        (Mischerstand::Achtsamkeit(a), crate::model::Mischer::Achtsamkeit(_)) => {
+            let a_breiten = [hs, hs, hs, m.num_heads * m.head_dim];
+            let umg: Vec<(Vec<i8>, Vec<u8>)> = (0..4)
+                .map(|n| gewicht_wie_quelle(achtsamkeitstensor(ebene, n), &a[n], a_breiten[n], form.fuer(achtsamkeitstensor(ebene, n))))
+                .collect();
+            Ok(Mischergewichte::Achtsamkeit(std::sync::Arc::new(umg)))
+        }
+        (Mischerstand::Zustand(z), crate::model::Mischer::Zustand(zs)) => {
+            Ok(Mischergewichte::Zustand(std::sync::Arc::new(zustandsschicht_aus_mastern(zs, z, form))))
+        }
+        _ => Err(Shardfehler::ArtPasstNicht { ebene: e }),
+    }
+}
+
+fn mischerhaelfte_vorwaerts(
+    m: &IntegerModel,
+    e: usize,
+    x: &[Vec<i16>],
+    mischer: &Mischerstand,
+    form: Formregel,
+    a_vorgaben: integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben,
+) -> Result<(Mischerhaelfte, Vec<Vec<i16>>), Shardfehler> {
+    let gewichte = mischergewichte(m, e, mischer, form)?;
+    mischerhaelfte_vorwaerts_mit(m, e, x, &gewichte, a_vorgaben)
+}
+
+/// Wie [`mischerhaelfte_vorwaerts`], mit schon umgerechneten Gewichten; die
+/// Torbloecke aller Positionen als ein Stapel.
+fn mischerhaelfte_vorwaerts_mit(
+    m: &IntegerModel,
+    e: usize,
+    x: &[Vec<i16>],
+    gewichte: &Mischergewichte,
+    a_vorgaben: integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben,
+) -> Result<(Mischerhaelfte, Vec<Vec<i16>>), Shardfehler> {
+    let vs = m.vierstrom.as_deref().ok_or(Shardfehler::ArtPasstNicht { ebene: e })?;
+    let (ebene, ve) = (&m.layers[e], &vs.ebenen[e]);
+    let t_frac = m.sigmoid_aus_frac - 1;
+    let n_pos = x.len();
+    let (mut eins, mut t1s, mut spur1) = (Vec::with_capacity(n_pos), Vec::with_capacity(n_pos), Vec::with_capacity(n_pos));
+    for (ein, t1, sp) in m.torblock_mit_spur_stapel(&ve.vor_mischer, &x.iter().map(Vec::as_slice).collect::<Vec<_>>()) {
+        eins.push(ein);
+        t1s.push(t1.ok_or(Shardfehler::ArtPasstNicht { ebene: e })?);
+        spur1.push(sp);
+    }
+    let (y, mischspur) = match (gewichte, &ebene.mischer) {
+        (Mischergewichte::Achtsamkeit(umg), crate::model::Mischer::Achtsamkeit(_)) => {
+            let umg = std::sync::Arc::clone(umg);
+            let a_spur = integer_llm_kernels::trainingsschritt::vorwaerts_der_aufmerksamkeit(
+                achtsamkeitsgewichte(&umg, ebene),
+                &eins,
+                vorspannungen_der_ebene(ebene),
+                &m.cos_lut,
+                &m.sin_lut,
+                &m.exp_lut,
+                Some(&ve.mischer_aus_fracs),
+                crate::trainingsschleife::qk_vorgaben_der_ebene(m, e),
+                crate::trainingsschleife::tor_vorgaben(m),
+                a_vorgaben,
+            );
+            (a_spur.y.clone(), Mischspur::Achtsamkeit(umg, Box::new(a_spur)))
+        }
+        (Mischergewichte::Zustand(zsm), crate::model::Mischer::Zustand(_)) => {
+            let zeilen: Vec<&[i16]> = eins.iter().map(Vec::as_slice).collect();
+            let (y, zsp) = m.zustandsschicht_mit_spur(ebene, zsm, &zeilen, &ve.mischer_aus_fracs);
+            (y, Mischspur::Zustand(std::sync::Arc::clone(zsm), Box::new(zsp)))
+        }
+        _ => return Err(Shardfehler::ArtPasstNicht { ebene: e }),
+    };
+    let mitten = (0..n_pos)
+        .map(|p| {
+            integer_llm_kernels::vierstrom::einspeisen(
+                &x[p], &ve.vor_mischer.ein_fracs, &t1s[p], t_frac, &y[p], &ve.mischer_aus_fracs, &ve.vor_gemisch.ein_fracs,
+            )
+        })
+        .collect();
+    Ok((Mischerhaelfte { t1s, spur1, eins, y, mischspur }, mitten))
+}
+
+/// Ergebnis von [`mischerhaelfte_rueckwaerts`]: Gradient nach dem Eingang
+/// (falls verlangt), sein Anteil ueber die Identitaet, Mischergradienten.
+type Mischerrueckweg = (Option<Vec<Vec<i32>>>, Vec<Vec<i32>>, Vec<Vec<i32>>);
+
+/// **Die Mischerhaelfte einer Folge rueckwaerts** (die Gruppe mit einer Folge,
+/// siehe [`mischerhaelften_rueckwaerts`]); die Mischergradienten auf int32
+/// gekappt wie zuvor.
+fn mischerhaelfte_rueckwaerts(
+    m: &IntegerModel,
+    e: usize,
+    h: Mischerhaelfte,
+    dx_mitte: &[Vec<i32>],
+    a_vorgaben: integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben,
+    mit_eingang: bool,
+) -> Mischerrueckweg {
+    let (mut dx, mut rest, mg) = mischerhaelften_rueckwaerts(m, e, vec![h], &[dx_mitte.to_vec()], a_vorgaben, mit_eingang);
+    let mg32 = mg.into_iter().map(|v| v.into_iter().map(integer_llm_kernels::trainingsschritt::begrenze).collect()).collect();
+    (dx.pop().expect("eine Folge"), rest.pop().expect("eine Folge"), mg32)
+}
+
+/// Ergebnis von [`mischerhaelften_rueckwaerts`]: je Folge der Gradient nach dem
+/// Eingang (falls verlangt) und sein Anteil ueber die Identitaet; die
+/// Mischergradienten als exakte Summe ueber die Gruppe.
+type Mischerrueckwege = (Vec<Option<Vec<Vec<i32>>>>, Vec<Vec<Vec<i32>>>, Vec<Vec<i64>>);
+
+/// **Die Mischerhaelften einer Gruppe von Folgen rueckwaerts**: aus `dx_mitte`
+/// je Folge (auf [`VIERSTROM_G_FRAC`]) die Gradienten des Mischers (Summe ueber
+/// die Gruppe) und, mit `mit_eingang`, je Folge den nach dem Eingang der Ebene:
+///
+/// `dx = einspeisen_rueckwaerts(dx_mitte).dx + torblock_rueckwaerts(vor_mischer,
+/// dEin = Mischer_rueckwaerts(d_aus) auf G_FRAC, dt = einspeisen_rueckwaerts(...).dt)`.
+///
+/// Beide Mischerarten rechnen die Gruppe auf einmal
+/// (`zustandstraining::rueckwaerts_gruppe`,
+/// `trainingsschritt::gradienten_der_aufmerksamkeit_gruppe`: Projektionen ueber
+/// alle Folgen als ein Stapel, der Kern je Folge).
+fn mischerhaelften_rueckwaerts(
+    m: &IntegerModel,
+    e: usize,
+    haelften: Vec<Mischerhaelfte>,
+    dx_mitten: &[Vec<Vec<i32>>],
+    a_vorgaben: integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben,
+    mit_eingang: bool,
+) -> Mischerrueckwege {
+    use integer_llm_kernels::trainingsschritt::begrenze;
+    use integer_llm_kernels::vierstrom_rueckweg::einspeisen_rueckwaerts;
+    const G_FRAC: u8 = VIERSTROM_G_FRAC;
+    let vs = m.vierstrom.as_deref().expect("vorwaerts geprueft");
+    let (ebene, ve) = (&m.layers[e], &vs.ebenen[e]);
+    let t_frac = m.sigmoid_aus_frac - 1;
+    // ⚑ Der Mischer rechnet rueckwaerts auf der Gradientenskala selbst (sein
+    // Bus ist frei, die normierten Schritte haengen nicht an ihm). 📌 Auf
+    // `aus_frac` (18 Bit) lief der Zustandsmischer bei realistisch kleinen
+    // Gradienten innen leer (Probe `mischerhaelfte_gegen_differenzen`).
+    let a_bus = G_FRAC;
+    let a_rueck = integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben { aus_frac: G_FRAC, ..a_vorgaben };
+    let uhr_mischer = std::time::Instant::now();
+    // 1. Einspeisen rueckwaerts je Folge und Position.
+    let mut teile = Vec::with_capacity(haelften.len());
+    let mut mischspuren = Vec::with_capacity(haelften.len());
+    for (h, dx_mitte) in haelften.into_iter().zip(dx_mitten) {
+        let Mischerhaelfte { t1s, spur1, eins, y, mischspur } = h;
+        let n_pos = dx_mitte.len();
+        let (mut g_aus, mut rest, mut dt1s) = (Vec::with_capacity(n_pos), Vec::with_capacity(n_pos), Vec::with_capacity(n_pos));
+        for p in 0..n_pos {
+            let eg1 = einspeisen_rueckwaerts(&dx_mitte[p], &t1s[p], t_frac, &y[p], &ve.mischer_aus_fracs);
+            g_aus.push(eg1.d_aus);
+            rest.push(eg1.dx);
+            dt1s.push(eg1.dt);
+        }
+        teile.push((spur1, eins, g_aus, rest, dt1s));
+        mischspuren.push(mischspur);
+    }
+    // 2. Der Mischer rueckwaerts: Zustand fuer die Gruppe, Aufmerksamkeit je Folge.
+    let ist_zustand = matches!(mischspuren.first(), Some(Mischspur::Zustand(..)));
+    let mischer_eingang: Vec<Vec<Vec<i32>>>;
+    let mischer_gradienten: Vec<Vec<i64>>;
+    if ist_zustand {
+        let mut zsm = None;
+        let mut zspuren = Vec::with_capacity(mischspuren.len());
+        for ms in mischspuren {
+            let Mischspur::Zustand(zs, zsp) = ms else { unreachable!("eine Ebene, eine Art") };
+            zsm.get_or_insert(zs);
+            zspuren.push(zsp);
+        }
+        let zsm = zsm.expect("mindestens eine Folge");
+        let refs: Vec<&crate::model::Zustandsspur> = zspuren.iter().map(|b| &**b).collect();
+        let d_aus: Vec<&[Vec<i32>]> = teile.iter().map(|t| t.2.as_slice()).collect();
+        let (eingaenge, gr) = crate::zustandstraining::rueckwaerts_gruppe(m, ebene, &zsm, &refs, &d_aus, a_bus, ZUSTAND_ABSTAND, G_FRAC);
+        mischer_eingang = eingaenge;
+        mischer_gradienten = vec![gr.in_proj_qkv, gr.in_proj_z, gr.in_proj_b, gr.in_proj_a, gr.out_proj, gr.faltung];
+    } else {
+        // Die Aufmerksamkeit fuer die Gruppe: Projektionen ueber alle
+        // Positionen aller Folgen als ein Stapel, der Kern je Folge. Die
+        // Gewichte sind in allen Spuren dieselben (fortgeschrieben wird erst
+        // nach der Gruppe); genommen werden die der ersten.
+        let mut gewichte = None;
+        let mut a_spuren = Vec::with_capacity(mischspuren.len());
+        for ms in mischspuren {
+            let Mischspur::Achtsamkeit(umg, a_spur) = ms else { unreachable!("eine Ebene, eine Art") };
+            gewichte.get_or_insert(umg);
+            a_spuren.push(a_spur);
+        }
+        let umg = gewichte.expect("mindestens eine Folge");
+        let refs: Vec<&integer_llm_kernels::trainingsschritt::Aufmerksamkeitsspur> = a_spuren.iter().map(|b| &**b).collect();
+        let g_aus: Vec<&[Vec<i32>]> = teile.iter().map(|t| t.2.as_slice()).collect();
+        let eins: Vec<&[Vec<i16>]> = teile.iter().map(|t| t.1.as_slice()).collect();
+        let a_grad = integer_llm_kernels::trainingsschritt::gradienten_der_aufmerksamkeit_gruppe(
+            &g_aus,
+            &eins,
+            &refs,
+            achtsamkeitsgewichte(&umg, ebene),
+            &m.cos_lut,
+            &m.sin_lut,
+            crate::trainingsschleife::qk_vorgaben_der_ebene(m, e),
+            crate::trainingsschleife::tor_vorgaben(m),
+            a_rueck,
+            G_FRAC,
+        );
+        mischer_gradienten = vec![a_grad.q, a_grad.k, a_grad.v, a_grad.o];
+        mischer_eingang = a_grad.eingaenge;
+    }
+    if std::env::var_os("MYL_V2_ZEIT").is_some() {
+        eprintln!(
+            "[V2 Zeit] Ebene {e}: Mischer rueckwaerts ({}) {} ms fuer {} Folgen",
+            if ist_zustand { "Zustand" } else { "Aufmerksamkeit" },
+            uhr_mischer.elapsed().as_millis(),
+            teile.len()
+        );
+    }
+    // 3. Torblock vor dem Mischer je Folge und Position, ueber den Fadenpool
+    //    verteilt (je Position unabhaengig; innen rechnet der Pool dann der
+    //    Reihe nach, siehe `fadenpool::rechnen`).
+    let mut dxs: Vec<Option<Vec<Vec<i32>>>> = Vec::with_capacity(teile.len());
+    if mit_eingang {
+        let flach: Vec<(usize, usize)> = teile.iter().enumerate().flat_map(|(k, t)| (0..t.3.len()).map(move |p| (k, p))).collect();
+        let alle = integer_llm_kernels::fadenpool::verteilen(flach.len(), integer_llm_kernels::fadenpool::faeden(), |i| {
+            let (k, p) = flach[i];
+            let (spur1, _, _, rest, dt1s) = &teile[k];
+            // Der Mischer liefert den Gradienten nach `ein` schon auf G_FRAC.
+            let tb = m.torblock_rueckwaerts(&ve.vor_mischer, &spur1[p], &mischer_eingang[k][p], Some(&dt1s[p]), G_FRAC);
+            rest[p].iter().zip(&tb).map(|(&a, &b)| begrenze(i64::from(a) + i64::from(b))).collect::<Vec<i32>>()
+        });
+        let mut alle = alle.into_iter();
+        for t in &teile {
+            dxs.push(Some(alle.by_ref().take(t.3.len()).collect()));
+        }
+    } else {
+        dxs.resize(teile.len(), None);
+    }
+    let reste = teile.into_iter().map(|(_, _, _, rest, _)| rest).collect();
+    (dxs, reste, mischer_gradienten)
+}
+
+/// **Pruefzugang zur Mischerhaelfte einer Ebene** (Werkzeug
+/// `vierstrom_rueckprobe`): derselbe Vorwaerts- und Rueckweg, den
+/// [`vierstrom_ebenen_lernen`] benutzt, fuer eine Ebene und eine Folge.
+pub struct Mischerhaelftenprobe {
+    e: usize,
+    gew: Shardgewichte,
+    a_vorgaben: integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben,
+}
+
+impl Mischerhaelftenprobe {
+    pub fn neu(m: &IntegerModel, e: usize) -> Result<Self, Shardfehler> {
+        let gew = Shardgewichte::aus_modell(m, e, e + 1)?;
+        let ebene = &m.layers[e];
+        let Feedforward::Moe(moe) = &ebene.ffn else {
+            return Err(Shardfehler::ArtPasstNicht { ebene: e });
+        };
+        let is = moe.experts[0].gate_proj.shape[0];
+        let lr = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let a_vorgaben = vorgaben_der_ebene(m, &ebene.scales, e, is, 0, 1, lr, Gewichtsform::Int8).bloecke().0;
+        Ok(Self { e, gew, a_vorgaben })
+    }
+
+    /// (Bruchbits des Eingangs, Bruchbits von `x_mitte`), je Kanal.
+    pub fn skalen(&self, m: &IntegerModel) -> (Vec<u8>, Vec<u8>) {
+        let vs = m.vierstrom.as_deref().expect("vier Stroeme");
+        (vs.eingang(self.e).to_vec(), vs.ebenen[self.e].vor_gemisch.ein_fracs.clone())
+    }
+
+    fn mischer(&self) -> &Mischerstand {
+        match &self.gew.master[0] {
+            Ebenenstand::Gemisch { mischer, .. } => mischer,
+            _ => unreachable!("neu prueft das Gemisch"),
+        }
+    }
+
+    /// `x_mitte` je Position.
+    pub fn mitten(&self, m: &IntegerModel, eingang: &[Vec<i16>]) -> Result<Vec<Vec<i16>>, Shardfehler> {
+        Ok(mischerhaelfte_vorwaerts(m, self.e, eingang, self.mischer(), self.gew.form, self.a_vorgaben)?.1)
+    }
+
+    /// Aus `dx_mitte` (auf [`VIERSTROM_G_FRAC`]) der Gradient nach dem
+    /// Eingang und sein Anteil ueber die Identitaet des Einspeisens.
+    pub fn gradient(&self, m: &IntegerModel, eingang: &[Vec<i16>], dx_mitte: &[Vec<i32>]) -> Result<[Vec<Vec<i32>>; 2], Shardfehler> {
+        let (h, _) = mischerhaelfte_vorwaerts(m, self.e, eingang, self.mischer(), self.gew.form, self.a_vorgaben)?;
+        let (dx, rest, _) = mischerhaelfte_rueckwaerts(m, self.e, h, dx_mitte, self.a_vorgaben, true);
+        Ok([dx.expect("verlangt"), rest])
+    }
+}
+
+/// **Stufe V2: mehrere Ebenen der Bauart mit vier Stroemen lernen**, die
+/// Ebenen `gew.von` bis zur letzten, je Mischer (Aufmerksamkeit oder
+/// Zustand) und Gemisch.
+///
+/// `eingaenge` sind je Folge und Position die Eingaenge der Ebene `gew.von`
+/// ([`vierstrom_abgriffe_ab`]). Vorwaerts rechnet die Funktion jede Ebene ueber
+/// die Folge selbst, mit Spur: Torblock vor dem Mischer, Mischer
+/// (`vorwaerts_der_aufmerksamkeit` bzw. `zustandsschicht_mit_spur`, Ausgang auf
+/// den Skalen des Mischers, ab leerem Zustand wie die Inferenz einer Folge),
+/// Einspeisen, Torblock vor dem Gemisch, Gemisch, Einspeisen auf den Eingang
+/// der naechsten Ebene; dann der Kopf. Rueckwaerts dieselbe Kette Ebene fuer
+/// Ebene; der Gradient nach dem Eingang einer Ebene ist
+/// `dx = einspeisen_rueckwaerts(...).dx + torblock_rueckwaerts(vor_mischer, dEin, dt)`
+/// und geht als Gradient nach dem Ausgang in die Ebene darunter.
+///
+/// `mit_mischer = false` haelt die Mischer fest (der Gradient laeuft trotzdem
+/// durch sie hindurch). ⛔️ Ebenen mit N-Gramm lehnt die Funktion ab (deren
+/// Rueckweg fehlt). Mit nur der letzten Ebene und `mit_mischer` rechnet sie
+/// dasselbe wie [`vierstrom_letzte_ebene_lernen`] (Probe `v2_gleich_v1b`).
+pub fn vierstrom_ebenen_lernen(
+    m: &IntegerModel,
+    gew: &mut Shardgewichte,
+    v: &Shardvorgaben,
+    folgen: &[Vec<usize>],
+    eingaenge: &[Vec<Vec<i16>>],
+    mit_mischer: bool,
+    fort: &mut Fortschreibung<'_>,
+) -> Result<Vec<Vec<Vec<i32>>>, Shardfehler> {
+    vierstrom_ebenen_innen(m, gew, v, folgen, eingaenge, mit_mischer, fort, None)
+}
+
+/// Der Rumpf von [`vierstrom_ebenen_lernen`]; mit `eingangsgradient` legt er
+/// je Folge den Gradienten nach dem Eingang der Ebene `gew.von` ab (je
+/// Position, auf `G_FRAC = 16` nach dem reellen Wert), dazu seinen Anteil
+/// ueber die Identitaet des Einspeisens allein (ohne den Weg ueber Torblock
+/// und Mischer); die Proben gegen endliche Differenzen brauchen beide.
+#[allow(clippy::too_many_arguments)]
+fn vierstrom_ebenen_innen(
+    m: &IntegerModel,
+    gew: &mut Shardgewichte,
+    v: &Shardvorgaben,
+    folgen: &[Vec<usize>],
+    eingaenge: &[Vec<Vec<i16>>],
+    mit_mischer: bool,
+    fort: &mut Fortschreibung<'_>,
+    mut eingangsgradient: Option<&mut Vec<[Vec<Vec<i32>>; 2]>>,
+) -> Result<Vec<Vec<Vec<i32>>>, Shardfehler> {
+    use integer_llm_kernels::fixed_point::rescale_i64;
+    use integer_llm_kernels::trainingsschritt::{begrenze, Gemischvorgaben};
+    use integer_llm_kernels::vierstrom_rueckweg::einspeisen_rueckwaerts;
+    const G_FRAC: u8 = VIERSTROM_G_FRAC;
+    const LOGIT_FRAC: u8 = 16;
+    const PROB_FRAC: u8 = 24;
+    let nur_messen = matches!(fort, Fortschreibung::Messen);
+    let vs = m.vierstrom.as_deref().ok_or(Shardfehler::ArtPasstNicht { ebene: 0 })?;
+    let l = m.num_layers;
+    let von = gew.von;
+    if gew.bis != l || von >= l {
+        return Err(Shardfehler::BereichUngueltig { von: gew.von, bis: gew.bis, ebenen: l });
+    }
+    if eingaenge.len() != folgen.len() {
+        return Err(Shardfehler::GradientPasstNicht { erwartet: folgen.len(), bekommen: eingaenge.len() });
+    }
+    for e in von..l {
+        if vs.ebenen[e].ngramm.is_some() || !matches!(m.layers[e].ffn, Feedforward::Moe(_)) {
+            return Err(Shardfehler::ArtPasstNicht { ebene: e });
+        }
+    }
+    let form = gew.form;
+    let hs = m.hidden_size;
+    let grad_lut = silu_grad_aus_lut(&m.silu_lut);
+    let tab = Ebenentabellen { cos: &m.cos_lut, sin: &m.sin_lut, exp: &m.exp_lut, rsqrt: &m.rsqrt_lut, silu: &m.silu_lut, silu_grad: &grad_lut };
+    let t_frac = m.sigmoid_aus_frac - 1;
+    // Je Ebene: Gemisch, Breiten, Vorgaben (fest ueber den Aufruf).
+    let ebenen: Vec<_> = (von..l)
+        .map(|e| {
+            let ebene = &m.layers[e];
+            let Feedforward::Moe(moe) = &ebene.ffn else { unreachable!("oben geprueft") };
+            let is = moe.experts[0].gate_proj.shape[0];
+            let vg = vorgaben_der_ebene(m, &ebene.scales, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, Gewichtsform::Int8);
+            (e, ebene, moe, &vs.ebenen[e], is, vg)
+        })
+        .collect();
+    for (e, _, _, ve, _, vg) in &ebenen {
+        if vg.bloecke().0.act_frac != ve.vor_mischer.aus_frac {
+            return Err(Shardfehler::ArtPasstNicht { ebene: *e });
+        }
+    }
+    let mut alle_logits = Vec::with_capacity(folgen.len());
+    // Zur Fehlersuche: die Groesse der Gradienten je Ebene, an der ersten Folge.
+    let spur = std::env::var_os("MYL_V2_SPUR").is_some();
+    // Zeitspur (MYL_V2_ZEIT): Mischer vorwaerts, Gemisch vorwaerts (davon der
+    // Block), Kopf, Gemisch rueckwaerts (davon der Block), Mischer rueckwaerts,
+    // Fortschreibung; in Millisekunden ueber den ganzen Aufruf.
+    // ⚑ **Die umgerechneten Experten je Ebene ueber alle Folgen** (2026-12-18):
+    //   Beim Sammeln und Messen aendern sich die Master im ganzen Aufruf
+    //   nicht; je Folge neu umgerechnet (die Suche der Vierbitstufe) war das
+    //   der groesste Posten. Nur bei `Sofort` wird nach jeder Fortschreibung
+    //   verworfen.
+    let sofort = matches!(fort, Fortschreibung::Sofort);
+    let mut halden: Vec<Expertenhalde> = (0..ebenen.len()).map(|_| Expertenhalde::new()).collect();
+    let zeitspur = std::env::var_os("MYL_V2_ZEIT").is_some();
+    let mut zeit = [0u128; 8];
+    let mut uhr = std::time::Instant::now();
+    let messe = |stelle: usize, uhr: &mut std::time::Instant, zeit: &mut [u128; 8]| {
+        if zeitspur {
+            zeit[stelle] += uhr.elapsed().as_micros();
+            *uhr = std::time::Instant::now();
+        }
+    };
+    // ⚑ **Ebene fuer Ebene ueber eine Gruppe von Folgen** (2026-12-18): Beim
+    //   Sammeln und Messen bilden alle Folgen des Aufrufs eine Gruppe; der
+    //   Gemischblock rechnet rueckwaerts fuer alle ihre Positionen auf einmal
+    //   (auf der Karte rund 100 Positionen je Experte statt sieben), und
+    //   Router, Experten und geteilter Experte gehen einmal je Gruppe ungekappt
+    //   in die Sammlung. Bei `Sofort` ist jede Folge eine Gruppe (wie bisher).
+    let gruppen: Vec<Vec<usize>> = if sofort { (0..folgen.len()).map(|f| vec![f]).collect() } else { vec![(0..folgen.len()).collect()] };
+    for (g_nr, fs) in gruppen.into_iter().enumerate() {
+        let n_pos: Vec<usize> = fs.iter().map(|&f| folgen[f].len().saturating_sub(1)).collect();
+        for (k, &f) in fs.iter().enumerate() {
+            if eingaenge[f].len() < n_pos[k] {
+                return Err(Shardfehler::GradientPasstNicht { erwartet: n_pos[k], bekommen: eingaenge[f].len() });
+            }
+        }
+        // --- Vorwaerts, Ebene fuer Ebene, je Folge ueber alle Positionen ---
+        let mut xs: Vec<Vec<Vec<i16>>> = fs.iter().zip(&n_pos).map(|(&f, &n)| eingaenge[f][..n].to_vec()).collect();
+        let mut spuren: Vec<Vec<Vierstromspur>> = Vec::with_capacity(ebenen.len());
+        for (i, (e, _, moe, ve, _, vg)) in ebenen.iter().enumerate() {
+            let (a_vorgaben, m_vorgaben) = vg.bloecke();
+            let exp_shift = moe.router_frac.saturating_sub(m.config.exp_input_frac);
+            let Ebenenstand::Gemisch { mischer, router, geteilt, experten } = &mut gew.master[i] else {
+                return Err(Shardfehler::ArtPasstNicht { ebene: *e });
+            };
+            let ziel = vs.eingang(e + 1);
+            let (rw, rs) = gewicht_aus_master(router, hs, MASTER_FRAC);
+            let geteilt_gew = geteilter_experte_gewichte(moe, geteilt.as_deref(), hs);
+            // 1. Je Folge die Mischerhaelfte, je Position der Torblock vor dem
+            //    Gemisch.
+            let mut haelften = Vec::with_capacity(fs.len());
+            let mut mitten_je = Vec::with_capacity(fs.len());
+            let (mut ein2_alle, mut t2_je, mut spur2_je) = (Vec::new(), Vec::with_capacity(fs.len()), Vec::with_capacity(fs.len()));
+            uhr = std::time::Instant::now();
+            let mischer_gew = mischergewichte(m, *e, mischer, form)?;
+            messe(0, &mut uhr, &mut zeit);
+            for x in xs.iter() {
+                uhr = std::time::Instant::now();
+                let (haelfte, mitten) = mischerhaelfte_vorwaerts_mit(m, *e, x, &mischer_gew, a_vorgaben)?;
+                messe(0, &mut uhr, &mut zeit);
+                let (mut t2s, mut spur2) = (Vec::with_capacity(mitten.len()), Vec::with_capacity(mitten.len()));
+                for (ein2, t2, sp2) in m.torblock_mit_spur_stapel(&ve.vor_gemisch, &mitten.iter().map(Vec::as_slice).collect::<Vec<_>>()) {
+                    ein2_alle.push(ein2);
+                    t2s.push(t2.ok_or(Shardfehler::ArtPasstNicht { ebene: *e })?);
+                    spur2.push(sp2);
+                }
+                haelften.push(haelfte);
+                mitten_je.push(mitten);
+                t2_je.push(t2s);
+                spur2_je.push(spur2);
+            }
+            // 2. Der Gemischblock fuer alle Positionen der Gruppe, je Experte
+            //    gebuendelt (Karte, sonst CPU; dieselben Zahlen).
+            let vor_block = std::time::Instant::now();
+            let mut bloecke_teile = gemischbloecke_vorwaerts_stapel(
+                m, moe, &ein2_alle, (&rw, &rs), experten, &mut halden[i], geteilt_gew.as_ref(), m_vorgaben, &ve.gemisch_aus_fracs, tab, exp_shift, form,
+            )
+            .into_iter();
+            if zeitspur {
+                zeit[6] += vor_block.elapsed().as_micros();
+            }
+            // 3. Einspeisen je Position.
+            let mut ein2_iter = ein2_alle.into_iter();
+            let mut je_folge = Vec::with_capacity(fs.len());
+            for (k, ((haelfte, mitten), (t2s, spur2))) in haelften.into_iter().zip(mitten_je).zip(t2_je.into_iter().zip(spur2_je)).enumerate() {
+                let mut neu = Vec::with_capacity(mitten.len());
+                let (mut ein2s, mut bloecke, mut teile) = (Vec::with_capacity(mitten.len()), Vec::with_capacity(mitten.len()), Vec::with_capacity(mitten.len()));
+                for (xm, t2) in mitten.iter().zip(&t2s) {
+                    let (block, teil) = bloecke_teile.next().expect("ein Block je Position");
+                    neu.push(integer_llm_kernels::vierstrom::einspeisen(xm, &ve.vor_gemisch.ein_fracs, t2, t_frac, &block, &ve.gemisch_aus_fracs, ziel));
+                    ein2s.push(ein2_iter.next().expect("ein Eingang je Position"));
+                    bloecke.push(block);
+                    teile.push(teil);
+                }
+                xs[k] = neu;
+                je_folge.push(Vierstromspur { haelfte, ein2s, t2s, spur2, bloecke, teile });
+            }
+            messe(1, &mut uhr, &mut zeit);
+            spuren.push(je_folge);
+        }
+        // --- Kopf ---
+        // Die Logits der Reihe nach (von der Karte; 📌 gleichzeitige Aufrufe aus
+        // mehreren Faeden lieferten falsche Logits, Haltemenge vorher 40,2 statt
+        // 25,06), danach Softmax und Rueckweg je Position ueber den Fadenpool.
+        let auftraege: Vec<(usize, usize)> = (0..fs.len()).flat_map(|k| (0..n_pos[k]).map(move |p| (k, p))).collect();
+        let vorn: Vec<(Vec<i32>, crate::model::vierstrom::Torblockspur)> =
+            auftraege.iter().map(|&(k, p)| m.vierstrom_kopf_logits(&xs[k][p], LOGIT_FRAC)).collect();
+        let hinten: Vec<Vec<i32>> = if nur_messen && eingangsgradient.is_none() {
+            Vec::new()
+        } else {
+            integer_llm_kernels::fadenpool::verteilen(auftraege.len(), integer_llm_kernels::linear::kerngrenze(), |a| {
+                let (k, p) = auftraege[a];
+                m.vierstrom_kopf_rueckwaerts(&vorn[a].0, &vorn[a].1, folgen[fs[k]][p + 1], LOGIT_FRAC, PROB_FRAC, G_FRAC)
+            })
+        };
+        let mut vorn_iter = vorn.into_iter();
+        let mut hinten_iter = hinten.into_iter();
+        let mut dxs: Vec<Vec<Vec<i32>>> = Vec::with_capacity(fs.len());
+        for &np in &n_pos {
+            let mut logits_der_folge = Vec::with_capacity(np);
+            let mut dx: Vec<Vec<i32>> = Vec::with_capacity(np);
+            for _ in 0..np {
+                logits_der_folge.push(vorn_iter.next().expect("Logits je Position").0);
+                if let Some(d) = hinten_iter.next() {
+                    dx.push(d);
+                }
+            }
+            alle_logits.push(logits_der_folge);
+            dxs.push(dx);
+        }
+        messe(2, &mut uhr, &mut zeit);
+        if nur_messen && eingangsgradient.is_none() {
+            continue;
+        }
+        // --- Rueckwaerts, von der letzten Ebene abwaerts ---
+        let mut rest_unten: Vec<Vec<Vec<i32>>> = vec![Vec::new(); fs.len()];
+        for (i, sp_je) in spuren.into_iter().enumerate().rev() {
+            let (e, _, moe, ve, is, vg) = &ebenen[i];
+            let (a_vorgaben, m_vorgaben) = vg.bloecke();
+            let m_bus = m_vorgaben.aus_frac;
+            let n = moe.experts.len();
+            let gv = Gemischvorgaben { anzahl_experten: n, gewicht_frac: m.config.prob_frac_bits, logit_zusatz_bits: 6 };
+            let Ebenenstand::Gemisch { mischer, router, geteilt, experten } = &mut gew.master[i] else {
+                return Err(Shardfehler::ArtPasstNicht { ebene: *e });
+            };
+            let (rw, rs) = gewicht_aus_master(router, hs, MASTER_FRAC);
+            let geteilt_gew = geteilter_experte_gewichte(moe, geteilt.as_deref(), hs);
+            let mut g_router: Vec<i64> = vec![0; router.len()];
+            let mut g_experten: std::collections::BTreeMap<u16, [Vec<i64>; 3]> = std::collections::BTreeMap::new();
+            let mut g_geteilt: Option<[Vec<i64>; 4]> = geteilt
+                .as_deref()
+                .map(|gm| [vec![0i64; gm[0].len()], vec![0i64; gm[1].len()], vec![0i64; gm[2].len()], vec![0i64; gm[3].len()]]);
+            let halde = &mut halden[i];
+            // 1. Einspeisen rueckwaerts je Position, der Gradient nach dem Block;
+            //    Eingaenge und Spuren des Blocks aller Folgen hintereinander.
+            let mut haelften = Vec::with_capacity(fs.len());
+            let mut spur2_je = Vec::with_capacity(fs.len());
+            let mut egs_je = Vec::with_capacity(fs.len());
+            let (mut g_bloecke, mut ein2_alle, mut teile_alle) = (Vec::new(), Vec::new(), Vec::new());
+            for (k, sp) in sp_je.into_iter().enumerate() {
+                let Vierstromspur { haelfte, ein2s, t2s, spur2, bloecke, teile } = sp;
+                let egs: Vec<_> = (0..n_pos[k]).map(|p| einspeisen_rueckwaerts(&dxs[k][p], &t2s[p], t_frac, &bloecke[p], &ve.gemisch_aus_fracs)).collect();
+                g_bloecke.extend(egs.iter().map(|eg| eg.d_aus.iter().map(|&d| begrenze(rescale_i64(i64::from(d), G_FRAC, m_bus))).collect::<Vec<i32>>()));
+                ein2_alle.extend(ein2s);
+                teile_alle.extend(teile);
+                haelften.push(haelfte);
+                spur2_je.push(spur2);
+                egs_je.push(egs);
+            }
+            // 2. Der Gemischblock fuer alle Positionen: auf der Karte gebuendelt,
+            //    sonst je Position.
+            let vor_block = std::time::Instant::now();
+            let auf_karte = if KARTE_RUECKWAERTS.load(std::sync::atomic::Ordering::Relaxed) {
+                gemischbloecke_rueckwaerts_stapel(
+                    m, moe, experten, halde, form, &g_bloecke, &ein2_alle, &teile_alle, (&rw, &rs), geteilt_gew.as_ref(), &ve.gemisch_aus_fracs,
+                    m_vorgaben, gv, tab, &mut g_router, &mut g_experten, &mut g_geteilt, 0,
+                )
+                .unwrap_or_else(|f| panic!("Ebene {e}: die Karte fiel mitten im Rueckweg aus ({f}); die Summen sind halb, den Lauf neu starten"))
+            } else {
+                None
+            };
+            let eingaenge_mlp: Vec<Vec<i32>> = match auf_karte {
+                Some(v) => v,
+                None => (0..g_bloecke.len())
+                    .map(|p| {
+                        gemischblock_rueckwaerts(
+                            m, moe, experten, halde, form, &g_bloecke[p], &ein2_alle[p], &teile_alle[p], (&rw, &rs), geteilt_gew.as_ref(),
+                            &ve.gemisch_aus_fracs, m_vorgaben, gv, tab, &mut g_router, &mut g_experten, &mut g_geteilt,
+                        )
+                    })
+                    .collect(),
+            };
+            if zeitspur {
+                zeit[7] += vor_block.elapsed().as_micros();
+            }
+            let versatz = Gemischversatz::neu(mischer.matrizen(), router.len(), hs, *is, n, geteilt.as_deref());
+            let kn = vg.aufmerksamkeit.kennung;
+            // 3. Torblock vor dem Gemisch rueckwaerts je Folge und Position.
+            //    Ueber den Fadenpool verteilt (je Position unabhaengig).
+            let flach: Vec<(usize, usize)> = egs_je.iter().enumerate().flat_map(|(k, egs)| (0..egs.len()).map(move |p| (k, p))).collect();
+            let alle = integer_llm_kernels::fadenpool::verteilen(flach.len(), integer_llm_kernels::fadenpool::faeden(), |i| {
+                let (k, p) = flach[i];
+                let eg = &egs_je[k][p];
+                let d_ein2: Vec<i32> = eingaenge_mlp[i].iter().map(|&d| begrenze(rescale_i64(i64::from(d), m_vorgaben.act_frac, G_FRAC))).collect();
+                let dx_tb = m.torblock_rueckwaerts(&ve.vor_gemisch, &spur2_je[k][p], &d_ein2, Some(&eg.dt), G_FRAC);
+                eg.dx.iter().zip(&dx_tb).map(|(&a, &b)| begrenze(i64::from(a) + i64::from(b))).collect::<Vec<i32>>()
+            });
+            let mut alle = alle.into_iter();
+            let dx_mitten_je: Vec<Vec<Vec<i32>>> = egs_je.iter().map(|egs| alle.by_ref().take(egs.len()).collect()).collect();
+            messe(3, &mut uhr, &mut zeit);
+            // 4. Die Mischerhaelften der Gruppe rueckwaerts (Zustand auf einmal).
+            let mit_eingang = i > 0 || eingangsgradient.is_some();
+            let (dx_ein_je, dx_rest_je, mischer_gradienten) = mischerhaelften_rueckwaerts(m, *e, haelften, &dx_mitten_je, a_vorgaben, mit_eingang);
+            for (k, (dx_ein, dx_rest)) in dx_ein_je.into_iter().zip(dx_rest_je).enumerate() {
+                if i == 0 && eingangsgradient.is_some() {
+                    rest_unten[k] = dx_rest;
+                }
+                if spur && g_nr == 0 && k == 0 {
+                    let betrag = |v: &[Vec<i32>]| -> (i64, i64) {
+                        let alle: Vec<i64> = v.iter().flatten().map(|&x| i64::from(x).abs()).collect();
+                        (alle.iter().copied().max().unwrap_or(0), alle.iter().sum::<i64>() / alle.len().max(1) as i64)
+                    };
+                    let (dm_max, dm_mittel) = betrag(&dx_mitten_je[0]);
+                    let (de_max, de_mittel) = dx_ein.as_deref().map_or((0, 0), betrag);
+                    eprintln!("[V2] Ebene {e}: dx_mitte hoechstens {dm_max}, im Mittel {dm_mittel}; dx Eingang hoechstens {de_max}, im Mittel {de_mittel} (auf 2^{G_FRAC})");
+                }
+                if let Some(d) = dx_ein {
+                    dxs[k] = d;
+                }
+            }
+            messe(4, &mut uhr, &mut zeit);
+            // Die Mischergradienten der Gruppe, ungekappt in die Sammlung.
+            if mit_mischer {
+                let kennungen: Vec<Matrixkennung> = (0..mischer.matrizen().len()).map(|nr| mischer.kennung(nr)).collect();
+                for (nr, (mm, gg)) in mischer.matrizen_mut().iter_mut().zip(mischer_gradienten).enumerate() {
+                    fort.tue_i64_eigen(i, kennungen[nr], mm, gg, Schrittkennung { index_versatz: versatz.mischer[nr], ..kn }, v.lr_nenner);
+                }
+            }
+            // 5. Fortschreibung des Gemischs, einmal je Gruppe; die Summen gehen
+            //    als Felder in die Sammlung ueber.
+            fort.tue_i64_eigen(i, Matrixkennung::Router, router, g_router, Schrittkennung { index_versatz: versatz.router, ..kn }, v.lr_nenner);
+            if let (Some(gsum), Some(gm)) = (g_geteilt, geteilt.as_mut()) {
+                for (nr, (mm, gg)) in gm.iter_mut().zip(gsum).enumerate() {
+                    fort.tue_i64_eigen(i, Matrixkennung::Geteilt(nr as u8), mm, gg, Schrittkennung { index_versatz: versatz.geteilt[nr], ..kn }, v.lr_nenner);
+                }
+            }
+            for (nummer, drei) in g_experten {
+                let mm = experten.get_mut(&nummer).expect("gewaehlt, also vorhanden");
+                for (nr, teil) in drei.into_iter().enumerate() {
+                    fort.tue_i64_eigen(
+                        i,
+                        Matrixkennung::Experte(nummer, nr as u8),
+                        &mut mm[nr],
+                        teil,
+                        Schrittkennung { index_versatz: versatz.experte(nummer, nr), ..kn },
+                        v.lr_nenner,
+                    );
+                }
+            }
+            if sofort {
+                halden[i].clear();
+            }
+            messe(5, &mut uhr, &mut zeit);
+        }
+        if let Some(ab) = eingangsgradient.as_deref_mut() {
+            for (dx, rest) in dxs.into_iter().zip(rest_unten) {
+                ab.push([dx, rest]);
+            }
+        }
+    }
+    if zeitspur {
+        let ms = |i: usize| zeit[i] / 1000;
+        eprintln!(
+            "[V2 Zeit] Mischer vorwaerts {} ms | Gemisch vorwaerts {} ms (Block {}) | Kopf {} ms | Gemisch rueckwaerts {} ms (Block {}) | Mischer rueckwaerts {} ms | Fortschreibung {} ms",
+            ms(0), ms(1), ms(6), ms(2), ms(3), ms(7), ms(4), ms(5)
+        );
+        let [hoch, kerne, runter, addiert, aufrufe] = integer_llm_kernels::ressourcen::beschleunigt::rueckweg::zeit_nehmen();
+        if aufrufe > 0 {
+            eprintln!(
+                "[V2 Zeit] Karte rueckwaerts: {aufrufe} Aufrufe | hinauf {} ms | Kerne {} ms | herunter {} ms | aufaddiert {} ms",
+                hoch / 1000, kerne / 1000, runter / 1000, addiert / 1000
+            );
+        }
+    }
+    Ok(alle_logits)
+}
+
+/// **Stufe V1a des Trainings der Bauart mit vier Stroemen**: das Gemisch der
+/// letzten Ebene (Router, gewaehlte Experten, geteilter Experte) lernt; alles
+/// davor rechnet die Inferenz, der Mischer der letzten Ebene und alle
+/// Torbloecke bleiben fest.
+///
+/// Je Folge und Position: bis vor das letzte Gemisch
+/// ([`IntegerModel::vierstrom_bis_zum_letzten_gemisch`]), Torblock vor dem
+/// Gemisch mit Spur, [`gemischblock_vorwaerts`] aus den Mastern, Einspeisen,
+/// Kopf rueckwaerts ([`IntegerModel::vierstrom_kopf_gradient`], Ziel ist das
+/// naechste Token), Einspeisen rueckwaerts, [`gemischblock_rueckwaerts`] in
+/// die Sammler; nach jeder Folge die Fortschreibung wie im Einstromweg.
+///
+/// `mitten` sind je Folge die Zustaende vor dem Gemisch der letzten Ebene
+/// ([`vierstrom_mitten`]); sie haengen nicht an dem, was hier lernt, und
+/// werden deshalb einmal gerechnet und in jedem Durchgang wiederverwendet.
+///
+/// Zurueck kommen je Folge die Logits jeder Position (vor dem Schritt dieser
+/// Folge), damit ein Aufrufer den Verlust messen kann.
+///
+/// ⛔️ `gew` muss genau die letzte Ebene tragen (`aus_modell(m, L-1, L)`).
+///
+/// ⚑ **Der Block akkumuliert auf `gemisch_aus_fracs`**, wie `moe_vorwaerts`
+/// der Inferenz bei dieser Bauart, nicht auf `acc_mlp` der Ebenenvorgaben: Die
+/// gehoert zum Residualstrom der Einstrombauart (am Zufallsmodell 16 bis 18
+/// gegen 20 Bit; 2026-12-18 an einer Zusicherung aufgefallen).
+pub fn vierstrom_letztes_gemisch_lernen(
+    m: &IntegerModel,
+    gew: &mut Shardgewichte,
+    v: &Shardvorgaben,
+    folgen: &[Vec<usize>],
+    mitten: &[Vec<Vec<i16>>],
+    fort: &mut Fortschreibung<'_>,
+) -> Result<Vec<Vec<Vec<i32>>>, Shardfehler> {
+    vierstrom_letzte_ebene_innen(m, gew, v, folgen, None, mitten, fort)
+}
+
+/// **Stufe V1b**: wie [`vierstrom_letztes_gemisch_lernen`], dazu lernt der
+/// Mischer der letzten Ebene (Aufmerksamkeit: q, k, v, o). `eingaenge` sind je
+/// Folge und Position die Eingaenge der letzten Ebene (Abgriff bzw. CPU).
+///
+/// Vorwaerts: Torblock vor dem Mischer mit Spur, Aufmerksamkeit ueber die Folge
+/// mit Spur (`vorwaerts_der_aufmerksamkeit`, Ausgang auf `mischer_aus_fracs`),
+/// Einspeisen; ⛔️ das Ergebnis muss gleich dem uebergebenen `x_mitte` sein.
+/// Rueckwaerts je Position: Eingang des Gemischs → Torblock vor dem Gemisch →
+/// Einspeisen nach dem Mischer → `dL/do`; nach der Folge
+/// `gradienten_der_aufmerksamkeit_aus_gradient` und die Fortschreibung.
+pub fn vierstrom_letzte_ebene_lernen(
+    m: &IntegerModel,
+    gew: &mut Shardgewichte,
+    v: &Shardvorgaben,
+    folgen: &[Vec<usize>],
+    eingaenge: &[Vec<Vec<i16>>],
+    mitten: &[Vec<Vec<i16>>],
+    fort: &mut Fortschreibung<'_>,
+) -> Result<Vec<Vec<Vec<i32>>>, Shardfehler> {
+    vierstrom_letzte_ebene_innen(m, gew, v, folgen, Some(eingaenge), mitten, fort)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vierstrom_letzte_ebene_innen(
+    m: &IntegerModel,
+    gew: &mut Shardgewichte,
+    v: &Shardvorgaben,
+    folgen: &[Vec<usize>],
+    eingaenge: Option<&[Vec<Vec<i16>>]>,
+    mitten: &[Vec<Vec<i16>>],
+    fort: &mut Fortschreibung<'_>,
+) -> Result<Vec<Vec<Vec<i32>>>, Shardfehler> {
+    let nur_messen = matches!(fort, Fortschreibung::Messen);
+    use integer_llm_kernels::fixed_point::rescale_i64;
+    use integer_llm_kernels::trainingsschritt::{begrenze, Gemischvorgaben};
+    use integer_llm_kernels::vierstrom_rueckweg::einspeisen_rueckwaerts;
+    const G_FRAC: u8 = VIERSTROM_G_FRAC;
+    const LOGIT_FRAC: u8 = 16;
+    const PROB_FRAC: u8 = 24;
+    let vs = m.vierstrom.as_deref().ok_or(Shardfehler::ArtPasstNicht { ebene: 0 })?;
+    let e = m.num_layers - 1;
+    if gew.von != e || gew.bis != m.num_layers {
+        return Err(Shardfehler::BereichUngueltig { von: gew.von, bis: gew.bis, ebenen: m.num_layers });
+    }
+    let form = gew.form;
+    let ebene = &m.layers[e];
+    let Feedforward::Moe(moe) = &ebene.ffn else {
+        return Err(Shardfehler::ArtPasstNicht { ebene: e });
+    };
+    let ve = &vs.ebenen[e];
+    let hs = m.hidden_size;
+    let is = moe.experts[0].gate_proj.shape[0];
+    let n = moe.experts.len();
+    let vg = vorgaben_der_ebene(m, &ebene.scales, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, Gewichtsform::Int8);
+    let (a_vorgaben, m_vorgaben) = vg.bloecke();
+    let acc_mlp = &ve.gemisch_aus_fracs;
+    if let Some(eg) = eingaenge {
+        // Der Mischer liest `ein` auf der Skala, die die Aufmerksamkeit erwartet.
+        if eg.len() != folgen.len() || a_vorgaben.act_frac != ve.vor_mischer.aus_frac || !matches!(ebene.mischer, crate::model::Mischer::Achtsamkeit(_)) {
+            return Err(Shardfehler::ArtPasstNicht { ebene: e });
+        }
+    }
+    let m_bus = m_vorgaben.aus_frac;
+    let gv = Gemischvorgaben { anzahl_experten: n, gewicht_frac: m.config.prob_frac_bits, logit_zusatz_bits: 6 };
+    let grad_lut = silu_grad_aus_lut(&m.silu_lut);
+    let tab = Ebenentabellen { cos: &m.cos_lut, sin: &m.sin_lut, exp: &m.exp_lut, rsqrt: &m.rsqrt_lut, silu: &m.silu_lut, silu_grad: &grad_lut };
+    let exp_shift = moe.router_frac.saturating_sub(m.config.exp_input_frac);
+    let t_frac = m.sigmoid_aus_frac - 1;
+    let mut alle_logits = Vec::with_capacity(folgen.len());
+    if mitten.len() != folgen.len() {
+        return Err(Shardfehler::GradientPasstNicht { erwartet: folgen.len(), bekommen: mitten.len() });
+    }
+    for (f_nr, (folge, mitte_der_folge)) in folgen.iter().zip(mitten).enumerate() {
+        let Ebenenstand::Gemisch { mischer, router, geteilt, experten } = &mut gew.master[0] else {
+            return Err(Shardfehler::ArtPasstNicht { ebene: e });
+        };
+        let (rw, rs) = gewicht_aus_master(router, hs, MASTER_FRAC);
+        let geteilt_gew = geteilter_experte_gewichte(moe, geteilt.as_deref(), hs);
+        let mut g_router: Vec<i64> = vec![0; router.len()];
+        let mut g_experten: std::collections::BTreeMap<u16, [Vec<i64>; 3]> = std::collections::BTreeMap::new();
+        let mut g_geteilt: Option<[Vec<i64>; 4]> = geteilt
+            .as_deref()
+            .map(|gm| [vec![0i64; gm[0].len()], vec![0i64; gm[1].len()], vec![0i64; gm[2].len()], vec![0i64; gm[3].len()]]);
+        let mut logits_der_folge = Vec::with_capacity(folge.len().saturating_sub(1));
+        // Die Master stehen innerhalb einer Folge still (fortgeschrieben wird
+        // danach).
+        let mut halde = Expertenhalde::new();
+        // V1b: der Mischer vorwaerts mit Spur ueber die ganze Folge.
+        let n_pos = folge.len().saturating_sub(1);
+        let mischerteil = match (eingaenge, &*mischer) {
+            (Some(eg), Mischerstand::Achtsamkeit(aufmerksamkeit)) => {
+                let eingang = &eg[f_nr];
+                let mut eins = Vec::with_capacity(n_pos);
+                let mut t1s = Vec::with_capacity(n_pos);
+                for x in eingang.iter().take(n_pos) {
+                    let (ein, t1, _) = m.torblock_mit_spur(&ve.vor_mischer, x);
+                    eins.push(ein);
+                    t1s.push(t1.ok_or(Shardfehler::ArtPasstNicht { ebene: e })?);
+                }
+                let a_breiten = [hs, hs, hs, m.num_heads * m.head_dim];
+                let a_umgerechnet: Vec<(Vec<i8>, Vec<u8>)> = (0..4)
+                    .map(|n| gewicht_wie_quelle(achtsamkeitstensor(ebene, n), &aufmerksamkeit[n], a_breiten[n], form.fuer(achtsamkeitstensor(ebene, n))))
+                    .collect();
+                let a_spur = {
+                    let a_gew = integer_llm_kernels::trainingsschritt::Aufmerksamkeitsgewichte {
+                        q: &a_umgerechnet[0].0,
+                        q_skalen: &a_umgerechnet[0].1,
+                        k: &a_umgerechnet[1].0,
+                        k_skalen: &a_umgerechnet[1].1,
+                        v: &a_umgerechnet[2].0,
+                        v_skalen: &a_umgerechnet[2].1,
+                        o: &a_umgerechnet[3].0,
+                        o_skalen: &a_umgerechnet[3].1,
+                        drehung: crate::trainingsschleife::achtsamkeitsdrehungen(ebene),
+                    };
+                    integer_llm_kernels::trainingsschritt::vorwaerts_der_aufmerksamkeit(
+                        a_gew,
+                        &eins,
+                        vorspannungen_der_ebene(ebene),
+                        &m.cos_lut,
+                        &m.sin_lut,
+                        &m.exp_lut,
+                        Some(&ve.mischer_aus_fracs),
+                        crate::trainingsschleife::qk_vorgaben_der_ebene(m, e),
+                        crate::trainingsschleife::tor_vorgaben(m),
+                        a_vorgaben,
+                    )
+                };
+                // ⚑ Der Zustand vor dem Gemisch aus dem eigenen Vorwaertsweg:
+                // Ab dem zweiten Schritt hat der Mischer gelernt, und der
+                // Abgriff (aus den Gewichten vor dem Training) gilt nicht mehr.
+                // Vor dem ersten Schritt sind beide gleich (die Probe
+                // `die_letzte_ebene_lernt` haelt das fest).
+                let eigene: Vec<Vec<i16>> = (0..n_pos)
+                    .map(|p| {
+                        integer_llm_kernels::vierstrom::einspeisen(
+                            &eingang[p], &ve.vor_mischer.ein_fracs, &t1s[p], t_frac, &a_spur.y[p], &ve.mischer_aus_fracs, &ve.vor_gemisch.ein_fracs,
+                        )
+                    })
+                    .collect();
+                Some((eins, t1s, a_umgerechnet, a_spur, Vec::<Vec<i32>>::with_capacity(n_pos), eigene))
+            }
+            _ => None,
+        };
+        let mut mischerteil = mischerteil;
+        let eigene_mitten: Option<Vec<Vec<i16>>> = mischerteil.as_mut().map(|(.., eigene)| std::mem::take(eigene));
+        let mitte_der_folge: &[Vec<i16>] = eigene_mitten.as_deref().unwrap_or(mitte_der_folge);
+        for pos in 0..folge.len().saturating_sub(1) {
+            let x_mitte = &mitte_der_folge[pos];
+            let (ein2, t2, spur2) = m.torblock_mit_spur(&ve.vor_gemisch, x_mitte);
+            let t2 = t2.ok_or(Shardfehler::ArtPasstNicht { ebene: e })?;
+            let (block, teil) =
+                gemischblock_vorwaerts(m, moe, &ein2, (&rw, &rs), experten, &mut halde, geteilt_gew.as_ref(), m_vorgaben, acc_mlp, tab, exp_shift, form);
+            let x_neu = integer_llm_kernels::vierstrom::einspeisen(
+                x_mitte, &ve.vor_gemisch.ein_fracs, &t2, t_frac, &block, &ve.gemisch_aus_fracs, &vs.schluss.ein_fracs,
+            );
+            let (logits, dx) = m.vierstrom_kopf_gradient(&x_neu, folge[pos + 1], LOGIT_FRAC, PROB_FRAC, G_FRAC);
+            logits_der_folge.push(logits);
+            if nur_messen {
+                continue;
+            }
+            let eg = einspeisen_rueckwaerts(&dx, &t2, t_frac, &block, &ve.gemisch_aus_fracs);
+            let g_block: Vec<i32> = eg.d_aus.iter().map(|&d| begrenze(rescale_i64(i64::from(d), G_FRAC, m_bus))).collect();
+            let eingang_mlp = gemischblock_rueckwaerts(
+                m, moe, experten, &mut halde, form, &g_block, &ein2, &teil, (&rw, &rs), geteilt_gew.as_ref(), acc_mlp, m_vorgaben, gv,
+                tab, &mut g_router, &mut g_experten, &mut g_geteilt,
+            );
+            if let Some((_, t1s, _, a_spur, g_attn, _)) = mischerteil.as_mut() {
+                // Eingang des Gemischs → Torblock vor dem Gemisch → plus die
+                // Identitaet des Einspeisens → Einspeisen nach dem Mischer.
+                let d_ein2: Vec<i32> = eingang_mlp.iter().map(|&d| begrenze(rescale_i64(i64::from(d), m_vorgaben.act_frac, G_FRAC))).collect();
+                let dx_tb = m.torblock_rueckwaerts(&ve.vor_gemisch, &spur2, &d_ein2, Some(&eg.dt), G_FRAC);
+                let dx_mitte: Vec<i32> = eg.dx.iter().zip(&dx_tb).map(|(&a, &b)| begrenze(i64::from(a) + i64::from(b))).collect();
+                let eg1 = einspeisen_rueckwaerts(&dx_mitte, &t1s[pos], t_frac, &a_spur.y[pos], &ve.mischer_aus_fracs);
+                // Bus des Mischers = G_FRAC, wie in `mischerhaelfte_rueckwaerts`.
+                g_attn.push(eg1.d_aus);
+            }
+        }
+        alle_logits.push(logits_der_folge);
+        if nur_messen {
+            continue;
+        }
+        // V1b: der Rueckweg der Aufmerksamkeit ueber die Folge.
+        let mischer_gradienten: Option<Vec<Vec<i64>>> = match mischerteil {
+            Some((eins, _, a_umgerechnet, a_spur, g_attn, _)) => {
+                let a_gew = integer_llm_kernels::trainingsschritt::Aufmerksamkeitsgewichte {
+                    q: &a_umgerechnet[0].0,
+                    q_skalen: &a_umgerechnet[0].1,
+                    k: &a_umgerechnet[1].0,
+                    k_skalen: &a_umgerechnet[1].1,
+                    v: &a_umgerechnet[2].0,
+                    v_skalen: &a_umgerechnet[2].1,
+                    o: &a_umgerechnet[3].0,
+                    o_skalen: &a_umgerechnet[3].1,
+                    drehung: crate::trainingsschleife::achtsamkeitsdrehungen(ebene),
+                };
+                // Ungekappt (die Gruppe mit einer Folge), wie V2 ueber die
+                // Gruppe: je Folge exakt addiert dieselbe ganze Zahl.
+                let a_grad = integer_llm_kernels::trainingsschritt::gradienten_der_aufmerksamkeit_gruppe(
+                    &[g_attn.as_slice()],
+                    &[eins.as_slice()],
+                    &[&a_spur],
+                    a_gew,
+                    &m.cos_lut,
+                    &m.sin_lut,
+                    crate::trainingsschleife::qk_vorgaben_der_ebene(m, e),
+                    crate::trainingsschleife::tor_vorgaben(m),
+                    integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben { aus_frac: G_FRAC, ..a_vorgaben },
+                    a_vorgaben.act_frac,
+                );
+                Some(vec![a_grad.q, a_grad.k, a_grad.v, a_grad.o])
+            }
+            None => None,
+        };
+        // Fortschreibung wie am Ende von `gemisch_rueckwaerts`; der Mischer
+        // nur in V1b.
+        let versatz = Gemischversatz::neu(mischer.matrizen(), router.len(), hs, is, n, geteilt.as_deref());
+        let kn = vg.aufmerksamkeit.kennung;
+        if let Some(mg) = &mischer_gradienten {
+            let kennungen: Vec<Matrixkennung> = (0..mischer.matrizen().len()).map(|nr| mischer.kennung(nr)).collect();
+            for (nr, (mm, gg)) in mischer.matrizen_mut().iter_mut().zip(mg).enumerate() {
+                fort.tue_i64(0, kennungen[nr], mm, gg, Schrittkennung { index_versatz: versatz.mischer[nr], ..kn }, v.lr_nenner);
+            }
+        }
+        // Ungekappt in die Sammlung (wie V2 je Gruppe; je Folge exakt addiert
+        // dieselbe ganze Zahl).
+        fort.tue_i64(0, Matrixkennung::Router, router, &g_router, Schrittkennung { index_versatz: versatz.router, ..kn }, v.lr_nenner);
+        if let (Some(gsum), Some(gm)) = (&g_geteilt, geteilt.as_mut()) {
+            for (nr, (mm, gg)) in gm.iter_mut().zip(gsum.iter()).enumerate() {
+                fort.tue_i64(0, Matrixkennung::Geteilt(nr as u8), mm, gg, Schrittkennung { index_versatz: versatz.geteilt[nr], ..kn }, v.lr_nenner);
+            }
+        }
+        for (nummer, drei) in &g_experten {
+            let mm = experten.get_mut(nummer).expect("gewaehlt, also vorhanden");
+            for (nr, teil) in drei.iter().enumerate() {
+                fort.tue_i64(
+                    0,
+                    Matrixkennung::Experte(*nummer, nr as u8),
+                    &mut mm[nr],
+                    teil,
+                    Schrittkennung { index_versatz: versatz.experte(*nummer, nr), ..kn },
+                    v.lr_nenner,
+                );
+            }
+        }
+    }
+    Ok(alle_logits)
+}
+
 type Quantisiert = (Vec<i8>, Vec<u8>);
 
 /// Der Abstand der gehaltenen Zustaende im Rueckwaertspass der Rekurrenz.
@@ -1657,7 +3509,7 @@ fn zustandsschicht_aus_mastern(
     //   ⚠️ Wer aus einem solchen Stand ein Artefakt schreibt, schreibt
     //   `out_proj` int8.
     let neu = |t: &crate::model::QTensor, mm: &[Master], f: Gewichtsform| -> crate::model::QTensor {
-        let (w, s) = gewicht_aus_master_als(mm, t.cols(), MASTER_FRAC, f);
+        let (w, s) = gewicht_wie_quelle(t, mm, t.cols(), f);
         crate::model::QTensor {
             data: std::sync::Arc::new(crate::model::Gewichtsdaten::Speicher(w)),
             shape: t.shape.clone(),
@@ -1902,6 +3754,11 @@ pub enum Auswahl {
     NurMischer,
     /// Nur die Zustandsschicht, alle sechs Matrizen.
     NurZustand,
+    /// ⚑ **Nur eine Matrix der Aufmerksamkeit** (0 q, 1 k, 2 v, 3 o;
+    /// Messwerkzeug 2026-12-18): Ein Schritt auf die Aufmerksamkeit der
+    /// letzten Ebene liess die Haltemenge am Modell mit vier Stroemen
+    /// entgleisen; welche der vier?
+    NurAufmerksamkeit(u8),
     /// Nur deren grosse Projektionen (`in_proj_qkv`, `in_proj_z`, `out_proj`),
     /// ohne die Torzeilen `in_proj_b`, `in_proj_a` und ohne die Faltung.
     NurZustandsprojektionen,
@@ -1929,6 +3786,7 @@ impl Auswahl {
             (Self::OhneRouter, k) => k != Matrixkennung::Router,
             (Self::NurMischer, k) => matches!(k, Matrixkennung::Aufmerksamkeit(_) | Matrixkennung::Zustand(_)),
             (Self::NurZustand, k) => matches!(k, Matrixkennung::Zustand(_)),
+            (Self::NurAufmerksamkeit(n), k) => k == Matrixkennung::Aufmerksamkeit(*n),
             (Self::NurZustandsprojektionen, k) => matches!(k, Matrixkennung::Zustand(0 | 1 | 4)),
             (Self::NurEingangsprojektionen, k) => matches!(k, Matrixkennung::Zustand(0 | 1)),
             (Self::NurAusgangsprojektion, k) => k == Matrixkennung::Zustand(4),
@@ -1968,6 +3826,7 @@ impl Auswahl {
             Self::NurZustandsprojektionen => "nur die Projektionen der Zustandsschicht",
             Self::NurEingangsprojektionen => "nur in_proj_qkv und in_proj_z",
             Self::NurAusgangsprojektion => "nur out_proj",
+            Self::NurAufmerksamkeit(n) => ["nur q_proj", "nur k_proj", "nur v_proj", "nur o_proj"][(*n as usize).min(3)],
         }
     }
 }
@@ -2290,7 +4149,7 @@ pub fn sammlung_anwenden(
             // `schritt_normiert_je_zeile` faellt bei Breite 0 selbst auf
             // die Matrixnormierung zurueck, also steht hier kein zweiter
             // Zweig, der auseinanderlaufen koennte.
-            schritt_normiert_je_zeile(mm, summe, sammlung.zeilenbreite(*k), kn, v.lr_nenner);
+            schritt_normiert_je_zeile(mm, summe, sammlung.zeilenbreite(*k), kn, sammlung.nenner_fuer(*k, v.lr_nenner));
         } else {
             schritt_aus_summe(mm, summe, kn);
         }
@@ -2476,8 +4335,8 @@ fn gemisch_rueckwaerts(
 ) -> Result<Vec<Vec<i32>>, Shardfehler> {
     use integer_llm_kernels::fixed_point::rescale_i64;
     use integer_llm_kernels::trainingsschritt::{
-        begrenze, gradienten_der_aufmerksamkeit_aus_gradient, gradienten_des_gemisches,
-        normrueckwaerts, Expertengewichte, Gemischvorgaben,
+        begrenze, gradienten_der_aufmerksamkeit_aus_gradient,
+        normrueckwaerts, Gemischvorgaben,
     };
     use std::collections::BTreeMap;
 
@@ -2515,35 +4374,11 @@ fn gemisch_rueckwaerts(
     let mut g_experten: BTreeMap<u16, [Vec<i64>; 3]> = BTreeMap::new();
     let mut g_residual: Vec<Vec<i32>> = Vec::with_capacity(hidden.len());
 
+    // Die Master aendern sich erst in der Fortschreibung am Ende.
+    let mut halde = Expertenhalde::new();
     for (nr, g_y) in g_aus.iter().enumerate() {
         let teil = &spur.gemisch[nr];
         // Die Experten dieser Position, quantisiert aus ihren Mastern.
-        let halde: Vec<QuantisierterExperte> = teil
-            .experten
-            .iter()
-            .map(|i| {
-                let mm = &experten[i];
-                let ex = &moe.experts[*i as usize];
-                let (gw, gs) = gewicht_aus_master_als(&mm[0], hs, MASTER_FRAC, form.fuer(&ex.gate_proj));
-                let (uw, us) = gewicht_aus_master_als(&mm[1], hs, MASTER_FRAC, form.fuer(&ex.up_proj));
-                let (dw, ds) = gewicht_aus_master_als(&mm[2], is, MASTER_FRAC, form.fuer(&ex.down_proj));
-                (gw, gs, uw, us, dw, ds)
-            })
-            .collect();
-        let ew: Vec<Expertengewichte<'_>> = halde
-            .iter()
-            .map(|(g, gs, u, us, d, ds)| Expertengewichte {
-                gate: g,
-                gate_skalen: gs,
-                up: u,
-                up_skalen: us,
-                down: d,
-                down_skalen: ds,
-            })
-            .collect();
-
-        // Zweite Residualaddition: beide Zweige bekommen `g_y`, der
-        // Block auf seinem Bus.
         let g_block: Vec<i32> = g_y
             .iter()
             .enumerate()
@@ -2551,71 +4386,10 @@ fn gemisch_rueckwaerts(
                 begrenze(rescale_i64(i64::from(*x), aus_frac[i], m_bus))
             })
             .collect();
-        let gr = gradienten_des_gemisches(
-            &g_block,
-            &spur.norm_mitte[nr],
-            &teil.experten,
-            &teil.gewichte,
-            &teil.ausgaben,
-            &teil.teile,
-            &ew,
-            &rw,
-            &rs,
-            tab.silu,
-            tab.silu_grad,
-            m_vorgaben,
-            gv,
+        let eingang_mlp = gemischblock_rueckwaerts(
+            m, moe, experten, &mut halde, form, &g_block, &spur.norm_mitte[nr], teil, (&rw, &rs), geteilt_gew.as_ref(), &acc_mlp, m_vorgaben, gv,
+            tab, &mut g_router, &mut g_experten, &mut g_geteilt,
         );
-        for (z, p) in g_router.iter_mut().zip(gr.router.iter()) {
-            *z = z.saturating_add(i64::from(*p));
-        }
-        // ⚑ **Der geteilte Experte rueckwaerts.** `block = gemischt +
-        //   geteilt · s`: Der Gemischanteil bekommt `g` unveraendert (oben),
-        //   das MLP `g · s`, das Tor `Σ g · geteilt · s · (1 − s)` als eine
-        //   Zahl, die durch seine eine Zeile laeuft. Die Eingangsgradienten
-        //   addieren sich, alle auf `act_frac`.
-        let mut eingang_mlp: Vec<i64> = gr.eingang.iter().map(|x| i64::from(*x)).collect();
-        if let (Some((ge, w)), Some(gt), Some(gsum)) = (&geteilt_gew, &teil.geteilt, g_geteilt.as_mut()) {
-            let (g_mlp, g_tor) = torzweig_rueckwaerts(&g_block, &gt.ausgabe, gt.faktor, m.sigmoid_aus_frac, &acc_mlp);
-            let mv = integer_llm_kernels::trainingsschritt::Mlpvorgaben {
-                intermediate_size: ge.zwischen,
-                gate_frac: ge.gate_frac,
-                up_frac: ge.up_frac,
-                down_in_frac: ge.down_in_frac,
-                ..m_vorgaben
-            };
-            let mg = integer_llm_kernels::trainingsschritt::gradienten_des_mlp_aus_gradient(
-                &g_mlp, &spur.norm_mitte[nr], &gt.spur,
-                &w[0].0, &w[0].1, &w[1].0, &w[1].1, &w[2].0, &w[2].1,
-                tab.silu, tab.silu_grad, Default::default(), mv,
-            );
-            for (ziel, quelle) in gsum.iter_mut().take(3).zip([&mg.gate, &mg.up, &mg.down]) {
-                for (z, p) in ziel.iter_mut().zip(quelle.iter()) {
-                    *z = z.saturating_add(i64::from(*p));
-                }
-            }
-            let gx_tor = integer_llm_kernels::backward::linear_backward_summierend(
-                &[g_tor], &spur.norm_mitte[nr], &w[3].0, hs, &w[3].1, m_bus, m_vorgaben.act_frac, &mut gsum[3],
-            );
-            for ((z, a), b) in eingang_mlp.iter_mut().zip(&mg.eingang).zip(&gx_tor) {
-                *z += i64::from(*a) + i64::from(*b);
-            }
-        }
-        let eingang_mlp: Vec<i32> = eingang_mlp.into_iter().map(begrenze).collect();
-        for (i, mg) in &gr.experten {
-            let ziel = g_experten
-                .entry(*i)
-                .or_insert_with(|| [vec![0i64; hs * is], vec![0i64; hs * is], vec![0i64; hs * is]]);
-            for (z, p) in ziel[0].iter_mut().zip(mg.gate.iter()) {
-                *z = z.saturating_add(i64::from(*p));
-            }
-            for (z, p) in ziel[1].iter_mut().zip(mg.up.iter()) {
-                *z = z.saturating_add(i64::from(*p));
-            }
-            for (z, p) in ziel[2].iter_mut().zip(mg.down.iter()) {
-                *z = z.saturating_add(i64::from(*p));
-            }
-        }
 
         // Durch die zweite Normierung, dann beide Zweige der ersten
         // Addition auf die Kanalskala des Residualstroms.
@@ -2661,7 +4435,7 @@ fn gemisch_rueckwaerts(
             let a_breiten = [hs, hs, hs, m.num_heads * m.head_dim];
             let a_umgerechnet: Vec<(Vec<i8>, Vec<u8>)> = (0..4)
                 .map(|n| {
-                    gewicht_aus_master_als(&aufmerksamkeit[n], a_breiten[n], MASTER_FRAC, form.fuer(achtsamkeitstensor(ebene, n)))
+                    gewicht_wie_quelle(achtsamkeitstensor(ebene, n), &aufmerksamkeit[n], a_breiten[n], form.fuer(achtsamkeitstensor(ebene, n)))
                 })
                 .collect();
             let a_gew = integer_llm_kernels::trainingsschritt::Aufmerksamkeitsgewichte {
@@ -3060,5 +4834,437 @@ mod formregel {
         assert_eq!(Formregel::WieArtefakt.fuer(&i), Gewichtsform::Int8, "eine int8-Insel im ternaeren Artefakt");
         assert_eq!(Formregel::Einheitlich(Gewichtsform::Ternaer).fuer(&i), Gewichtsform::Ternaer, "Umwandlung");
         assert_eq!(Formregel::Einheitlich(Gewichtsform::Int8).fuer(&i), Gewichtsform::Int8);
+    }
+}
+
+#[cfg(test)]
+mod vierstrom_v1a_proben {
+    use super::*;
+
+    /// Das Zufallsmodell der Bauart mit vier Stroemen (`MYL_VIERSTROM_MINI`,
+    /// gebaut mit `tests/test_flashnext_mini.py` und `MYL_FLASHNEXT_BEHALTEN`).
+    fn mini() -> Option<IntegerModel> {
+        let p = std::env::var_os("MYL_VIERSTROM_MINI")?;
+        Some(crate::loader::load_model(std::path::Path::new(&p)).expect("das Zufallsmodell laedt"))
+    }
+
+    fn folgen(vokabular: usize) -> Vec<Vec<usize>> {
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        (0..2)
+            .map(|_| {
+                (0..12)
+                    .map(|_| {
+                        s ^= s << 13;
+                        s ^= s >> 7;
+                        s ^= s << 17;
+                        2 + (s % (vokabular as u64 - 2)) as usize
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn mittlerer_verlust(logits: &[Vec<Vec<i32>>], folgen: &[Vec<usize>]) -> f64 {
+        let (mut summe, mut anzahl) = (0.0f64, 0usize);
+        for (lf, folge) in logits.iter().zip(folgen) {
+            for (pos, l) in lf.iter().enumerate() {
+                let w: Vec<f64> = l.iter().map(|&v| f64::from(v) / 65536.0).collect();
+                let mx = w.iter().cloned().fold(f64::MIN, f64::max);
+                let z: f64 = w.iter().map(|v| (v - mx).exp()).sum();
+                summe += -(w[folge[pos + 1]] - mx - z.ln());
+                anzahl += 1;
+            }
+        }
+        summe / anzahl as f64
+    }
+
+    /// ⛔️ **V2 mit nur der letzten Ebene ist V1b**: dieselben Logits und
+    /// derselbe Abdruck der angewandten Schritte, zwei Schritte lang.
+    #[test]
+    fn v2_gleich_v1b() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs = folgen(m.vocab_size);
+        let l = m.num_layers;
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let v = Shardvorgaben { von: l - 1, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+        let (eingaenge, mitten) = vierstrom_abgriffe(&m, &fs);
+        let mut g1 = Shardgewichte::aus_modell(&m, l - 1, l).expect("Gewichte");
+        let mut g2 = Shardgewichte::aus_modell(&m, l - 1, l).expect("Gewichte");
+        for schritt in 0..2u64 {
+            let vs = Shardvorgaben { schritt, ..v };
+            let (mut s1, mut s2) = (Sammlung::normiert(), Sammlung::normiert());
+            let a = vierstrom_letzte_ebene_lernen(&m, &mut g1, &vs, &fs, &eingaenge, &mitten, &mut Fortschreibung::Sammeln(&mut s1)).expect("V1b");
+            let b = vierstrom_ebenen_lernen(&m, &mut g2, &vs, &fs, &eingaenge, true, &mut Fortschreibung::Sammeln(&mut s2)).expect("V2");
+            assert_eq!(a, b, "Schritt {schritt}: Logits verschieden");
+            let (r1, r2) = (sammlung_anwenden(&s1, &mut g1, &vs), sammlung_anwenden(&s2, &mut g2, &vs));
+            assert_eq!(r1.abdruck, r2.abdruck, "Schritt {schritt}: Abdruck verschieden");
+        }
+    }
+
+    /// ⛔️ **V2 ueber zwei Ebenen**: vor dem Schritt dieselben Logits wie die
+    /// Inferenz (V1a auf den Mitten der Inferenz; die Ebene darunter mischt
+    /// rekurrent, also ist das auch der Abgleich des Zustandsweges), danach
+    /// sinkt der Verlust in jedem Schritt und tiefer als mit einer Ebene.
+    #[test]
+    fn v2_zwei_ebenen_lernen() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs = folgen(m.vocab_size);
+        let l = m.num_layers;
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let (_, mitten) = vierstrom_abgriffe(&m, &fs);
+        let mut g0 = Shardgewichte::aus_modell(&m, l - 1, l).expect("Gewichte");
+        let v0 = Shardvorgaben { von: l - 1, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+        let inferenz = vierstrom_letztes_gemisch_lernen(&m, &mut g0, &v0, &fs, &mitten, &mut Fortschreibung::Messen).expect("V1a");
+        let lauf = |von: usize| -> Vec<f64> {
+            let (eingaenge, _) = vierstrom_abgriffe_ab(&m, &fs, von);
+            let mut gew = Shardgewichte::aus_modell(&m, von, l).expect("Gewichte");
+            let v = Shardvorgaben { von, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+            let mut verluste = Vec::new();
+            for schritt in 0..5u64 {
+                let vs = Shardvorgaben { schritt, ..v };
+                let mut sm = Sammlung::normiert();
+                let lg = vierstrom_ebenen_lernen(&m, &mut gew, &vs, &fs, &eingaenge, true, &mut Fortschreibung::Sammeln(&mut sm)).expect("V2");
+                if schritt == 0 {
+                    assert_eq!(lg, inferenz, "ab Ebene {von}: vor dem Schritt nicht die Logits der Inferenz");
+                }
+                assert!(sammlung_anwenden(&sm, &mut gew, &vs).aus_der_form.is_none());
+                verluste.push(mittlerer_verlust(&lg, &fs));
+            }
+            verluste
+        };
+        let eine = lauf(l - 1);
+        let zwei = lauf(l - 2);
+        eprintln!("V2 eine Ebene {eine:?}\nV2 zwei Ebenen {zwei:?}");
+        for w in zwei.windows(2) {
+            assert!(w[1] < w[0], "zwei Ebenen: der Verlust sinkt nicht in jedem Schritt: {zwei:?}");
+        }
+        assert!(zwei.last() < eine.last(), "zwei Ebenen lernen nicht mehr als eine: {zwei:?} gegen {eine:?}");
+    }
+
+    /// ⛔️ **Der Gradient nach dem Eingang zweier Ebenen gegen endliche
+    /// Differenzen.** Der Eingang der Ebene `L-2` an einer Position wird in
+    /// zufaelligen Richtungen gestoert; die gemessene Aenderung des Verlusts
+    /// (Summe ueber die Positionen) gegen die vorhergesagte
+    /// `sum_c dx_c / 2^G * delta_c / 2^frac_c`: Steigung nahe 1, enger
+    /// Zusammenhang. 📌 Die Probe ist da, weil „der Verlust sinkt" einen
+    /// fehlenden Torblockanteil im Gradienten zwischen den Ebenen nicht
+    /// bemerkt hat (Mutation am 2026-12-18).
+    #[test]
+    fn v2_eingangsgradient_gegen_differenzen() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs: Vec<Vec<usize>> = folgen(m.vocab_size).into_iter().take(1).collect();
+        let l = m.num_layers;
+        let von = l - 2;
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let v = Shardvorgaben { von, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+        let (eingaenge, _) = vierstrom_abgriffe_ab(&m, &fs, von);
+        let mut gew = Shardgewichte::aus_modell(&m, von, l).expect("Gewichte");
+        let mut ab = Vec::new();
+        let lg = vierstrom_ebenen_innen(&m, &mut gew, &v, &fs, &eingaenge, true, &mut Fortschreibung::Messen, Some(&mut ab)).expect("V2");
+        let n = (fs[0].len() - 1) as f64;
+        let basis = mittlerer_verlust(&lg, &fs) * n;
+        let fracs = m.vierstrom.as_deref().expect("vier Stroeme").eingang(von).to_vec();
+        let p0 = 2usize;
+        // 📌 Bei 32 bis 96 Stufen ueberdeckt das Runden der Ganzzahlrechnung
+        //    die Aenderung (Zusammenhang 0,34 bis 0,82); ab 256 traegt sie
+        //    (0,96), bei 768 0,99.
+        const GROESSE: i32 = 768;
+        let dx = &ab[0][0][p0];
+        let mut zustand = 0x9e37_79b9_7f4a_7c15u64;
+        let (mut vorher, mut gemessen) = (Vec::new(), Vec::new());
+        for _ in 0..60 {
+            let mut gestoert = eingaenge.clone();
+            let mut erwartet = 0.0f64;
+            for (c, w) in gestoert[0][p0].iter_mut().enumerate() {
+                zustand = zustand.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let d: i32 = if zustand >> 63 == 1 { GROESSE } else { -GROESSE };
+                *w = (i32::from(*w) + d).clamp(-32768, 32767) as i16;
+                erwartet += f64::from(dx[c]) / f64::from(1u32 << VIERSTROM_G_FRAC) * f64::from(d) / f64::from(1u32 << fracs[c]);
+            }
+            let lg2 = vierstrom_ebenen_lernen(&m, &mut gew, &v, &fs, &gestoert, true, &mut Fortschreibung::Messen).expect("V2");
+            vorher.push(erwartet);
+            gemessen.push(mittlerer_verlust(&lg2, &fs) * n - basis);
+        }
+        let k = vorher.len() as f64;
+        let (mx, my) = (vorher.iter().sum::<f64>() / k, gemessen.iter().sum::<f64>() / k);
+        let sxy: f64 = vorher.iter().zip(&gemessen).map(|(a, b)| (a - mx) * (b - my)).sum();
+        let sxx: f64 = vorher.iter().map(|a| (a - mx) * (a - mx)).sum();
+        let syy: f64 = gemessen.iter().map(|b| (b - my) * (b - my)).sum();
+        let steigung = sxy / sxx;
+        let r = sxy / (sxx * syy).sqrt();
+        eprintln!("V2 Eingangsgradient: Steigung {steigung:.3}, Zusammenhang {r:.3}");
+        assert!((0.85..1.15).contains(&steigung), "Steigung {steigung}");
+        assert!(r > 0.97, "Zusammenhang {r}");
+    }
+
+    /// ⛔️ **Die Mischerhaelfte gegen endliche Differenzen**, an der
+    /// Aufmerksamkeit (`L-1`).
+    ///
+    /// ⚠️ **Nicht am Zustandsmischer des Zufallsmodells**: Dessen ganzzahliger
+    /// Vorwaertsweg springt (leise Wertkoepfe, von der torgesteuerten Norm
+    /// aufgeblasen; Stufen der SiLU-Tabelle, siehe `zustandsrueckprobe`), und die
+    /// Messung war weder in zufaelligen Richtungen noch gegen den Gradienten
+    /// monoton in der Schrittweite (2026-12-18). Die Zustandshaelfte prueft
+    /// `vierstrom_rueckprobe` am echten Modell.
+    /// Verlust
+    /// `L = sum_p sum_c r_pc * x_mitte_pc` mit festem Zufall `r` (reell), also
+    /// ohne Gemisch: Dessen Expertenwahl kippt bei jeder Stoerung und macht
+    /// den Verlust des ganzen Netzes sprunghaft (gemessen: gleiche Streuung bei
+    /// 24 und 768 Stufen). Gestoert wird senkrecht zum Anteil ueber die
+    /// Identitaet des Einspeisens; dann misst die Probe allein den Weg ueber
+    /// Torblock vor dem Mischer und Mischer. Zentrale Differenzen.
+    /// 📌 Ohne die Projektion traegt dieser Weg am Zufallsmodell rund 3 % der
+    /// Aenderung, und ein fehlender Anteil, eine fehlende Umrechnung der Skala
+    /// oder ein fehlendes `dt` blieben in den Proben des ganzen Netzes still
+    /// (Mutationen am 2026-12-18).
+    #[test]
+    fn mischerhaelfte_gegen_differenzen() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs: Vec<Vec<usize>> = folgen(m.vocab_size).into_iter().take(1).collect();
+        let l = m.num_layers;
+        let vs = m.vierstrom.as_deref().expect("vier Stroeme");
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let groesse: f64 = 1024.0;
+        for e in [l - 1] {
+            let (eingaenge, _) = vierstrom_abgriffe_ab(&m, &fs, e);
+            let x = &eingaenge[0];
+            let gew = Shardgewichte::aus_modell(&m, e, e + 1).expect("Gewichte");
+            let Ebenenstand::Gemisch { mischer, .. } = &gew.master[0] else { panic!("Gemisch erwartet") };
+            let ebene = &m.layers[e];
+            let Feedforward::Moe(moe) = &ebene.ffn else { panic!("Gemisch erwartet") };
+            let is = moe.experts[0].gate_proj.shape[0];
+            let a_v = vorgaben_der_ebene(&m, &ebene.scales, e, is, 0, 1, nenner, Gewichtsform::Int8).bloecke().0;
+            let fm = vs.ebenen[e].vor_gemisch.ein_fracs.clone();
+            let fx = vs.eingang(e).to_vec();
+            let mut zustand = 0x2545_f491_4f6c_dd1du64 ^ e as u64;
+            let mut zufall = || {
+                zustand = zustand.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                zustand >> 33
+            };
+            // r auf G_FRAC: dL/dx_mitte (reell) = r / 2^G, bis +-0,25. 📌 Mit
+            // reell +-0,001 ging die Aenderung im Runden des Vorwaertsweges
+            // unter (Steigung 0,71, Zusammenhang 0,82).
+            let halb = 1i64 << (VIERSTROM_G_FRAC - 2);
+            let r: Vec<Vec<i32>> =
+                (0..x.len()).map(|_| (0..fm.len()).map(|_| ((zufall() as i64 % (2 * halb)) - halb) as i32).collect()).collect();
+            let verlust = |xs: &[Vec<i16>]| -> f64 {
+                let (_, mitten) = mischerhaelfte_vorwaerts(&m, e, xs, mischer, gew.form, a_v).expect("vorwaerts");
+                mitten
+                    .iter()
+                    .zip(&r)
+                    .map(|(mz, rz)| {
+                        mz.iter().zip(rz).zip(&fm).map(|((&w, &g), &f)| f64::from(g) / f64::from(1u32 << VIERSTROM_G_FRAC) * f64::from(w) / f64::from(1u32 << f)).sum::<f64>()
+                    })
+                    .sum()
+            };
+            let (h, _) = mischerhaelfte_vorwaerts(&m, e, x, mischer, gew.form, a_v).expect("vorwaerts");
+            let (dx, rest, _) = mischerhaelfte_rueckwaerts(&m, e, h, &r, a_v, true);
+            let dx = dx.expect("verlangt");
+            let p0 = 2usize;
+            let w_rest: Vec<f64> = rest[p0].iter().zip(&fx).map(|(&g, &f)| f64::from(g) / f64::from(1u32 << f)).collect();
+            let w_misch: Vec<f64> = dx[p0].iter().zip(&rest[p0]).zip(&fx).map(|((&a, &b), &f)| f64::from(a - b) / f64::from(1u32 << f)).collect();
+            let ww: f64 = w_rest.iter().map(|v| v * v).sum();
+            let (mut vorher, mut gemessen) = (Vec::new(), Vec::new());
+            for _ in 0..60 {
+                let roh: Vec<f64> = (0..fx.len()).map(|_| if zufall() & 1 == 1 { groesse } else { -groesse }).collect();
+                let anteil: f64 = roh.iter().zip(&w_rest).map(|(a, b)| a * b).sum::<f64>() / ww;
+                let d: Vec<i32> = roh.iter().zip(&w_rest).map(|(a, b)| (a - anteil * b).round() as i32).collect();
+                let seite = |vz: i32| {
+                    let mut xs = x.clone();
+                    for (w, dc) in xs[p0].iter_mut().zip(&d) {
+                        *w = (i32::from(*w) + vz * dc).clamp(-32768, 32767) as i16;
+                    }
+                    verlust(&xs)
+                };
+                gemessen.push((seite(1) - seite(-1)) / 2.0);
+                vorher.push(d.iter().zip(&w_misch).map(|(&dc, w)| f64::from(dc) * w / f64::from(1u32 << VIERSTROM_G_FRAC)).sum::<f64>());
+            }
+            let k = vorher.len() as f64;
+            let (mx, my) = (vorher.iter().sum::<f64>() / k, gemessen.iter().sum::<f64>() / k);
+            let sxy: f64 = vorher.iter().zip(&gemessen).map(|(a, b)| (a - mx) * (b - my)).sum();
+            let sxx: f64 = vorher.iter().map(|a| (a - mx) * (a - mx)).sum();
+            let syy: f64 = gemessen.iter().map(|b| (b - my) * (b - my)).sum();
+            let (steigung, zus) = (sxy / sxx, sxy / (sxx * syy).sqrt());
+            eprintln!("Mischerhaelfte Ebene {e}: Steigung {steigung:.3}, Zusammenhang {zus:.3}");
+            assert!((0.85..1.15).contains(&steigung), "Ebene {e}: Steigung {steigung}");
+            assert!(zus > 0.95, "Ebene {e}: Zusammenhang {zus}");
+        }
+    }
+
+    /// ⛔️ **Der Gradient kommt richtig durch die obere Ebene**: Nur die
+    /// untere Ebene bewegt (die Schritte der oberen verworfen), sinkt der
+    /// Verlust; mit umgedrehtem Vorzeichen (Gegenprobe, umgedrehte Summen) steigt er.
+    #[test]
+    fn v2_nur_die_untere_ebene() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs = folgen(m.vocab_size);
+        let l = m.num_layers;
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let (eingaenge, _) = vierstrom_abgriffe_ab(&m, &fs, l - 2);
+        let lauf = |umgedreht: bool| -> Vec<f64> {
+            let mut gew = Shardgewichte::aus_modell(&m, l - 2, l).expect("Gewichte");
+            let v = Shardvorgaben { von: l - 2, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+            let mut verluste = Vec::new();
+            for schritt in 0..4u64 {
+                let vs = Shardvorgaben { schritt, ..v };
+                let mut sm = Sammlung::normiert();
+                let lg = vierstrom_ebenen_lernen(&m, &mut gew, &vs, &fs, &eingaenge, true, &mut Fortschreibung::Sammeln(&mut sm)).expect("V2");
+                sm.ebene_verwerfen(1);
+                if umgedreht {
+                    sm.vorzeichen_umdrehen();
+                }
+                sammlung_anwenden(&sm, &mut gew, &vs);
+                verluste.push(mittlerer_verlust(&lg, &fs));
+            }
+            verluste
+        };
+        let abwaerts = lauf(false);
+        let aufwaerts = lauf(true);
+        eprintln!("V2 nur unten {abwaerts:?}\nV2 nur unten, Vorzeichen umgedreht {aufwaerts:?}");
+        assert!(abwaerts.last() < abwaerts.first(), "nur die untere Ebene: der Verlust sinkt nicht: {abwaerts:?}");
+        assert!(aufwaerts.last() > aufwaerts.first(), "Gegenprobe: mit umgedrehtem Vorzeichen sinkt er auch: {aufwaerts:?}");
+    }
+
+    /// ⛔️ **Messen gibt dieselben Logits wie Lernen** (V1a und V1b) und laesst
+    /// die Master stehen.
+    #[test]
+    fn messen_gleich_lernen() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs = folgen(m.vocab_size);
+        let l = m.num_layers;
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let v = Shardvorgaben { von: l - 1, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+        let (eingaenge, mitten) = vierstrom_abgriffe(&m, &fs);
+        let mut gew = Shardgewichte::aus_modell(&m, l - 1, l).expect("Gewichte");
+        let mut sm = Sammlung::normiert();
+        let a = vierstrom_letztes_gemisch_lernen(&m, &mut gew, &v, &fs, &mitten, &mut Fortschreibung::Sammeln(&mut sm)).expect("V1a");
+        let b = vierstrom_letztes_gemisch_lernen(&m, &mut gew, &v, &fs, &mitten, &mut Fortschreibung::Messen).expect("V1a messen");
+        assert_eq!(a, b);
+        if matches!(m.layers[l - 1].mischer, crate::model::Mischer::Achtsamkeit(_)) {
+            let c = vierstrom_letzte_ebene_lernen(&m, &mut gew, &v, &fs, &eingaenge, &mitten, &mut Fortschreibung::Messen).expect("V1b messen");
+            assert_eq!(a, c);
+        }
+    }
+
+    /// ⛔️ **V1b am Zufallsmodell**: Mischer und Gemisch der letzten Ebene
+    /// lernen; vor dem Schritt dieselben Logits wie V1a (die Spur des Mischers
+    /// ergibt dasselbe `x_mitte`, sonst Fehler), danach sinkt der Verlust, und
+    /// zwar tiefer als mit dem Gemisch allein.
+    #[test]
+    fn die_letzte_ebene_lernt() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        if !matches!(m.layers[m.num_layers - 1].mischer, crate::model::Mischer::Achtsamkeit(_)) {
+            eprintln!("die letzte Ebene des Zufallsmodells ist keine Aufmerksamkeit: Probe uebersprungen");
+            return;
+        }
+        let fs = folgen(m.vocab_size);
+        let l = m.num_layers;
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let v = Shardvorgaben { von: l - 1, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+        let (eingaenge, mitten) = vierstrom_abgriffe(&m, &fs);
+        let lauf = |mit_mischer: bool| -> Vec<f64> {
+            let mut gew = Shardgewichte::aus_modell(&m, l - 1, l).expect("Gewichte");
+            let mut verluste = Vec::new();
+            for schritt in 0..5u64 {
+                let vs = Shardvorgaben { schritt, ..v };
+                let mut sm = Sammlung::normiert();
+                let lg = if mit_mischer {
+                    vierstrom_letzte_ebene_lernen(&m, &mut gew, &vs, &fs, &eingaenge, &mitten, &mut Fortschreibung::Sammeln(&mut sm)).expect("V1b")
+                } else {
+                    vierstrom_letztes_gemisch_lernen(&m, &mut gew, &vs, &fs, &mitten, &mut Fortschreibung::Sammeln(&mut sm)).expect("V1a")
+                };
+                assert!(sammlung_anwenden(&sm, &mut gew, &vs).aus_der_form.is_none());
+                verluste.push(mittlerer_verlust(&lg, &fs));
+            }
+            verluste
+        };
+        let nur_gemisch = lauf(false);
+        let ganze_ebene = lauf(true);
+        eprintln!("V1a {nur_gemisch:?}\nV1b {ganze_ebene:?}");
+        assert_eq!(nur_gemisch[0], ganze_ebene[0], "vor dem Schritt verschieden");
+        for w in ganze_ebene.windows(2) {
+            assert!(w[1] < w[0], "V1b: der Verlust sinkt nicht in jedem Schritt: {ganze_ebene:?}");
+        }
+        assert!(ganze_ebene.last() < nur_gemisch.last(), "V1b lernt nicht mehr als V1a: {ganze_ebene:?} gegen {nur_gemisch:?}");
+    }
+
+    /// ⛔️ **V1a am Zufallsmodell**: Vor dem ersten Schritt rechnet der
+    /// Trainingsweg dieselben Logits wie die Inferenz (die Spur stimmt), und
+    /// ueber Durchgaenge auf denselben Folgen sinkt der Verlust (der Rueckweg
+    /// zeigt in die richtige Richtung).
+    #[test]
+    fn das_letzte_gemisch_lernt() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs = folgen(m.vocab_size);
+        let l = m.num_layers;
+        let mut gew = Shardgewichte::aus_modell(&m, l - 1, l).expect("Gewichte der letzten Ebene");
+        // Die Schrittweite von `trainingsguete` ohne Schalter.
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let v = Shardvorgaben { von: l - 1, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+        // 1. Vor dem Schritt: dieselben Logits wie die Inferenz.
+        let mut sammlung = Sammlung::neu();
+        let mitten = vierstrom_mitten(&m, &fs);
+        let vorher = vierstrom_letztes_gemisch_lernen(&m, &mut gew, &v, &fs, &mitten, &mut Fortschreibung::Sammeln(&mut sammlung)).expect("V1a");
+        let lf = m.config.logit_frac_bits;
+        for (folge, lf_folge) in fs.iter().zip(&vorher) {
+            let mut cache = crate::kv_cache::KVCache::new(m.num_layers, m.num_kv_heads);
+            for (pos, l_train) in lf_folge.iter().enumerate() {
+                let l_inf = m.forward_token(folge[pos], pos, &mut cache);
+                let (a, b) = (l_train.iter().enumerate().max_by_key(|x| x.1).map(|x| x.0), l_inf.iter().enumerate().max_by_key(|x| x.1).map(|x| x.0));
+                assert_eq!(a, b, "Position {pos}: anderes wahrscheinlichstes Token");
+                let abstand = l_train
+                    .iter()
+                    .zip(&l_inf)
+                    .map(|(&t, &i)| (i64::from(t) - (i64::from(i) << (16 - lf))).abs())
+                    .max()
+                    .unwrap_or(0);
+                assert!(abstand <= 1 << (16 - lf), "Position {pos}: Logits weichen um {abstand} ab");
+            }
+        }
+        // 2. Lernen: mehrere Durchgaenge, der Verlust sinkt.
+        let mut verluste = vec![mittlerer_verlust(&vorher, &fs)];
+        for schritt in 1..=6u64 {
+            let vs = Shardvorgaben { schritt, ..v };
+            // Wie `trainingsguete --normiert`: sammeln, dann je Matrix auf ihr
+            // Betragsmaximum normiert anwenden.
+            let mut sm = Sammlung::normiert();
+            let lg = vierstrom_letztes_gemisch_lernen(&m, &mut gew, &vs, &fs, &mitten, &mut Fortschreibung::Sammeln(&mut sm)).expect("V1a");
+            let erg = sammlung_anwenden(&sm, &mut gew, &vs);
+            assert!(erg.aus_der_form.is_none(), "Schritt {schritt}: die Uebertragungsform verlassen");
+            verluste.push(mittlerer_verlust(&lg, &fs));
+        }
+        eprintln!("V1a Verluste: {verluste:?}");
+        // ⚑ Der erste Wert ist vor jedem Schritt, der zweite ebenso (die
+        //   Sammelrunde oben bewegt nichts); danach muss jeder Durchgang
+        //   tiefer liegen. Gemessen 2026-12-18: 11,548 auf 11,406 in fuenf
+        //   normierten Schritten.
+        for w in verluste[1..].windows(2) {
+            assert!(w[1] < w[0], "der Verlust sinkt nicht in jedem Schritt: {verluste:?}");
+        }
+        assert!(verluste.last().expect("Verluste") < &(verluste[0] * 0.995), "der Verlust sinkt zu wenig: {verluste:?}");
     }
 }

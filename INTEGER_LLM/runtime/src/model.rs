@@ -438,7 +438,7 @@ pub struct QTensor {
 #[derive(Clone, Default)]
 pub struct Kartenplatz(
     std::sync::Arc<
-        std::sync::OnceLock<Option<(std::sync::Weak<Gewichtsdaten>, integer_llm_kernels::ressourcen::karten::Dauermatrix)>>,
+        std::sync::OnceLock<Option<(std::sync::Weak<Gewichtsdaten>, integer_llm_kernels::ressourcen::beschleunigt::Dauermatrix)>>,
     >,
 );
 
@@ -498,8 +498,8 @@ impl QTensor {
     /// der `Weak` lebt, kann an derselben Adresse kein anderes Objekt
     /// entstehen. Dieselbe Regel wie beim Kopf (`LmHead::auf_karte`): keine
     /// veraltete Kopie auf der Karte.
-    pub fn auf_karte(&self) -> Option<&integer_llm_kernels::ressourcen::karten::Dauermatrix> {
-        use integer_llm_kernels::ressourcen::karten::{Dauermatrix, Gewichte};
+    pub fn auf_karte(&self) -> Option<&integer_llm_kernels::ressourcen::beschleunigt::Dauermatrix> {
+        use integer_llm_kernels::ressourcen::beschleunigt::{Dauermatrix, Gewichte};
         if self.shape.len() != 2 {
             return None;
         }
@@ -552,8 +552,8 @@ impl QTensor {
     /// und nur fuer Gewichte, die auch `auf_karte` legen wuerde. Rueckgabe:
     /// liegt sie jetzt auf einer Karte?
     #[cfg(any(feature = "cuda", feature = "rocm"))]
-    pub fn ort_festlegen(&self, ziel: Option<&integer_llm_kernels::ressourcen::karten::Wegkarte>) -> bool {
-        use integer_llm_kernels::ressourcen::karten::{Dauermatrix, Gewichte};
+    pub fn ort_festlegen(&self, ziel: Option<&integer_llm_kernels::ressourcen::beschleunigt::Wegkarte>) -> bool {
+        use integer_llm_kernels::ressourcen::beschleunigt::{Dauermatrix, Gewichte};
         if self.shape.len() != 2 || crate::kartenweg::KARTENWEG_AKTIV.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
@@ -1226,6 +1226,24 @@ impl TransformerLayer {
                 .any(|x| [&x.gate_proj, &x.up_proj, &x.down_proj].iter().any(|t| t.ist_ternaer())),
         };
         achtsamkeit || mlp
+    }
+
+    /// **Traegt diese Ebene Vierbitgewichte?** Wie [`Self::ist_ternaer`]:
+    /// Projektionen des Mischers, des dichten MLP und die gerouteten
+    /// Experten (2026-12-18, fuer die Wahl der Trainingsform).
+    pub fn ist_vierbit(&self) -> bool {
+        let mischer = match &self.mischer {
+            Mischer::Achtsamkeit(a) => [&a.q_proj, &a.k_proj, &a.v_proj, &a.o_proj].iter().any(|t| t.ist_vierbit()),
+            Mischer::Zustand(z) => [&z.in_proj_qkv, &z.in_proj_z, &z.out_proj].iter().any(|t| t.ist_vierbit()),
+        };
+        let mlp = match &self.ffn {
+            Feedforward::Dense(m) => [&m.gate_proj, &m.up_proj, &m.down_proj].iter().any(|t| t.ist_vierbit()),
+            Feedforward::Moe(g) => g
+                .experts
+                .iter()
+                .any(|x| [&x.gate_proj, &x.up_proj, &x.down_proj].iter().any(|t| t.ist_vierbit())),
+        };
+        mischer || mlp
     }
 
     /// Die Achtsamkeitstensoren dieser Ebene.

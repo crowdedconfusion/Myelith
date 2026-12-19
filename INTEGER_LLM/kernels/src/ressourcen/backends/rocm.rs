@@ -7,7 +7,7 @@
 //! HIP-Kernel brauchen AMD-Hardware zum Pruefen und sind deshalb hier
 //! bewusst nicht geschrieben (Begruendung wie in `cuda.rs`).
 //!
-//! ⚑ **Seit dem 2026-10-14 rechnen echte Kerne in `crate::ressourcen::karten`**:
+//! ⚑ **Seit dem 2026-10-14 rechnen echte Kerne in `crate::ressourcen::beschleunigt`**:
 //! die gebuendelten Matrizen auf AMD-Karten ueber HIP und hiprtc, mit
 //! Selbstpruefung je Karte. Dieses Trait bleibt Stub; ein
 //! Konformitaetslauf mit `--features rocm` besteht nur, wenn dort eine
@@ -33,13 +33,13 @@
 // Die Signaturen tragen den vollstaendigen Fixed-Point-Vertrag.
 #![allow(clippy::too_many_arguments)]
 
-use crate::ressourcen::backend::Backend;
-use crate::linear::linear_w8a16;
-use crate::rmsnorm::rmsnorm_i16;
-use crate::softmax::softmax_int;
 use crate::attention::attention_int;
-use crate::rope::apply_rope_i16;
+use crate::linear::linear_w8a16;
 use crate::mlp::mlp_int;
+use crate::ressourcen::backend::Backend;
+use crate::rmsnorm::rmsnorm_i16;
+use crate::rope::apply_rope_i16;
+use crate::softmax::softmax_int;
 
 pub struct RocmBackend {
     device_id: usize,
@@ -118,7 +118,17 @@ impl Backend for RocmBackend {
     ) {
         // Delegiert an Referenz-Kernel.
         // TODO: Echter HIP-Kernel — Shared-Memory-Reduktion (Wavefront-Size 64).
-        let result = rmsnorm_i16(x, x_shifts, gamma, gamma_shifts, rsqrt_lut, lut_input_shift, lut_output_frac, inv_n_q20, out_frac);
+        let result = rmsnorm_i16(
+            x,
+            x_shifts,
+            gamma,
+            gamma_shifts,
+            rsqrt_lut,
+            lut_input_shift,
+            lut_output_frac,
+            inv_n_q20,
+            out_frac,
+        );
         out.copy_from_slice(&result);
     }
 
@@ -151,7 +161,17 @@ impl Backend for RocmBackend {
     ) {
         // Delegiert an Referenz-Kernel.
         // TODO: Echter HIP-Kernel — Flash-Attention-Port, Workgroup-Sync.
-        let result = attention_int(q, k, v, mask, score_mult, score_shift, exp_lut, lut_shift, prob_frac);
+        let result = attention_int(
+            q,
+            k,
+            v,
+            mask,
+            score_mult,
+            score_shift,
+            exp_lut,
+            lut_shift,
+            prob_frac,
+        );
         for (i, row) in result.iter().enumerate() {
             out[i].copy_from_slice(row);
         }
@@ -204,13 +224,22 @@ impl Backend for RocmBackend {
 
         let result = mlp_int(
             x,
-            W_gate, W_up, W_down,
-            hidden_size, intermediate_size,
-            gate_w_shifts, up_w_shifts, down_w_shifts,
+            W_gate,
+            W_up,
+            W_down,
+            hidden_size,
+            intermediate_size,
+            gate_w_shifts,
+            up_w_shifts,
+            down_w_shifts,
             silu_lut,
             in_frac,
-            gate_out_frac, up_out_frac, down_in_frac,
-            silu_in_frac, silu_lut_offset, silu_out_frac,
+            gate_out_frac,
+            up_out_frac,
+            down_in_frac,
+            silu_in_frac,
+            silu_lut_offset,
+            silu_out_frac,
             out_frac,
         );
         out.copy_from_slice(&result);

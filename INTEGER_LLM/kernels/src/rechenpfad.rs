@@ -59,9 +59,9 @@
 //! ## ⚑ Seit dem 2026-10-14 ebenso `cuda` und `rocm`
 //!
 //! Die Delegations-Stubs in `backends/` rechnen weiter nichts. Gerechnet
-//! wird in `ressourcen::karten`: die gebuendelten Matrizen auf Karten von NVIDIA und
+//! wird in `ressourcen::beschleunigt`: die gebuendelten Matrizen auf Karten von NVIDIA und
 //! AMD, mit derselben Bauform wie Metal. Gefragt wird deshalb
-//! `ressourcen::karten::verfuegbar_fuer`, und das heisst: Treiber und Uebersetzer
+//! `ressourcen::beschleunigt::verfuegbar_fuer`, und das heisst: Treiber und Uebersetzer
 //! geladen, mindestens eine Karte dieses Herstellers aufgebaut, und ihre
 //! Selbstpruefung gegen die CPU bestanden. Auf einer Maschine ohne Karte
 //! bleibt der Pruefstand also so streng wie vorher.
@@ -86,7 +86,7 @@
 /// Modulkopf von `dot.rs` führt die Messung.
 ///
 /// `cuda` und `rocm` stehen darin, wenn eine Karte des Herstellers bereit
-/// ist und die Selbstpruefung bestanden hat (`ressourcen::karten`). Die Umsetzungen
+/// ist und die Selbstpruefung bestanden hat (`ressourcen::beschleunigt`). Die Umsetzungen
 /// in `backends/` delegieren weiter an die Referenz und zaehlen dafuer
 /// nicht.
 pub fn mit_rechenpfad() -> Vec<&'static str> {
@@ -97,8 +97,11 @@ pub fn mit_rechenpfad() -> Vec<&'static str> {
     if crate::ressourcen::metal::verfuegbar() {
         vorhanden.push("metal");
     }
-    for h in [crate::ressourcen::karten::Hersteller::Nvidia, crate::ressourcen::karten::Hersteller::Amd] {
-        if crate::ressourcen::karten::verfuegbar_fuer(h) {
+    for h in [
+        crate::ressourcen::beschleunigt::Hersteller::Nvidia,
+        crate::ressourcen::beschleunigt::Hersteller::Amd,
+    ] {
+        if crate::ressourcen::beschleunigt::verfuegbar_fuer(h) {
             vorhanden.push(h.rechenweg());
         }
     }
@@ -161,7 +164,11 @@ pub fn ablehnung(backend: &str) -> String {
         );
     }
     if backend == "cuda" || backend == "rocm" {
-        let (feature, karte) = if backend == "cuda" { ("cuda", "NVIDIA") } else { ("rocm", "AMD") };
+        let (feature, karte) = if backend == "cuda" {
+            ("cuda", "NVIDIA")
+        } else {
+            ("rocm", "AMD")
+        };
         return format!(
             "Backend \"{backend}\" rechnet in diesem Prozess NICHT.\n\
              Vorhanden sind: {}.\n\
@@ -173,7 +180,8 @@ pub fn ablehnung(backend: &str) -> String {
              zertifizierte die CPU unter dem Namen der Karte. Die Umsetzung in\n\
              kernels/src/ressourcen/backends/ ist ein Delegations-Stub und zaehlt nicht.",
             mit_rechenpfad().join(", "),
-            crate::ressourcen::karten::nicht_verfuegbar_weil().unwrap_or_else(|| "keiner gemeldet".into())
+            crate::ressourcen::beschleunigt::nicht_verfuegbar_weil()
+                .unwrap_or_else(|| "keiner gemeldet".into())
         );
     }
     format!(
@@ -215,16 +223,29 @@ mod tests {
     /// er es selbst angekuendigt hatte.
     #[test]
     fn cuda_und_rocm_gelten_nur_mit_gepruefter_karte() {
-        for (backend, h) in [("cuda", crate::ressourcen::karten::Hersteller::Nvidia), ("rocm", crate::ressourcen::karten::Hersteller::Amd)] {
-            assert_eq!(rechnet(backend), crate::ressourcen::karten::verfuegbar_fuer(h), "{backend}");
-            if !crate::ressourcen::karten::uebersetzt_fuer(h) {
+        for (backend, h) in [
+            ("cuda", crate::ressourcen::beschleunigt::Hersteller::Nvidia),
+            ("rocm", crate::ressourcen::beschleunigt::Hersteller::Amd),
+        ] {
+            assert_eq!(
+                rechnet(backend),
+                crate::ressourcen::beschleunigt::verfuegbar_fuer(h),
+                "{backend}"
+            );
+            if !crate::ressourcen::beschleunigt::uebersetzt_fuer(h) {
                 assert!(!rechnet(backend), "{backend} ohne Feature gemeldet");
             }
             if !rechnet(backend) {
                 let text = ablehnung(backend);
                 assert!(text.contains("rechnet in diesem Prozess NICHT"), "{text}");
-                assert!(text.contains("Selbstpruefung"), "Ablehnung nennt die Pruefung nicht: {text}");
-                assert!(text.contains("Grund:"), "Ablehnung nennt keinen Grund: {text}");
+                assert!(
+                    text.contains("Selbstpruefung"),
+                    "Ablehnung nennt die Pruefung nicht: {text}"
+                );
+                assert!(
+                    text.contains("Grund:"),
+                    "Ablehnung nennt keinen Grund: {text}"
+                );
             }
         }
     }
@@ -282,7 +303,10 @@ mod tests {
         let uebersetzt = uebersetzt();
         assert_eq!(uebersetzt[0], "reference");
         for weg in mit_rechenpfad() {
-            assert!(uebersetzt.contains(&weg), "{weg} rechnet, ist aber nicht übersetzt");
+            assert!(
+                uebersetzt.contains(&weg),
+                "{weg} rechnet, ist aber nicht übersetzt"
+            );
         }
         assert_eq!(uebersetzt.contains(&"cpu-simd"), cfg!(feature = "cpu-simd"));
         assert_eq!(uebersetzt.contains(&"metal"), cfg!(feature = "metal"));

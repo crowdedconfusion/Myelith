@@ -63,9 +63,25 @@ pub fn mlp_int(
     out_frac_bits: &[u8],
 ) -> Vec<i16> {
     mlp_int_mit_spur(
-        x, W_gate, W_up, W_down, hidden_size, intermediate_size, gate_w_shifts, up_w_shifts,
-        down_w_shifts, silu_lut, in_frac_bits, gate_out_frac, up_out_frac, down_in_frac,
-        silu_in_frac, silu_lut_offset, silu_out_frac, out_frac_bits, None,
+        x,
+        W_gate,
+        W_up,
+        W_down,
+        hidden_size,
+        intermediate_size,
+        gate_w_shifts,
+        up_w_shifts,
+        down_w_shifts,
+        silu_lut,
+        in_frac_bits,
+        gate_out_frac,
+        up_out_frac,
+        down_in_frac,
+        silu_in_frac,
+        silu_lut_offset,
+        silu_out_frac,
+        out_frac_bits,
+        None,
     )
 }
 
@@ -116,9 +132,25 @@ pub fn mlp_int_mit_spur(
     spur: Option<&mut Mlpspur>,
 ) -> Vec<i16> {
     mlp_matrix_mit_spur(
-        x, W_gate.into(), W_up.into(), W_down.into(), hidden_size, intermediate_size, gate_w_shifts,
-        up_w_shifts, down_w_shifts, silu_lut, in_frac_bits, gate_out_frac, up_out_frac, down_in_frac,
-        silu_in_frac, silu_lut_offset, silu_out_frac, out_frac_bits, spur,
+        x,
+        W_gate.into(),
+        W_up.into(),
+        W_down.into(),
+        hidden_size,
+        intermediate_size,
+        gate_w_shifts,
+        up_w_shifts,
+        down_w_shifts,
+        silu_lut,
+        in_frac_bits,
+        gate_out_frac,
+        up_out_frac,
+        down_in_frac,
+        silu_in_frac,
+        silu_lut_offset,
+        silu_out_frac,
+        out_frac_bits,
+        spur,
     )
 }
 
@@ -154,16 +186,48 @@ pub fn mlp_matrix_mit_spur(
     //   `silu_produkt` lief danach einkernig und trug 11 % der Zeit.
     if spur.is_none() {
         let h = mlp_h(
-            x, W_gate, W_up, hidden_size, gate_w_shifts, up_w_shifts, silu_lut, in_frac_bits, gate_out_frac,
-            up_out_frac, down_in_frac, silu_in_frac, silu_lut_offset, silu_out_frac,
+            x,
+            W_gate,
+            W_up,
+            hidden_size,
+            gate_w_shifts,
+            up_w_shifts,
+            silu_lut,
+            in_frac_bits,
+            gate_out_frac,
+            up_out_frac,
+            down_in_frac,
+            silu_in_frac,
+            silu_lut_offset,
+            silu_out_frac,
         );
-        return linear_matrix_pc(&h, W_down, intermediate_size, down_w_shifts, down_in_frac, out_frac_bits);
+        return linear_matrix_pc(
+            &h,
+            W_down,
+            intermediate_size,
+            down_w_shifts,
+            down_in_frac,
+            out_frac_bits,
+        );
     }
 
     let mut leer = Mlpspur::default();
     let h = mlp_h_mit_spur(
-        x, W_gate, W_up, hidden_size, gate_w_shifts, up_w_shifts, silu_lut, in_frac_bits, gate_out_frac,
-        up_out_frac, down_in_frac, silu_in_frac, silu_lut_offset, silu_out_frac, spur.unwrap_or(&mut leer),
+        x,
+        W_gate,
+        W_up,
+        hidden_size,
+        gate_w_shifts,
+        up_w_shifts,
+        silu_lut,
+        in_frac_bits,
+        gate_out_frac,
+        up_out_frac,
+        down_in_frac,
+        silu_in_frac,
+        silu_lut_offset,
+        silu_out_frac,
+        spur.unwrap_or(&mut leer),
     );
 
     linear_matrix_pc(
@@ -276,7 +340,11 @@ pub fn mlp_h(
     let zeilen = gate_w_shifts.len();
     W_gate.form_pruefen("mlp gate", hidden_size, zeilen);
     W_up.form_pruefen("mlp up", hidden_size, up_w_shifts.len());
-    assert_eq!(up_w_shifts.len(), zeilen, "mlp: gate und up haben verschieden viele Zeilen");
+    assert_eq!(
+        up_w_shifts.len(),
+        zeilen,
+        "mlp: gate und up haben verschieden viele Zeilen"
+    );
     crate::linear::zeilen_verteilt(zeilen, 2 * hidden_size, |z| {
         let g = clamp_i16_from_i64(rescale_i64(
             W_gate.zeile_mal(z, hidden_size, &wg),
@@ -288,7 +356,17 @@ pub fn mlp_h(
             up_w_shifts[z] + in_frac_bits,
             up_out_frac,
         ));
-        silu_element(g, u, silu_lut, gate_out_frac, up_out_frac, down_in_frac, silu_in_frac, silu_lut_offset, silu_out_frac)
+        silu_element(
+            g,
+            u,
+            silu_lut,
+            gate_out_frac,
+            up_out_frac,
+            down_in_frac,
+            silu_in_frac,
+            silu_lut_offset,
+            silu_out_frac,
+        )
     })
 }
 
@@ -323,7 +401,11 @@ pub fn mlp_h_stapel(
     let zeilen = gate_w_shifts.len();
     W_gate.form_pruefen("mlp gate", hidden_size, zeilen);
     W_up.form_pruefen("mlp up", hidden_size, up_w_shifts.len());
-    assert_eq!(up_w_shifts.len(), zeilen, "mlp: gate und up haben verschieden viele Zeilen");
+    assert_eq!(
+        up_w_shifts.len(),
+        zeilen,
+        "mlp: gate und up haben verschieden viele Zeilen"
+    );
     let b = xs.len();
     // ⚑ **Mit einer GPU rechnen gate und up als zwei Stapel dort**, und
     //   das SiLU-Produkt danach verteilt auf der CPU: dieselben Formeln in
@@ -332,14 +414,36 @@ pub fn mlp_h_stapel(
     //   rechnet die GPU einen ternaeren Stapel rund viermal so schnell wie
     //   alle Kerne.
     if crate::ressourcen::nimmt(b) {
-        let gate = crate::linear::linear_matrix_stapel(xs, W_gate, hidden_size, gate_w_shifts, in_frac_bits, gate_out_frac);
-        let up = crate::linear::linear_matrix_stapel(xs, W_up, hidden_size, up_w_shifts, in_frac_bits, up_out_frac);
-        let flach = crate::fadenpool::rechnen_breit(b, zeilen, crate::linear::kerngrenze(), |i, ziel| {
-            ziel.copy_from_slice(&silu_produkt(
-                &gate[i], &up[i], silu_lut, gate_out_frac, up_out_frac, down_in_frac, silu_in_frac, silu_lut_offset,
-                silu_out_frac,
-            ));
-        });
+        let gate = crate::linear::linear_matrix_stapel(
+            xs,
+            W_gate,
+            hidden_size,
+            gate_w_shifts,
+            in_frac_bits,
+            gate_out_frac,
+        );
+        let up = crate::linear::linear_matrix_stapel(
+            xs,
+            W_up,
+            hidden_size,
+            up_w_shifts,
+            in_frac_bits,
+            up_out_frac,
+        );
+        let flach =
+            crate::fadenpool::rechnen_breit(b, zeilen, crate::linear::kerngrenze(), |i, ziel| {
+                ziel.copy_from_slice(&silu_produkt(
+                    &gate[i],
+                    &up[i],
+                    silu_lut,
+                    gate_out_frac,
+                    up_out_frac,
+                    down_in_frac,
+                    silu_in_frac,
+                    silu_lut_offset,
+                    silu_out_frac,
+                ));
+            });
         return flach.chunks_exact(zeilen).map(<[i16]>::to_vec).collect();
     }
     let faeden = stapelfaeden(zeilen, 2 * hidden_size, b);
@@ -354,7 +458,13 @@ pub fn mlp_h_stapel(
         //   gepackte (ternaer oder vier Bit) liest die Zerlegung, eine int8-Matrix nur `x`.
         let eingaben: Vec<crate::ternaer::Eingabe<'_>> = teil
             .iter()
-            .map(|x| if W_gate.ist_gepackt() || W_up.ist_gepackt() { crate::ternaer::Eingabe::neu(x) } else { crate::ternaer::Eingabe::roh(x) })
+            .map(|x| {
+                if W_gate.ist_gepackt() || W_up.ist_gepackt() {
+                    crate::ternaer::Eingabe::neu(x)
+                } else {
+                    crate::ternaer::Eingabe::roh(x)
+                }
+            })
             .collect();
         let flach = crate::fadenpool::rechnen_breit(zeilen, breite, faeden, |z, ziel| {
             let mut g = [0i64; KACHEL_HOECHSTENS];
@@ -363,10 +473,22 @@ pub fn mlp_h_stapel(
             W_gate.zeile_mal_viele(z, hidden_size, &eingaben, g);
             W_up.zeile_mal_viele(z, hidden_size, &eingaben, u);
             for ((wert, &gs), &us) in ziel.iter_mut().zip(g.iter()).zip(u.iter()) {
-                let gw = clamp_i16_from_i64(rescale_i64(gs, gate_w_shifts[z] + in_frac_bits, gate_out_frac));
-                let uw = clamp_i16_from_i64(rescale_i64(us, up_w_shifts[z] + in_frac_bits, up_out_frac));
+                let gw = clamp_i16_from_i64(rescale_i64(
+                    gs,
+                    gate_w_shifts[z] + in_frac_bits,
+                    gate_out_frac,
+                ));
+                let uw =
+                    clamp_i16_from_i64(rescale_i64(us, up_w_shifts[z] + in_frac_bits, up_out_frac));
                 *wert = silu_element(
-                    gw, uw, silu_lut, gate_out_frac, up_out_frac, down_in_frac, silu_in_frac, silu_lut_offset,
+                    gw,
+                    uw,
+                    silu_lut,
+                    gate_out_frac,
+                    up_out_frac,
+                    down_in_frac,
+                    silu_in_frac,
+                    silu_lut_offset,
                     silu_out_frac,
                 );
             }
@@ -427,7 +549,17 @@ pub fn silu_produkt(
     gate.iter()
         .zip(up.iter())
         .map(|(&g, &u)| {
-            silu_element(g, u, silu_lut, gate_out_frac, up_out_frac, down_in_frac, silu_in_frac, silu_lut_offset, silu_out_frac)
+            silu_element(
+                g,
+                u,
+                silu_lut,
+                gate_out_frac,
+                up_out_frac,
+                down_in_frac,
+                silu_in_frac,
+                silu_lut_offset,
+                silu_out_frac,
+            )
         })
         .collect()
 }
@@ -448,7 +580,13 @@ pub fn silu_element(
     silu_out_frac: u8,
 ) -> i16 {
     let g_dom = rescale(g as i32, gate_out_frac, silu_in_frac);
-    let activated = silu_nachschlagen(g_dom, silu_lut, silu_lut_offset, silu_in_frac, silu_out_frac);
+    let activated = silu_nachschlagen(
+        g_dom,
+        silu_lut,
+        silu_lut_offset,
+        silu_in_frac,
+        silu_out_frac,
+    );
     let prod = activated * (u as i64);
     clamp_i16_from_i64(rescale_i64(prod, silu_out_frac + up_out_frac, down_in_frac))
 }
@@ -485,9 +623,24 @@ pub fn mlp_int_stapel(
     out_frac_bits: &[u8],
 ) -> Vec<Vec<i16>> {
     mlp_matrix_stapel(
-        xs, W_gate.into(), W_up.into(), W_down.into(), hidden_size, intermediate_size, gate_w_shifts,
-        up_w_shifts, down_w_shifts, silu_lut, in_frac_bits, gate_out_frac, up_out_frac, down_in_frac,
-        silu_in_frac, silu_lut_offset, silu_out_frac, out_frac_bits,
+        xs,
+        W_gate.into(),
+        W_up.into(),
+        W_down.into(),
+        hidden_size,
+        intermediate_size,
+        gate_w_shifts,
+        up_w_shifts,
+        down_w_shifts,
+        silu_lut,
+        in_frac_bits,
+        gate_out_frac,
+        up_out_frac,
+        down_in_frac,
+        silu_in_frac,
+        silu_lut_offset,
+        silu_out_frac,
+        out_frac_bits,
     )
 }
 
@@ -538,7 +691,11 @@ pub fn mlp_matrix_stapel(
     // einkernig bei rund einem Fuenftel der ganzen Vorbereitung: 9 728
     // Tabellenzugriffe je Token und Ebene. Jede Eingabe schreibt in ihren
     // eigenen Abschnitt, also aendert die Fadenzahl keine Zahl.
-    let faeden = if xs.len() < 2 { 1 } else { crate::linear::kerngrenze() };
+    let faeden = if xs.len() < 2 {
+        1
+    } else {
+        crate::linear::kerngrenze()
+    };
     let hs = crate::fadenpool::rechnen_breit(xs.len(), intermediate_size, faeden, |b, ziel| {
         ziel.copy_from_slice(&silu_produkt(
             &gate[b],
@@ -580,9 +737,9 @@ pub struct Expertenteil<'a> {
     pub down_shifts: &'a [u8],
     /// Dieselben Matrizen dauerhaft auf einer Karte, falls angelegt
     /// ([`crate::linear::Buendelteil::karte`]).
-    pub gate_karte: Option<&'a crate::ressourcen::karten::Dauermatrix>,
-    pub up_karte: Option<&'a crate::ressourcen::karten::Dauermatrix>,
-    pub down_karte: Option<&'a crate::ressourcen::karten::Dauermatrix>,
+    pub gate_karte: Option<&'a crate::ressourcen::beschleunigt::Dauermatrix>,
+    pub up_karte: Option<&'a crate::ressourcen::beschleunigt::Dauermatrix>,
+    pub down_karte: Option<&'a crate::ressourcen::beschleunigt::Dauermatrix>,
 }
 
 /// **Alle gewaehlten Experten einer Ebene in zwei Runden statt in
@@ -622,7 +779,11 @@ pub fn mlp_int_experten(
     out_frac_bits: &[u8],
     spuren: Option<&mut Vec<Mlpspur>>,
 ) -> Vec<Vec<i16>> {
-    let skala = Expertenskala { gate_out_frac, up_out_frac, down_in_frac };
+    let skala = Expertenskala {
+        gate_out_frac,
+        up_out_frac,
+        down_in_frac,
+    };
     let paare: Vec<(Expertenteil<'_>, Expertenskala)> = experten
         .iter()
         .map(|e| {
@@ -635,8 +796,16 @@ pub fn mlp_int_experten(
         })
         .collect();
     mlp_int_experten_je_skala(
-        x, &paare, hidden_size, silu_lut, in_frac_bits,
-        silu_in_frac, silu_lut_offset, silu_out_frac, out_frac_bits, spuren,
+        x,
+        &paare,
+        hidden_size,
+        silu_lut,
+        in_frac_bits,
+        silu_in_frac,
+        silu_lut_offset,
+        silu_out_frac,
+        out_frac_bits,
+        spuren,
     )
 }
 
@@ -813,19 +982,58 @@ mod stapeltests {
 
         for b in [1usize, 3, 9] {
             let eingaben: Vec<Vec<i16>> = (0..b)
-                .map(|i| (0..hs).map(|j| ((i * 7 + j * 13) % 200) as i16 - 100).collect())
+                .map(|i| {
+                    (0..hs)
+                        .map(|j| ((i * 7 + j * 13) % 200) as i16 - 100)
+                        .collect()
+                })
                 .collect();
             let scheiben: Vec<&[i16]> = eingaben.iter().map(|v| v.as_slice()).collect();
             let gebuendelt = mlp_int_stapel(
-                &scheiben, &w_gate, &w_up, &w_down, hs, is, &gs, &us, &ds, &lut, 5, 5, 5, 5, 1,
-                SILU_VERSATZ, 6, &out,
+                &scheiben,
+                &w_gate,
+                &w_up,
+                &w_down,
+                hs,
+                is,
+                &gs,
+                &us,
+                &ds,
+                &lut,
+                5,
+                5,
+                5,
+                5,
+                1,
+                SILU_VERSATZ,
+                6,
+                &out,
             );
             for (i, x) in eingaben.iter().enumerate() {
                 let einzeln = mlp_int(
-                    x, &w_gate, &w_up, &w_down, hs, is, &gs, &us, &ds, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ,
-                    6, &out,
+                    x,
+                    &w_gate,
+                    &w_up,
+                    &w_down,
+                    hs,
+                    is,
+                    &gs,
+                    &us,
+                    &ds,
+                    &lut,
+                    5,
+                    5,
+                    5,
+                    5,
+                    1,
+                    SILU_VERSATZ,
+                    6,
+                    &out,
                 );
-                assert!(einzeln.iter().any(|&v| v != 0), "b={b}, i={i}: die Probe rechnet mit Nullen");
+                assert!(
+                    einzeln.iter().any(|&v| v != 0),
+                    "b={b}, i={i}: die Probe rechnet mit Nullen"
+                );
                 assert_eq!(gebuendelt[i], einzeln, "b={b}, i={i}");
             }
         }
@@ -856,7 +1064,11 @@ mod stapeltests {
                 .collect()
         };
         let (w_gate, w_up, w_down) = (mach(is * hs, 3), mach(is * hs, 5), mach(hs * is, 7));
-        let (pg, pu, pd) = (packen(&w_gate, hs).unwrap(), packen(&w_up, hs).unwrap(), packen(&w_down, is).unwrap());
+        let (pg, pu, pd) = (
+            packen(&w_gate, hs).unwrap(),
+            packen(&w_up, hs).unwrap(),
+            packen(&w_down, is).unwrap(),
+        );
         let tg = Ternaermatrix::neu(&pg.muster, &pg.betraege, is, hs).unwrap();
         let tu = Ternaermatrix::neu(&pu.muster, &pu.betraege, is, hs).unwrap();
         let td = Ternaermatrix::neu(&pd.muster, &pd.betraege, hs, is).unwrap();
@@ -865,7 +1077,11 @@ mod stapeltests {
         let ds = vec![9u8; hs];
         let out = vec![6u8; hs];
         let eingaben: Vec<Vec<i16>> = (0..5)
-            .map(|i| (0..hs).map(|j| ((i * 7 + j * 13) % 200) as i16 - 100).collect())
+            .map(|i| {
+                (0..hs)
+                    .map(|j| ((i * 7 + j * 13) % 200) as i16 - 100)
+                    .collect()
+            })
             .collect();
         let scheiben: Vec<&[i16]> = eingaben.iter().map(|v| v.as_slice()).collect();
 
@@ -873,56 +1089,212 @@ mod stapeltests {
             let mut spur_int = Mlpspur::default();
             let mut spur_ter = Mlpspur::default();
             let soll = mlp_int_mit_spur(
-                x, &w_gate, &w_up, &w_down, hs, is, &gs, &us, &ds, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ, 6,
-                &out, Some(&mut spur_int),
+                x,
+                &w_gate,
+                &w_up,
+                &w_down,
+                hs,
+                is,
+                &gs,
+                &us,
+                &ds,
+                &lut,
+                5,
+                5,
+                5,
+                5,
+                1,
+                SILU_VERSATZ,
+                6,
+                &out,
+                Some(&mut spur_int),
             );
             let ist = mlp_matrix_mit_spur(
-                x, tg.into(), tu.into(), td.into(), hs, is, &gs, &us, &ds, &lut, 5, 5, 5, 5, 1,
-                SILU_VERSATZ, 6, &out, Some(&mut spur_ter),
+                x,
+                tg.into(),
+                tu.into(),
+                td.into(),
+                hs,
+                is,
+                &gs,
+                &us,
+                &ds,
+                &lut,
+                5,
+                5,
+                5,
+                5,
+                1,
+                SILU_VERSATZ,
+                6,
+                &out,
+                Some(&mut spur_ter),
             );
             assert!(soll.iter().any(|&v| v != 0), "die Probe rechnet mit Nullen");
-            assert!(spur_int.h.iter().any(|&v| v != 0), "SiLU liefert nur Nullen");
+            assert!(
+                spur_int.h.iter().any(|&v| v != 0),
+                "SiLU liefert nur Nullen"
+            );
             assert_eq!(ist, soll);
             assert_eq!(spur_ter, spur_int);
             // Ohne Mitschnitt laeuft der verschmolzene Weg; er muss
             // dasselbe liefern, int8 wie ternaer.
             let int8_ohne = mlp_int(
-                x, &w_gate, &w_up, &w_down, hs, is, &gs, &us, &ds, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ, 6, &out,
+                x,
+                &w_gate,
+                &w_up,
+                &w_down,
+                hs,
+                is,
+                &gs,
+                &us,
+                &ds,
+                &lut,
+                5,
+                5,
+                5,
+                5,
+                1,
+                SILU_VERSATZ,
+                6,
+                &out,
             );
             let ter_ohne = mlp_matrix_mit_spur(
-                x, tg.into(), tu.into(), td.into(), hs, is, &gs, &us, &ds, &lut, 5, 5, 5, 5, 1,
-                SILU_VERSATZ, 6, &out, None,
+                x,
+                tg.into(),
+                tu.into(),
+                td.into(),
+                hs,
+                is,
+                &gs,
+                &us,
+                &ds,
+                &lut,
+                5,
+                5,
+                5,
+                5,
+                1,
+                SILU_VERSATZ,
+                6,
+                &out,
+                None,
             );
             assert_eq!(int8_ohne, soll, "verschmolzen, int8");
             assert_eq!(ter_ohne, soll, "verschmolzen, ternaer");
         }
         let soll = mlp_int_stapel(
-            &scheiben, &w_gate, &w_up, &w_down, hs, is, &gs, &us, &ds, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ,
-            6, &out,
+            &scheiben,
+            &w_gate,
+            &w_up,
+            &w_down,
+            hs,
+            is,
+            &gs,
+            &us,
+            &ds,
+            &lut,
+            5,
+            5,
+            5,
+            5,
+            1,
+            SILU_VERSATZ,
+            6,
+            &out,
         );
         let ist = mlp_matrix_stapel(
-            &scheiben, tg.into(), tu.into(), td.into(), hs, is, &gs, &us, &ds, &lut, 5, 5, 5, 5, 1,
-            SILU_VERSATZ, 6, &out,
+            &scheiben,
+            tg.into(),
+            tu.into(),
+            td.into(),
+            hs,
+            is,
+            &gs,
+            &us,
+            &ds,
+            &lut,
+            5,
+            5,
+            5,
+            5,
+            1,
+            SILU_VERSATZ,
+            6,
+            &out,
         );
         assert_eq!(ist, soll);
 
         // ⚑ **`mlp_h_stapel` ist `mlp_h` je Eingabe**, ternaer, int8 und
         //   gemischt, ueber mehr Eingaben als eine Kachel fasst.
         let viele: Vec<Vec<i16>> = (0..19)
-            .map(|i| (0..hs).map(|j| ((i * 31 + j * 17) % 4001) as i16 - 2000).collect())
+            .map(|i| {
+                (0..hs)
+                    .map(|j| ((i * 31 + j * 17) % 4001) as i16 - 2000)
+                    .collect()
+            })
             .collect();
         let scheiben: Vec<&[i16]> = viele.iter().map(|v| v.as_slice()).collect();
         let (g8, u8_) = (Gewichtsmatrix::Int8(&w_gate), Gewichtsmatrix::Int8(&w_up));
         for (wg, wu) in [(tg.into(), tu.into()), (g8, u8_), (tg.into(), u8_)] {
-            let stapel = mlp_h_stapel(&scheiben, wg, wu, hs, &gs, &us, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ, 6);
+            let stapel = mlp_h_stapel(
+                &scheiben,
+                wg,
+                wu,
+                hs,
+                &gs,
+                &us,
+                &lut,
+                5,
+                5,
+                5,
+                5,
+                1,
+                SILU_VERSATZ,
+                6,
+            );
             assert_eq!(stapel.len(), viele.len());
             for (x, h) in viele.iter().zip(&stapel) {
-                let einzeln = mlp_h(x, g8, u8_, hs, &gs, &us, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ, 6);
-                assert!(einzeln.iter().any(|&v| v != 0), "die Probe rechnet mit Nullen");
+                let einzeln = mlp_h(
+                    x,
+                    g8,
+                    u8_,
+                    hs,
+                    &gs,
+                    &us,
+                    &lut,
+                    5,
+                    5,
+                    5,
+                    5,
+                    1,
+                    SILU_VERSATZ,
+                    6,
+                );
+                assert!(
+                    einzeln.iter().any(|&v| v != 0),
+                    "die Probe rechnet mit Nullen"
+                );
                 assert_eq!(h, &einzeln);
             }
         }
-        assert!(mlp_h_stapel(&[], g8, u8_, hs, &gs, &us, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ, 6).is_empty());
+        assert!(mlp_h_stapel(
+            &[],
+            g8,
+            u8_,
+            hs,
+            &gs,
+            &us,
+            &lut,
+            5,
+            5,
+            5,
+            5,
+            1,
+            SILU_VERSATZ,
+            6
+        )
+        .is_empty());
     }
 
     /// **Acht gebuendelte Experten sind bitgleich zu acht einzelnen,
@@ -956,12 +1328,15 @@ mod stapeltests {
             let gate: Vec<Vec<i8>> = (0..n).map(|i| mach(is * hs, 3 + i as u64)).collect();
             let up: Vec<Vec<i8>> = (0..n).map(|i| mach(is * hs, 53 + i as u64)).collect();
             let down: Vec<Vec<i8>> = (0..n).map(|i| mach(hs * is, 101 + i as u64)).collect();
-            let gs: Vec<Vec<u8>> =
-                (0..n).map(|i| (0..is).map(|r| 5 + ((r + i) % 3) as u8).collect()).collect();
-            let us: Vec<Vec<u8>> =
-                (0..n).map(|i| (0..is).map(|r| 5 + ((r + i) % 2) as u8).collect()).collect();
-            let ds: Vec<Vec<u8>> =
-                (0..n).map(|i| (0..hs).map(|r| 5 + ((r + i) % 4) as u8).collect()).collect();
+            let gs: Vec<Vec<u8>> = (0..n)
+                .map(|i| (0..is).map(|r| 5 + ((r + i) % 3) as u8).collect())
+                .collect();
+            let us: Vec<Vec<u8>> = (0..n)
+                .map(|i| (0..is).map(|r| 5 + ((r + i) % 2) as u8).collect())
+                .collect();
+            let ds: Vec<Vec<u8>> = (0..n)
+                .map(|i| (0..hs).map(|r| 5 + ((r + i) % 4) as u8).collect())
+                .collect();
 
             let teile: Vec<Expertenteil<'_>> = (0..n)
                 .map(|i| Expertenteil {
@@ -979,20 +1354,64 @@ mod stapeltests {
 
             let mut spuren: Vec<Mlpspur> = Vec::new();
             let gebuendelt = mlp_int_experten(
-                &x, &teile, hs, is, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ, 6, &out, Some(&mut spuren),
+                &x,
+                &teile,
+                hs,
+                is,
+                &lut,
+                5,
+                5,
+                5,
+                5,
+                1,
+                SILU_VERSATZ,
+                6,
+                &out,
+                Some(&mut spuren),
             );
 
-            assert_eq!(gebuendelt.len(), n, "n={n}: nicht jeder Experte hat eine Ausgabe");
-            assert_eq!(spuren.len(), n, "n={n}: nicht jeder Experte hat einen Mitschnitt");
+            assert_eq!(
+                gebuendelt.len(),
+                n,
+                "n={n}: nicht jeder Experte hat eine Ausgabe"
+            );
+            assert_eq!(
+                spuren.len(),
+                n,
+                "n={n}: nicht jeder Experte hat einen Mitschnitt"
+            );
             for i in 0..n {
                 let mut sp = Mlpspur::default();
                 let einzeln = mlp_int_mit_spur(
-                    &x, &gate[i], &up[i], &down[i], hs, is, &gs[i], &us[i], &ds[i], &lut, 5, 5, 5,
-                    5, 1, SILU_VERSATZ, 6, &out, Some(&mut sp),
+                    &x,
+                    &gate[i],
+                    &up[i],
+                    &down[i],
+                    hs,
+                    is,
+                    &gs[i],
+                    &us[i],
+                    &ds[i],
+                    &lut,
+                    5,
+                    5,
+                    5,
+                    5,
+                    1,
+                    SILU_VERSATZ,
+                    6,
+                    &out,
+                    Some(&mut sp),
                 );
-                assert!(sp.h.iter().any(|&v| v != 0), "n={n}, Experte {i}: die Probe rechnet mit Nullen");
+                assert!(
+                    sp.h.iter().any(|&v| v != 0),
+                    "n={n}, Experte {i}: die Probe rechnet mit Nullen"
+                );
                 assert_eq!(gebuendelt[i], einzeln, "n={n}, Experte {i}");
-                assert_eq!(spuren[i].gate, sp.gate, "n={n}, Experte {i}: gate im Mitschnitt");
+                assert_eq!(
+                    spuren[i].gate, sp.gate,
+                    "n={n}, Experte {i}: gate im Mitschnitt"
+                );
                 assert_eq!(spuren[i].up, sp.up, "n={n}, Experte {i}: up im Mitschnitt");
                 assert_eq!(spuren[i].h, sp.h, "n={n}, Experte {i}: h im Mitschnitt");
             }
@@ -1022,35 +1441,99 @@ mod stapeltests {
         let x: Vec<i16> = (0..hs).map(|j| ((j * 29) % 300) as i16 - 150).collect();
         // (Zwischenbreite, gate, up, down_in) je Experte
         let formen = [(40usize, 5u8, 5u8, 5u8), (40, 6, 4, 5), (24, 4, 6, 3)];
-        let gate: Vec<Vec<i8>> = formen.iter().enumerate().map(|(i, f)| mach(f.0 * hs, 7 + i as u64)).collect();
-        let up: Vec<Vec<i8>> = formen.iter().enumerate().map(|(i, f)| mach(f.0 * hs, 61 + i as u64)).collect();
-        let down: Vec<Vec<i8>> = formen.iter().enumerate().map(|(i, f)| mach(hs * f.0, 131 + i as u64)).collect();
-        let gs: Vec<Vec<u8>> = formen.iter().enumerate().map(|(i, f)| (0..f.0).map(|r| 5 + ((r + i) % 3) as u8).collect()).collect();
-        let us: Vec<Vec<u8>> = formen.iter().enumerate().map(|(i, f)| (0..f.0).map(|r| 5 + ((r + i) % 2) as u8).collect()).collect();
-        let ds: Vec<Vec<u8>> = (0..formen.len()).map(|i| (0..hs).map(|r| 5 + ((r + i) % 4) as u8).collect()).collect();
+        let gate: Vec<Vec<i8>> = formen
+            .iter()
+            .enumerate()
+            .map(|(i, f)| mach(f.0 * hs, 7 + i as u64))
+            .collect();
+        let up: Vec<Vec<i8>> = formen
+            .iter()
+            .enumerate()
+            .map(|(i, f)| mach(f.0 * hs, 61 + i as u64))
+            .collect();
+        let down: Vec<Vec<i8>> = formen
+            .iter()
+            .enumerate()
+            .map(|(i, f)| mach(hs * f.0, 131 + i as u64))
+            .collect();
+        let gs: Vec<Vec<u8>> = formen
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (0..f.0).map(|r| 5 + ((r + i) % 3) as u8).collect())
+            .collect();
+        let us: Vec<Vec<u8>> = formen
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (0..f.0).map(|r| 5 + ((r + i) % 2) as u8).collect())
+            .collect();
+        let ds: Vec<Vec<u8>> = (0..formen.len())
+            .map(|i| (0..hs).map(|r| 5 + ((r + i) % 4) as u8).collect())
+            .collect();
         let paare: Vec<(Expertenteil<'_>, Expertenskala)> = formen
             .iter()
             .enumerate()
             .map(|(i, f)| {
                 (
                     Expertenteil {
-                        gate: Gewichtsmatrix::from(&gate[i]), up: Gewichtsmatrix::from(&up[i]), down: Gewichtsmatrix::from(&down[i]),
-                        gate_shifts: &gs[i], up_shifts: &us[i], down_shifts: &ds[i], gate_karte: None, up_karte: None, down_karte: None,
+                        gate: Gewichtsmatrix::from(&gate[i]),
+                        up: Gewichtsmatrix::from(&up[i]),
+                        down: Gewichtsmatrix::from(&down[i]),
+                        gate_shifts: &gs[i],
+                        up_shifts: &us[i],
+                        down_shifts: &ds[i],
+                        gate_karte: None,
+                        up_karte: None,
+                        down_karte: None,
                     },
-                    Expertenskala { gate_out_frac: f.1, up_out_frac: f.2, down_in_frac: f.3 },
+                    Expertenskala {
+                        gate_out_frac: f.1,
+                        up_out_frac: f.2,
+                        down_in_frac: f.3,
+                    },
                 )
             })
             .collect();
         let mut spuren: Vec<Mlpspur> = Vec::new();
-        let gebuendelt = mlp_int_experten_je_skala(&x, &paare, hs, &lut, 5, 1, SILU_VERSATZ, 6, &out, Some(&mut spuren));
+        let gebuendelt = mlp_int_experten_je_skala(
+            &x,
+            &paare,
+            hs,
+            &lut,
+            5,
+            1,
+            SILU_VERSATZ,
+            6,
+            &out,
+            Some(&mut spuren),
+        );
         assert_eq!(gebuendelt.len(), formen.len());
         for (i, f) in formen.iter().enumerate() {
             let mut sp = Mlpspur::default();
             let einzeln = mlp_int_mit_spur(
-                &x, &gate[i], &up[i], &down[i], hs, f.0, &gs[i], &us[i], &ds[i], &lut, 5, f.1, f.2,
-                f.3, 1, SILU_VERSATZ, 6, &out, Some(&mut sp),
+                &x,
+                &gate[i],
+                &up[i],
+                &down[i],
+                hs,
+                f.0,
+                &gs[i],
+                &us[i],
+                &ds[i],
+                &lut,
+                5,
+                f.1,
+                f.2,
+                f.3,
+                1,
+                SILU_VERSATZ,
+                6,
+                &out,
+                Some(&mut sp),
             );
-            assert!(sp.h.iter().any(|&v| v != 0), "Experte {i}: die Probe rechnet mit Nullen");
+            assert!(
+                sp.h.iter().any(|&v| v != 0),
+                "Experte {i}: die Probe rechnet mit Nullen"
+            );
             assert_eq!(gebuendelt[i], einzeln, "Experte {i}");
             assert_eq!(spuren[i].h, sp.h, "Experte {i}: h im Mitschnitt");
         }
@@ -1062,7 +1545,23 @@ mod stapeltests {
         let lut = spec_silu_lut();
         let out = vec![6u8; 4];
         let x = vec![0i16; 4];
-        assert!(mlp_int_experten(&x, &[], 4, 4, &lut, 5, 5, 5, 5, 1, SILU_VERSATZ, 6, &out, None).is_empty());
+        assert!(mlp_int_experten(
+            &x,
+            &[],
+            4,
+            4,
+            &lut,
+            5,
+            5,
+            5,
+            5,
+            1,
+            SILU_VERSATZ,
+            6,
+            &out,
+            None
+        )
+        .is_empty());
     }
 
     /// Dieselbe LUT wie in den übrigen Prüfungen dieser Datei.
@@ -1103,23 +1602,46 @@ mod tests {
         let (hidden, inter) = (2usize, 2usize);
         let lut = spec_silu_lut();
         let out = mlp_int(
-            &x, &w_gate, &w_up, &w_down,
-            hidden, inter,
-            &[6, 6], &[6, 6], &[6, 6], // Per-Channel-Gewichts-Shifts
+            &x,
+            &w_gate,
+            &w_up,
+            &w_down,
+            hidden,
+            inter,
+            &[6, 6],
+            &[6, 6],
+            &[6, 6], // Per-Channel-Gewichts-Shifts
             &lut,
-            6,   // in_frac
-            6, 6, 6, // gate/up/down-Eingangs-Skalen
-            1, 256, 6, // SiLU-Domäne (frac 1, Offset 256, Output frac 6)
-            &[6, 6],   // out_frac (Fund 20: je Kanal, hier uniform)
+            6, // in_frac
+            6,
+            6,
+            6, // gate/up/down-Eingangs-Skalen
+            1,
+            256,
+            6,       // SiLU-Domäne (frac 1, Offset 256, Output frac 6)
+            &[6, 6], // out_frac (Fund 20: je Kanal, hier uniform)
         );
         assert_eq!(out.len(), 2);
         // Alle Werte muessen im i16-Bereich und deterministisch sein.
         let out2 = mlp_int(
-            &x, &w_gate, &w_up, &w_down,
-            hidden, inter,
-            &[6, 6], &[6, 6], &[6, 6],
+            &x,
+            &w_gate,
+            &w_up,
+            &w_down,
+            hidden,
+            inter,
+            &[6, 6],
+            &[6, 6],
+            &[6, 6],
             &lut,
-            6, 6, 6, 6, 1, 256, 6, &[6, 6],
+            6,
+            6,
+            6,
+            6,
+            1,
+            256,
+            6,
+            &[6, 6],
         );
         assert_eq!(out, out2);
     }

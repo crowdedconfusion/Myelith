@@ -125,6 +125,10 @@ HOT_PATH = [
     # Blockauswahl. Die Vorlage rechnet die Wurzeln und die Wertung der
     # Bloecke in float32; hier ist jede davon ganzzahlig.
     REPO / "kernels" / "src" / "vierstrom.rs",
+    # ⚑ Der Rueckweg der Bauart mit vier Stroemen (2026-12-18): Einspeisen,
+    # Faktoren, Mischen und die zerlegte SiLU rueckwaerts, ganzzahlig wie der
+    # uebrige Trainingspfad.
+    REPO / "kernels" / "src" / "vierstrom_rueckweg.rs",
     # ⚑ Die Bausteine des Sichtturms (2026-10-23): LayerNorm mit Mittelwert,
     # die bilineare Umrechnung der Positions-Einbettung, Flickenfolge und
     # Drehzeile. Die Vorlage rechnet sie in float32; hier ganzzahlig, die
@@ -164,16 +168,18 @@ HOT_PATH = [
     # `kerne.cu` und der Nachbau pruefen `SHADER`.
     # 2026-10-14: das Dach ueber allen Rechenwerken, mit der einen Weiche.
     REPO / "kernels" / "src" / "ressourcen" / "mod.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "mod.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "lader.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "treiber.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "verteiler.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "pruefung.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "nachbau.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "attrappe.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "nachbaukarte.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "weg.rs",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "kartenweg_proben.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "mod.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "lader.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "treiber.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "verteiler.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "pruefung.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "nachbau.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "attrappe.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "nachbaukarte.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "weg.rs",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "kartenweg_proben.rs",
+    # Der Rueckweg einer Matrix fuer das Training auf der Karte (2026-12-18).
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "rueckweg.rs",
     REPO / "runtime" / "src" / "model.rs",
     # ⚑ Der Rechenweg der Bauart mit vier Stroemen (2026-10-19), ein
     # Untermodul von `model.rs`: Torbloecke, N-Gramm-Einbettung,
@@ -689,9 +695,9 @@ SHADER = [
     # ⚑ Die Kerne fuer CUDA und ROCm (2026-10-14), C++ wie die Shader:
     # `float` und `double` heissen dort genauso. Der Nachbau gehoert dazu,
     # denn er laeuft dieselbe Quelle durch.
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "kerne.cu",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "nachbau.hpp",
-    REPO / "kernels" / "src" / "ressourcen" / "karten" / "nachbau_haupt.cpp",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "kerne.cu",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "nachbau.hpp",
+    REPO / "kernels" / "src" / "ressourcen" / "beschleunigt" / "nachbau_haupt.cpp",
 ]
 
 SHADER_PATTERNS = [

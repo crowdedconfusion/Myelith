@@ -257,7 +257,11 @@ impl Zustand {
     }
 
     pub fn leer(schluessel_dim: usize, wert_dim: usize) -> Self {
-        Self { schluessel_dim, wert_dim, werte: vec![0; schluessel_dim * wert_dim] }
+        Self {
+            schluessel_dim,
+            wert_dim,
+            werte: vec![0; schluessel_dim * wert_dim],
+        }
     }
 
     #[inline]
@@ -339,13 +343,32 @@ pub fn schritt(
     beta: i16,
     aus: &mut [i16],
 ) -> u8 {
-    assert_eq!(aus.len(), zustand.wert_dim, "die Ausgabe passt nicht zur Wertdimension");
+    assert_eq!(
+        aus.len(),
+        zustand.wert_dim,
+        "die Ausgabe passt nicht zur Wertdimension"
+    );
     let (sd, wd) = (zustand.schluessel_dim, zustand.wert_dim);
     let mut akkus = vec![0i128; wd];
     // SICHERHEIT: `zustand` ist fuer die Dauer des Aufrufs exklusiv
     // ausgeliehen, und `spalten_schritt` formt Ausschnitte nur innerhalb
     // seiner `sd * wd` Werte.
-    unsafe { spalten_schritt(zustand.werte.as_mut_ptr(), sd, wd, 0, wd, q, k, v, g, beta, &mut akkus, None) };
+    unsafe {
+        spalten_schritt(
+            zustand.werte.as_mut_ptr(),
+            sd,
+            wd,
+            0,
+            wd,
+            q,
+            k,
+            v,
+            g,
+            beta,
+            &mut akkus,
+            None,
+        )
+    };
     ausgabe_skalieren(&akkus, aus)
 }
 
@@ -368,14 +391,39 @@ pub fn schritt_mit_spur(
     kv: &mut [i32],
     delta: &mut [i32],
 ) -> u8 {
-    assert_eq!(aus.len(), zustand.wert_dim, "die Ausgabe passt nicht zur Wertdimension");
-    assert_eq!(kv.len(), zustand.wert_dim, "kv passt nicht zur Wertdimension");
-    assert_eq!(delta.len(), zustand.wert_dim, "delta passt nicht zur Wertdimension");
+    assert_eq!(
+        aus.len(),
+        zustand.wert_dim,
+        "die Ausgabe passt nicht zur Wertdimension"
+    );
+    assert_eq!(
+        kv.len(),
+        zustand.wert_dim,
+        "kv passt nicht zur Wertdimension"
+    );
+    assert_eq!(
+        delta.len(),
+        zustand.wert_dim,
+        "delta passt nicht zur Wertdimension"
+    );
     let (sd, wd) = (zustand.schluessel_dim, zustand.wert_dim);
     let mut akkus = vec![0i128; wd];
     // SICHERHEIT: wie in `schritt`.
     unsafe {
-        spalten_schritt(zustand.werte.as_mut_ptr(), sd, wd, 0, wd, q, k, v, g, beta, &mut akkus, Some((kv, delta)))
+        spalten_schritt(
+            zustand.werte.as_mut_ptr(),
+            sd,
+            wd,
+            0,
+            wd,
+            q,
+            k,
+            v,
+            g,
+            beta,
+            &mut akkus,
+            Some((kv, delta)),
+        )
     };
     ausgabe_skalieren(&akkus, aus)
 }
@@ -447,21 +495,39 @@ impl Zustandstore<'_> {
     /// Die Tore des Wertkopfes `h` aus seinen Projektionswerten.
     pub fn werte(&self, h: usize, b_roh: i16, a_roh: i16) -> Torwerte {
         use crate::fixed_point::{clamp_i16_from_i64, rescale, rescale_i64};
-        use crate::integer_math::{sigmoid_nachschlagen, softplus_nachschlagen, zerfall_nachschlagen};
+        use crate::integer_math::{
+            sigmoid_nachschlagen, softplus_nachschlagen, zerfall_nachschlagen,
+        };
         // beta = sigmoid(b), in WERT_FRAC.
         let b_dom = rescale(i32::from(b_roh), self.b_frac, self.sigmoid_ein_frac);
         let s_b = sigmoid_nachschlagen(
-            b_dom, self.sigmoid_lut, self.sigmoid_versatz, self.sigmoid_ein_frac, self.sigmoid_aus_frac,
+            b_dom,
+            self.sigmoid_lut,
+            self.sigmoid_versatz,
+            self.sigmoid_ein_frac,
+            self.sigmoid_aus_frac,
         );
         let beta = clamp_i16_from_i64(rescale_i64(s_b, self.sigmoid_aus_frac, WERT_FRAC as u8));
         // d = exp_A * softplus(a + dt_bias), dann g = exp(-d).
         let a_dom = rescale(i32::from(a_roh), self.a_frac, self.softplus_ein_frac);
-        let dt = rescale(i32::from(self.dt_bias[h]), self.dt_bias_shifts[h], self.softplus_ein_frac);
+        let dt = rescale(
+            i32::from(self.dt_bias[h]),
+            self.dt_bias_shifts[h],
+            self.softplus_ein_frac,
+        );
         let x = a_dom + dt;
-        let sp = softplus_nachschlagen(x, self.softplus_rest, self.softplus_ein_frac, self.softplus_aus_frac);
+        let sp = softplus_nachschlagen(
+            x,
+            self.softplus_rest,
+            self.softplus_ein_frac,
+            self.softplus_aus_frac,
+        );
         // `exp_A` liegt als `data * 2^-shift` vor; das Produkt behaelt die
         // Bruchbits von `sp`, wenn um `shift` nach rechts geschoben wird.
-        let d = rshift_round_i128(i128::from(self.exp_a[h]) * i128::from(sp), u32::from(self.exp_a_shifts[h])) as i64;
+        let d = rshift_round_i128(
+            i128::from(self.exp_a[h]) * i128::from(sp),
+            u32::from(self.exp_a_shifts[h]),
+        ) as i64;
         let g = zerfall_nachschlagen(
             d,
             self.zerfall_exp,
@@ -469,7 +535,13 @@ impl Zustandstore<'_> {
             u32::from(self.zerfall_raster_frac),
             u32::from(self.zerfall_aus_frac),
         );
-        Torwerte { s_b, beta, x, sp, g }
+        Torwerte {
+            s_b,
+            beta,
+            x,
+            sp,
+            g,
+        }
     }
 }
 
@@ -514,7 +586,10 @@ unsafe fn spalten_schritt(
     assert_eq!(q.len(), sd, "q passt nicht zur Schluesseldimension");
     assert_eq!(k.len(), sd, "k passt nicht zur Schluesseldimension");
     assert_eq!(v.len(), wd, "v passt nicht zur Wertdimension");
-    assert!(b0 <= b1 && b1 <= wd, "die Spalten liegen ausserhalb des Kopfes");
+    assert!(
+        b0 <= b1 && b1 <= wd,
+        "die Spalten liegen ausserhalb des Kopfes"
+    );
     let breite = b1 - b0;
     assert_eq!(akkus.len(), breite, "eine Summe je Spalte");
     // SICHERHEIT: siehe oben; Zeile `a` beginnt bei `a * wd`, und
@@ -711,7 +786,11 @@ impl<'a> Spaltensummen<'a> {
     const GRENZE: u64 = 1 << 62;
 
     fn neu(breit: &'a mut [i128]) -> Self {
-        Spaltensummen { schmal: vec![0i64; breit.len()], breit, schranke: 0 }
+        Spaltensummen {
+            schmal: vec![0i64; breit.len()],
+            breit,
+            schranke: 0,
+        }
     }
 
     /// Addiert `zeile * x_a` auf die Spaltensummen; `gross` ist eine
@@ -851,16 +930,27 @@ where
     F: Fn(usize, usize) -> (&'e [i16], &'e [i16], &'e [i16], i64, i16) + Sync,
 {
     let koepfe = zustaende.len();
-    let (sd, wd) = zustaende.first().map_or((0, 0), |z| (z.schluessel_dim, z.wert_dim));
+    let (sd, wd) = zustaende
+        .first()
+        .map_or((0, 0), |z| (z.schluessel_dim, z.wert_dim));
     assert!(
-        zustaende.iter().all(|z| z.schluessel_dim == sd && z.wert_dim == wd),
+        zustaende
+            .iter()
+            .all(|z| z.schluessel_dim == sd && z.wert_dim == wd),
         "alle Koepfe gleich gross"
     );
-    let bloecke = if wd % SPALTENBLOECKE == 0 { SPALTENBLOECKE } else { 1 };
+    let bloecke = if wd % SPALTENBLOECKE == 0 {
+        SPALTENBLOECKE
+    } else {
+        1
+    };
     let breite = wd / bloecke;
 
     // Je Kopf und Spaltenblock eine Einheit; jede laeuft ueber alle Token.
-    let basen: Vec<usize> = zustaende.iter_mut().map(|z| z.werte.as_mut_ptr() as usize).collect();
+    let basen: Vec<usize> = zustaende
+        .iter_mut()
+        .map(|z| z.werte.as_mut_ptr() as usize)
+        .collect();
     let roh: Vec<Vec<i128>> = crate::fadenpool::verteilen(koepfe * bloecke, faeden, |einheit| {
         let (h, block) = (einheit / bloecke, einheit % bloecke);
         let mut akkus = vec![0i128; token * breite];
@@ -873,9 +963,18 @@ where
             // die Bloecke eines Kopfes sind disjunkte Spalten.
             unsafe {
                 spalten_schritt(
-                    basen[h] as *mut i64, sd, wd,
-                    block * breite, (block + 1) * breite,
-                    q, k, v, g, beta, ziel, None,
+                    basen[h] as *mut i64,
+                    sd,
+                    wd,
+                    block * breite,
+                    (block + 1) * breite,
+                    q,
+                    k,
+                    v,
+                    g,
+                    beta,
+                    ziel,
+                    None,
                 );
             }
         }
@@ -931,7 +1030,10 @@ mod proben {
         assert_eq!(q.len(), sd, "q passt nicht zur Schluesseldimension");
         assert_eq!(k.len(), sd, "k passt nicht zur Schluesseldimension");
         assert_eq!(v.len(), wd, "v passt nicht zur Wertdimension");
-        assert!(b0 <= b1 && b1 <= wd, "die Spalten liegen ausserhalb des Kopfes");
+        assert!(
+            b0 <= b1 && b1 <= wd,
+            "die Spalten liegen ausserhalb des Kopfes"
+        );
         let breite = b1 - b0;
         assert_eq!(akkus.len(), breite, "eine Summe je Spalte");
         // SICHERHEIT: siehe oben; Zeile `a` beginnt bei `a * wd`, und
@@ -939,7 +1041,7 @@ mod proben {
         let zeile = |a: usize| -> &mut [i64] {
             unsafe { std::slice::from_raw_parts_mut(werte.add(a * wd + b0), breite) }
         };
-    
+
         // --- 1. Der Zustand verblasst, und
         //
         // ⚑ **Ein Faktor unter eins ist ein Rechtsshift**, und genau hier
@@ -965,12 +1067,13 @@ mod proben {
             let z = zeile(a);
             for wert in z.iter_mut() {
                 if *wert != 0 {
-                    *wert = rshift_round_i128(i128::from(*wert) * i128::from(g), ZERFALL_FRAC) as i64;
+                    *wert =
+                        rshift_round_i128(i128::from(*wert) * i128::from(g), ZERFALL_FRAC) as i64;
                 }
             }
             zeile_aufaddieren(&mut kv, z, k_a);
         }
-    
+
         // --- 3. Die Korrektur.
         let mut delta = vec![0i32; breite];
         for (j, ziel) in delta.iter_mut().enumerate() {
@@ -983,7 +1086,7 @@ mod proben {
             let roh = v_intern - i64::from(kv_mem);
             *ziel = rshift_round_i64(roh * i64::from(beta), WERT_FRAC as u8) as i32;
         }
-    
+
         // --- 4. Rang-1-Fortschreibung, verlustfrei, und
         // --- 5. Lesen mit der Abfrage, mit einer Skala JE KOPF.
         //
@@ -1049,21 +1152,42 @@ mod proben {
             s ^= s << 17;
             s
         };
-        for (hoehe, g_art) in [(20u32, 0u8), (41, 0), (55, 0), (61, 0), (62, 1), (30, 2), (30, 3), (45, 4)] {
+        for (hoehe, g_art) in [
+            (20u32, 0u8),
+            (41, 0),
+            (55, 0),
+            (61, 0),
+            (62, 1),
+            (30, 2),
+            (30, 3),
+            (45, 4),
+        ] {
             let start: Vec<i64> = (0..sd * wd)
                 .map(|i| {
                     let r = zufall();
-                    if i % 17 == 0 { 0 } else { ((r >> 1) as i64 >> (62 - hoehe)) * if r & 1 == 0 { 1 } else { -1 } }
+                    if i % 17 == 0 {
+                        0
+                    } else {
+                        ((r >> 1) as i64 >> (62 - hoehe)) * if r & 1 == 0 { 1 } else { -1 }
+                    }
                 })
                 .collect();
             let (mut neu, mut alt) = (start.clone(), start);
             for schritt_nr in 0..6 {
-                let mut feld = |n: usize, m: u64| -> Vec<i16> { (0..n).map(|_| (zufall() % (2 * m + 1)) as i64 as i16 - m as i16).collect() };
+                let mut feld = |n: usize, m: u64| -> Vec<i16> {
+                    (0..n)
+                        .map(|_| (zufall() % (2 * m + 1)) as i64 as i16 - m as i16)
+                        .collect()
+                };
                 let mut q = feld(sd, 4096);
                 let mut k = feld(sd, 4096);
                 q[3] = 0;
                 k[5] = 0;
-                k[6] = if schritt_nr % 2 == 0 { i16::MIN } else { i16::MAX };
+                k[6] = if schritt_nr % 2 == 0 {
+                    i16::MIN
+                } else {
+                    i16::MAX
+                };
                 let v = feld(wd, 600);
                 let eins = 1i64 << ZERFALL_FRAC;
                 let g = match g_art {
@@ -1077,8 +1201,33 @@ mod proben {
                     let (mut an, mut aa) = (vec![0i128; b1 - b0], vec![7i128; b1 - b0]);
                     let (mut zn, mut za) = (neu.clone(), alt.clone());
                     unsafe {
-                        spalten_schritt(zn.as_mut_ptr(), sd, wd, b0, b1, &q, &k, &v, g, beta, &mut an, None);
-                        spalten_schritt_alt(za.as_mut_ptr(), sd, wd, b0, b1, &q, &k, &v, g, beta, &mut aa);
+                        spalten_schritt(
+                            zn.as_mut_ptr(),
+                            sd,
+                            wd,
+                            b0,
+                            b1,
+                            &q,
+                            &k,
+                            &v,
+                            g,
+                            beta,
+                            &mut an,
+                            None,
+                        );
+                        spalten_schritt_alt(
+                            za.as_mut_ptr(),
+                            sd,
+                            wd,
+                            b0,
+                            b1,
+                            &q,
+                            &k,
+                            &v,
+                            g,
+                            beta,
+                            &mut aa,
+                        );
                     }
                     assert_eq!(zn, za, "Zustand: Hoehe {hoehe}, g-Art {g_art}, Schritt {schritt_nr}, Spalten {b0}..{b1}");
                     assert_eq!(an, aa, "Summen: Hoehe {hoehe}, g-Art {g_art}, Schritt {schritt_nr}, Spalten {b0}..{b1}");
@@ -1088,7 +1237,10 @@ mod proben {
                     }
                 }
             }
-            assert!(neu.iter().any(|&w| w != 0), "die Probe rechnet mit lauter Nullen");
+            assert!(
+                neu.iter().any(|&w| w != 0),
+                "die Probe rechnet mit lauter Nullen"
+            );
         }
     }
 
@@ -1102,7 +1254,10 @@ mod proben {
         let werte: Vec<i64> = (0..sd * wd).map(|i| (1i64 << 58) + i as i64).collect();
         let x: Vec<i16> = (0..sd).map(|a| 3 + (a % 2) as i16).collect();
         let soll = zeilen_kontrahieren(&werte, &x, wd);
-        assert!(soll.iter().all(|&s| s > i128::from(i64::MAX)), "die Probe verlaesst i64 nicht");
+        assert!(
+            soll.iter().all(|&s| s > i128::from(i64::MAX)),
+            "die Probe verlaesst i64 nicht"
+        );
         let mut ist = vec![0i128; wd];
         let mut summen = Spaltensummen::neu(&mut ist);
         for (zeile, &x_a) in werte.chunks_exact(wd).zip(&x) {
@@ -1119,19 +1274,51 @@ mod proben {
     #[test]
     fn das_verblassen_ist_das_alte() {
         let eins = 1i64 << ZERFALL_FRAC;
-        let mut werte: Vec<i64> = vec![0, 1, -1, 2, -2, 3, (1 << 27), (1 << 27) + 1, -(1 << 27), (1 << 28) + (1 << 27), 3 << 27, i64::MIN, i64::MAX];
+        let mut werte: Vec<i64> = vec![
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            (1 << 27),
+            (1 << 27) + 1,
+            -(1 << 27),
+            (1 << 28) + (1 << 27),
+            3 << 27,
+            i64::MIN,
+            i64::MAX,
+        ];
         for bits in [40u32, 61, 62, 63] {
-            let w = if bits == 63 { i64::MAX } else { (1i64 << bits) - 1 };
+            let w = if bits == 63 {
+                i64::MAX
+            } else {
+                (1i64 << bits) - 1
+            };
             werte.extend_from_slice(&[w, -w, w - 12345, -(w - 12345), i64::MIN + 1]);
         }
-        for g in [0i64, 1, 2, eins / 2, eins / 2 + 1, eins - 1, eins, eins + 1, -5, 174_213_377] {
+        for g in [
+            0i64,
+            1,
+            2,
+            eins / 2,
+            eins / 2 + 1,
+            eins - 1,
+            eins,
+            eins + 1,
+            -5,
+            174_213_377,
+        ] {
             let mut zeile = werte.clone();
             let gross = zeile_verblassen(&mut zeile, g);
             for (&w, &neu) in werte.iter().zip(&zeile) {
                 // Wie der alte Kern: das Ergebnis in i128, dann auf i64.
                 let soll = rshift_round_i128(i128::from(w) * i128::from(g), ZERFALL_FRAC) as i64;
                 assert_eq!(neu, soll, "wert {w}, g {g}");
-                assert!(gross >= neu.unsigned_abs(), "die Schranke liegt unter einem Betrag");
+                assert!(
+                    gross >= neu.unsigned_abs(),
+                    "die Schranke liegt unter einem Betrag"
+                );
             }
         }
     }
@@ -1160,7 +1347,12 @@ mod proben {
                 akku
             })
             .collect();
-        assert!(spaltenweise.iter().any(|&s| s.unsigned_abs() > i64::MAX as u128), "die Probe erreicht i128 nicht");
+        assert!(
+            spaltenweise
+                .iter()
+                .any(|&s| s.unsigned_abs() > i64::MAX as u128),
+            "die Probe erreicht i128 nicht"
+        );
         assert_eq!(zeilen_kontrahieren(&werte, &x, wd), spaltenweise);
     }
 
@@ -1188,7 +1380,9 @@ mod proben {
                 .map(|_| {
                     (0..koepfe)
                         .map(|_| {
-                            let mut feld = |n: usize, m: i64| -> Vec<i16> { (0..n).map(|_| zufall(m) as i16).collect() };
+                            let mut feld = |n: usize, m: i64| -> Vec<i16> {
+                                (0..n).map(|_| zufall(m) as i16).collect()
+                            };
                             // 📌 **Mit Nullen mitten im Vektor.** Zufallswerte
                             // bis 1400 sind fast nie null, und eine
                             // Kontraktion, die an der ersten Null aufhoert
@@ -1199,7 +1393,13 @@ mod proben {
                             q[2] = 0;
                             k[3] = 0;
                             let v = feld(wd, 600);
-                            (q, k, v, (1i64 << ZERFALL_FRAC) - 1 - zufall(1 << 24).abs(), (128 + zufall(100)) as i16)
+                            (
+                                q,
+                                k,
+                                v,
+                                (1i64 << ZERFALL_FRAC) - 1 - zufall(1 << 24).abs(),
+                                (128 + zufall(100)) as i16,
+                            )
                         })
                         .collect()
                 })
@@ -1208,7 +1408,15 @@ mod proben {
             let mut fracs_a = vec![vec![0u8; koepfe]; token];
             for t in 0..token {
                 for (h, (q, k, v, g, beta)) in eingaben[t].iter().enumerate() {
-                    fracs_a[t][h] = schritt(&mut einzeln[h], q, k, v, *g, *beta, &mut aus_a[t][h * wd..(h + 1) * wd]);
+                    fracs_a[t][h] = schritt(
+                        &mut einzeln[h],
+                        q,
+                        k,
+                        v,
+                        *g,
+                        *beta,
+                        &mut aus_a[t][h * wd..(h + 1) * wd],
+                    );
                 }
             }
             let (aus_b, fracs_b) = schritte_fenster(
@@ -1220,14 +1428,26 @@ mod proben {
                 },
                 4,
             );
-            assert!(aus_a.iter().flatten().any(|&x| x != 0), "die Probe rechnet mit lauter Nullen");
-            assert_eq!(aus_a, aus_b, "{token} Token: das Fenster weicht in der Ausgabe ab");
-            assert_eq!(fracs_a, fracs_b, "{token} Token: das Fenster weicht in der Skala ab");
+            assert!(
+                aus_a.iter().flatten().any(|&x| x != 0),
+                "die Probe rechnet mit lauter Nullen"
+            );
+            assert_eq!(
+                aus_a, aus_b,
+                "{token} Token: das Fenster weicht in der Ausgabe ab"
+            );
+            assert_eq!(
+                fracs_a, fracs_b,
+                "{token} Token: das Fenster weicht in der Skala ab"
+            );
             // 📌 **Und die Zustaende selbst.** Eine Verteilung, die jeden
             // Kopf bestaendig in den Platz seines Nachbarn schreibt, gibt
             // dieselben Ausgaben, denn jeder Platz sieht nur einen Kopf;
             // sichtbar wird sie erst hier (nachgestellt).
-            assert_eq!(einzeln, gesamt, "{token} Token: das Fenster schreibt in fremde Zustaende");
+            assert_eq!(
+                einzeln, gesamt,
+                "{token} Token: das Fenster schreibt in fremde Zustaende"
+            );
         }
     }
 
@@ -1237,7 +1457,15 @@ mod proben {
         let mut z = Zustand::leer(4, 4);
         let mut aus = [0i16; 4];
         let eins_g = 1i64 << ZERFALL_FRAC;
-        schritt(&mut z, &[1, 2, 3, 4], &[0, 0, 0, 0], &[0, 0, 0, 0], eins_g, 0, &mut aus);
+        schritt(
+            &mut z,
+            &[1, 2, 3, 4],
+            &[0, 0, 0, 0],
+            &[0, 0, 0, 0],
+            eins_g,
+            0,
+            &mut aus,
+        );
         assert_eq!(aus, [0, 0, 0, 0]);
     }
 
@@ -1272,12 +1500,19 @@ mod proben {
                 f.clamp(-32768, 32767) as i16
             })
             .collect();
-        assert_eq!(aus.to_vec(), erwartet, "was hineingeschrieben wurde, kommt zurueck");
+        assert_eq!(
+            aus.to_vec(),
+            erwartet,
+            "was hineingeschrieben wurde, kommt zurueck"
+        );
         // ⚑ **Und die Skala fuellt i16 aus.** Ohne diese Zeile bliebe die
         //   Probe auch dann gruen, wenn `schritt` eine viel zu grobe
         //   Skala waehlte, denn der Vergleich rechnet sie ja mit.
         let groesst = aus.iter().map(|x| x.unsigned_abs()).max().unwrap();
-        assert!(groesst > 1 << 13, "die Skala laesst i16 halb leer: {groesst}");
+        assert!(
+            groesst > 1 << 13,
+            "die Skala laesst i16 halb leer: {groesst}"
+        );
     }
 
     /// ⛔️ **Der Zerfall wirkt, und zwar messbar.**
@@ -1306,7 +1541,11 @@ mod proben {
         //    ein halbierter Zustand dieselben Zahlen mit einer um eins
         //    feineren Skala. Ohne diese Zeile bliebe die Probe gruen,
         //    wenn der Zerfall gar nicht wirkte.
-        assert_eq!(f2, f1 + 1, "der halbierte Zustand braucht ein Bit mehr Skala");
+        assert_eq!(
+            f2,
+            f1 + 1,
+            "der halbierte Zustand braucht ein Bit mehr Skala"
+        );
     }
 
     /// **Zweimal derselbe Lauf ergibt denselben Zustand, Bit fuer Bit.**
@@ -1346,14 +1585,26 @@ mod proben {
         let eins_g = 1i64 << ZERFALL_FRAC;
         // v = 1 in der letzten Stelle, also der kleinste darstellbare Wert.
         let eins_n = 1i16 << NORM_FRAC;
-        schritt(&mut z, &[eins_n, 0], &[eins_n, 0], &[1, 0], eins_g, eins_w, &mut aus);
+        schritt(
+            &mut z,
+            &[eins_n, 0],
+            &[eins_n, 0],
+            &[1, 0],
+            eins_g,
+            eins_w,
+            &mut aus,
+        );
         // Erwartung gebaut und nicht getippt: Der Zuschlag ist
         // `k * delta << (ZUSTAND_FRAC - NORM_FRAC - WERT_FRAC)` mit
         // `k = 2^NORM_FRAC` und `delta = 1`, also bleibt es bei
         // `2^(ZUSTAND_FRAC - WERT_FRAC)`: Die Normierungsstellen kuerzen
         // sich gegen die Linksschiebung heraus.
         let soll = 1i64 << (ZUSTAND_FRAC - WERT_FRAC);
-        assert_eq!(z.get(0, 0), soll, "die kleinste Stelle ist verlorengegangen");
+        assert_eq!(
+            z.get(0, 0),
+            soll,
+            "die kleinste Stelle ist verlorengegangen"
+        );
     }
 
     /// ⚠️ **Eine Ausgabe ausserhalb von `i16` saettigt, sie kippt nicht.**
@@ -1371,5 +1622,4 @@ mod proben {
         schritt(&mut z, &[eins_w], &[0], &[0], eins_g, 0, &mut aus);
         assert_eq!(aus[0], i16::MAX, "gesaettigt");
     }
-
 }

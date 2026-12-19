@@ -27,6 +27,7 @@
 //! hier ist jede davon eine ganze Zahl mit festgelegter Rundung.
 
 use super::*;
+use integer_llm_kernels::backward::Grad;
 use integer_llm_kernels::fixed_point::{clamp_i16_from_i64, rescale, rescale_i64, rshift_round_i64};
 use integer_llm_kernels::integer_math::{sigmoid_nachschlagen, silu_zerlegt};
 use integer_llm_kernels::rmsnorm::{inv_n_q20, rmsnorm_i16_mit_eps};
@@ -103,6 +104,23 @@ pub struct Blockauswahl {
     pub k_frac: u8,
     pub q_norm_frac: u8,
     pub k_norm_frac: u8,
+}
+
+/// **Die Zwischenwerte eines Torblocks** fuer den Rueckweg
+/// ([`IntegerModel::torblock_mit_spur`]).
+pub struct Torblockspur {
+    /// Der Zustand vor dem Block (`S * H`, auf `Torblock::ein_fracs`).
+    pub x: Vec<i16>,
+    /// Die Spur der Norm je Strom.
+    pub normspuren: Vec<integer_llm_kernels::rmsnorm::Rmsnormspur>,
+    /// Normiert, auf `norm_frac`.
+    pub xn: Vec<i16>,
+    /// `ab · xn` auf `ab_frac` (vor der Teilung durch S und der SiLU).
+    pub d: Vec<i16>,
+    /// `auf · silu(d / S)` auf `auf_frac`.
+    pub u: Vec<i16>,
+    /// Die Faktoren `2 sigmoid(roh / S)` auf `sigmoid_aus_frac - 1`.
+    pub t: Option<Vec<i64>>,
 }
 
 /// Was eine Ebene dieser Bauart mehr hat als die Ebene selbst.
@@ -225,6 +243,229 @@ impl IntegerModel {
         (ein, faktoren)
     }
 
+    /// **Ein Torblock mit Spur fuer den Rueckweg** (Training, Stufe V1):
+    /// dieselbe Rechnung wie [`Self::torblock`], dazu die Zwischenwerte.
+    ///
+    /// ⛔️ Muss Zahl fuer Zahl dasselbe liefern wie [`Self::torblock`]; eine
+    /// Probe haelt das fest. Die Norm rechnet hier mit Spur
+    /// (`rmsnorm_i16_mit_eps_und_spur`), sonst ist der Weg derselbe.
+    pub fn torblock_mit_spur(&self, tb: &Torblock, x: &[i16]) -> (Vec<i16>, Option<Vec<i64>>, Torblockspur) {
+        let vs = self.vierstrom_teile();
+        let (h, ls) = (self.hidden_size, vs.log2_stroeme());
+        let cfg = &self.config;
+        let mut normspuren = Vec::with_capacity(vs.stroeme);
+        let mut xn = Vec::with_capacity(x.len());
+        for s in 0..vs.stroeme {
+            let r = s * h..(s + 1) * h;
+            let mut sp = integer_llm_kernels::rmsnorm::Rmsnormspur::default();
+            xn.extend(integer_llm_kernels::rmsnorm::rmsnorm_i16_mit_eps_und_spur(
+                &x[r.clone()],
+                &tb.ein_fracs[r.clone()],
+                &tb.norm.data[r.clone()],
+                &tb.norm.shifts[r],
+                &self.rsqrt_lut,
+                cfg.rsqrt_input_shift,
+                cfg.rsqrt_output_frac,
+                vs.inv_n_strom,
+                tb.norm_frac,
+                self.norm_eps_q40,
+                Some(&mut sp),
+            ));
+            normspuren.push(sp);
+        }
+        let d = projektion_fuer_alle(&[&xn], &tb.ab, tb.norm_frac, tb.ab_frac).pop().expect("eine Eingabe");
+        let s_val: Vec<i16> = d
+            .iter()
+            .map(|&v| {
+                clamp_i16_from_i64(silu_zerlegt(
+                    i64::from(v), tb.ab_frac + ls, &self.sigmoid_lut, self.sigmoid_versatz,
+                    self.sigmoid_ein_frac, self.sigmoid_aus_frac, tb.auf_ein_frac,
+                ))
+            })
+            .collect();
+        let u = projektion_fuer_alle(&[&s_val], &tb.auf, tb.auf_ein_frac, tb.auf_frac).pop().expect("eine Eingabe");
+        let sig = self.sigmoidtafel();
+        let ein = tor_mischen(&u, tb.auf_frac, &xn, h, &sig, self.sigmoid_aus_frac + tb.norm_frac + ls, tb.aus_frac);
+        let roh = tb.einspeisung.as_ref().map(|einsp| projektion_fuer_alle(&[&xn], einsp, tb.norm_frac, tb.einspeisung_frac).pop().expect("eine Eingabe"));
+        let faktoren = roh.as_ref().map(|r| einspeisung_faktoren(r, tb.einspeisung_frac + ls, &sig));
+        let spur = Torblockspur { x: x.to_vec(), normspuren, xn, d, u, t: faktoren.clone() };
+        (ein, faktoren, spur)
+    }
+
+    /// **Torblock mit Spur fuer viele Zeilen** (2026-12-19): die Norm je
+    /// Zeile ueber den Fadenpool, die drei Projektionen (`ab`, `auf`,
+    /// Einspeisung) je ein Aufruf ueber alle Zeilen. Zahl fuer Zahl dasselbe
+    /// wie [`Self::torblock_mit_spur`] je Zeile (jede Ausgabezeile ist ihr
+    /// eigenes Skalarprodukt).
+    #[allow(clippy::type_complexity)]
+    pub fn torblock_mit_spur_stapel(&self, tb: &Torblock, xs: &[&[i16]]) -> Vec<(Vec<i16>, Option<Vec<i64>>, Torblockspur)> {
+        if xs.len() < 2 {
+            return xs.iter().map(|x| self.torblock_mit_spur(tb, x)).collect();
+        }
+        let vs = self.vierstrom_teile();
+        let (h, ls) = (self.hidden_size, vs.log2_stroeme());
+        let cfg = &self.config;
+        let faeden = integer_llm_kernels::fadenpool::faeden();
+        let normiert = integer_llm_kernels::fadenpool::verteilen(xs.len(), faeden, |i| {
+            let x = xs[i];
+            let mut normspuren = Vec::with_capacity(vs.stroeme);
+            let mut xn = Vec::with_capacity(x.len());
+            for s in 0..vs.stroeme {
+                let r = s * h..(s + 1) * h;
+                let mut sp = integer_llm_kernels::rmsnorm::Rmsnormspur::default();
+                xn.extend(integer_llm_kernels::rmsnorm::rmsnorm_i16_mit_eps_und_spur(
+                    &x[r.clone()],
+                    &tb.ein_fracs[r.clone()],
+                    &tb.norm.data[r.clone()],
+                    &tb.norm.shifts[r],
+                    &self.rsqrt_lut,
+                    cfg.rsqrt_input_shift,
+                    cfg.rsqrt_output_frac,
+                    vs.inv_n_strom,
+                    tb.norm_frac,
+                    self.norm_eps_q40,
+                    Some(&mut sp),
+                ));
+                normspuren.push(sp);
+            }
+            (xn, normspuren)
+        });
+        let xn_alle: Vec<&[i16]> = normiert.iter().map(|(xn, _)| xn.as_slice()).collect();
+        let d_alle = projektion_fuer_alle(&xn_alle, &tb.ab, tb.norm_frac, tb.ab_frac);
+        let s_alle: Vec<Vec<i16>> = d_alle
+            .iter()
+            .map(|d| {
+                d.iter()
+                    .map(|&v| {
+                        clamp_i16_from_i64(silu_zerlegt(
+                            i64::from(v), tb.ab_frac + ls, &self.sigmoid_lut, self.sigmoid_versatz,
+                            self.sigmoid_ein_frac, self.sigmoid_aus_frac, tb.auf_ein_frac,
+                        ))
+                    })
+                    .collect()
+            })
+            .collect();
+        let u_alle = projektion_fuer_alle(&s_alle.iter().map(Vec::as_slice).collect::<Vec<_>>(), &tb.auf, tb.auf_ein_frac, tb.auf_frac);
+        let roh_alle = tb.einspeisung.as_ref().map(|einsp| projektion_fuer_alle(&xn_alle, einsp, tb.norm_frac, tb.einspeisung_frac));
+        let sig = self.sigmoidtafel();
+        let mut roh_rest = roh_alle.map(Vec::into_iter);
+        normiert
+            .into_iter()
+            .zip(d_alle)
+            .zip(u_alle)
+            .zip(xs)
+            .map(|((((xn, normspuren), d), u), x)| {
+                let ein = tor_mischen(&u, tb.auf_frac, &xn, h, &sig, self.sigmoid_aus_frac + tb.norm_frac + ls, tb.aus_frac);
+                let roh = roh_rest.as_mut().map(|r| r.next().expect("eine Einspeisung je Zeile"));
+                let faktoren = roh.as_ref().map(|r| einspeisung_faktoren(r, tb.einspeisung_frac + ls, &sig));
+                let spur = Torblockspur { x: x.to_vec(), normspuren, xn, d, u, t: faktoren.clone() };
+                (ein, faktoren, spur)
+            })
+            .collect()
+    }
+
+    /// **Rueckwaerts durch einen Torblock**: aus `dL/d ein` (Breite `H`) und,
+    /// vor Mischer und Gemisch, `dL/dt` (einer je Strom) der Gradient nach dem
+    /// Zustand `x` (`S * H`), alles auf `g_frac`. Die Gewichte des Blocks
+    /// bleiben fest (Stufe V1).
+    ///
+    /// ⚑ **Drei Teilungen durch `S` stehen vorwaerts nur in der Skala** (das
+    /// Mittel ueber die Stroeme, der SiLU-Eingang, die Faktoren); rueckwaerts
+    /// ist jede ein `rshift_round` um `log2 S` am jeweiligen Gradienten.
+    pub fn torblock_rueckwaerts(&self, tb: &Torblock, spur: &Torblockspur, d_ein: &[Grad], dt: Option<&[Grad]>, g_frac: u8) -> Vec<Grad> {
+        use integer_llm_kernels::backward::linear_backward_eingang;
+        use integer_llm_kernels::vierstrom_rueckweg::{faktoren_rueckwaerts, mischen_rueckwaerts};
+        let vs = self.vierstrom_teile();
+        let (h, ls) = (self.hidden_size, vs.log2_stroeme());
+        let n = vs.stroeme * h;
+        assert_eq!(d_ein.len(), h, "Torblock rueckwaerts: d_ein hat die Breite H");
+        for t in [Some(&tb.ab), Some(&tb.auf), tb.einspeisung.as_ref()].into_iter().flatten() {
+            assert!(t.drehung.is_none(), "Torblock rueckwaerts: gedrehte Gewichte kennt dieser Weg nicht");
+        }
+        let teilen = |v: Grad| -> Grad { rshift_round_i64(i64::from(v), ls).clamp(i64::from(Grad::MIN), i64::from(Grad::MAX)) as Grad };
+        let sig = self.sigmoidtafel();
+        // Mischen: `ein` ist das Mittel, also die Summe geteilt durch S.
+        let m = mischen_rueckwaerts(d_ein, &spur.u, tb.auf_frac, &spur.xn, tb.norm_frac, &sig);
+        let mut dxn: Vec<i64> = m.dxn.iter().map(|&v| i64::from(teilen(v))).collect();
+        let du: Vec<Grad> = m.du.iter().map(|&v| teilen(v)).collect();
+        for (z, v) in dxn.iter_mut().zip(self.niedrigrang_rueckwaerts(tb, spur, &du, g_frac)) {
+            *z += i64::from(v);
+        }
+        // Einspeisefaktoren: t = 2 sigmoid(roh / S).
+        if let (Some(einsp), Some(dt), Some(t)) = (tb.einspeisung.as_ref(), dt, spur.t.as_ref()) {
+            let droh: Vec<Grad> = faktoren_rueckwaerts(dt, t, self.sigmoid_aus_frac - 1).iter().map(|&v| teilen(v)).collect();
+            for (z, v) in dxn.iter_mut().zip(linear_backward_eingang(&droh, &einsp.data, einsp.cols(), &einsp.shifts, g_frac, g_frac)) {
+                *z += i64::from(v);
+            }
+        }
+        let dxn: Vec<Grad> = dxn.into_iter().map(|v| v.clamp(i64::from(Grad::MIN), i64::from(Grad::MAX)) as Grad).collect();
+        // Norm je Strom.
+        let mut dx = Vec::with_capacity(n);
+        for s in 0..vs.stroeme {
+            let r = s * h..(s + 1) * h;
+            dx.extend(integer_llm_kernels::trainingsschritt::normrueckwaerts(
+                &dxn[r.clone()],
+                &spur.x[r.clone()],
+                &tb.ein_fracs[r.clone()],
+                &tb.norm.data[r.clone()],
+                &tb.norm.shifts[r],
+                &spur.normspuren[s],
+                vs.inv_n_strom,
+                g_frac,
+                g_frac,
+            ));
+        }
+        dx
+    }
+
+    /// **Der Kopf rueckwaerts** (Training, Stufe V1): vom Zustand nach der
+    /// letzten Ebene (`S * H`, auf der Skala des Schlussblocks) ueber den
+    /// Schlusstorblock und die Logits zum Verlust `-ln p(ziel)`; zurueck kommen
+    /// die Logits (auf `logit_frac`) und `dL/dx` auf `g_frac`.
+    ///
+    /// ⚑ **Wie im bisherigen Training rueckwaerts ueber die int8-Kopie des
+    /// Kopfes** (`lm_head`), vorwaerts rechnet er mit der genaueren, wo es sie
+    /// gibt (`gradient_gegen` in der Trainingsschleife tut dasselbe).
+    pub fn vierstrom_kopf_gradient(&self, x: &[i16], ziel: usize, logit_frac: u8, prob_frac: u8, g_frac: u8) -> (Vec<i32>, Vec<Grad>) {
+        let (logits, spur) = self.vierstrom_kopf_logits(x, logit_frac);
+        let dx = self.vierstrom_kopf_rueckwaerts(&logits, &spur, ziel, logit_frac, prob_frac, g_frac);
+        (logits, dx)
+    }
+
+    /// Erste Haelfte von [`Self::vierstrom_kopf_gradient`]: Schluss-Torblock
+    /// mit Spur und die Logits (auf der Karte, wenn sie bereit ist). ⚠️ Nicht
+    /// aus mehreren Faeden zugleich: Die Logits der Karte teilen Puffer.
+    pub fn vierstrom_kopf_logits(&self, x: &[i16], logit_frac: u8) -> (Vec<i32>, Torblockspur) {
+        let vs = self.vierstrom_teile();
+        let (ein, _, spur) = self.torblock_mit_spur(&vs.schluss, x);
+        (self.logits_aus_normiertem(&ein, logit_frac), spur)
+    }
+
+    /// Zweite Haelfte: Softmax, Kreuzentropie, `lm_head` und Schluss-Torblock
+    /// rueckwaerts; nur CPU, aus vielen Faeden zugleich moeglich.
+    pub fn vierstrom_kopf_rueckwaerts(&self, logits: &[i32], spur: &Torblockspur, ziel: usize, logit_frac: u8, prob_frac: u8, g_frac: u8) -> Vec<Grad> {
+        let vs = self.vierstrom_teile();
+        let p = integer_llm_kernels::softmax::softmax_ueber_vokabular(logits, logit_frac, &self.exp_lut, self.config.exp_input_frac, prob_frac);
+        let g_logits = integer_llm_kernels::backward::kreuzentropie_gradient(&p, ziel, prob_frac);
+        let d_ein = integer_llm_kernels::backward::linear_backward_eingang(&g_logits, &self.lm_head.data, self.hidden_size, &self.lm_head.shifts, prob_frac, g_frac);
+        self.torblock_rueckwaerts(&vs.schluss, spur, &d_ein, None, g_frac)
+    }
+
+    /// **Rueckwaerts durch den Niedrigrangzweig** `u = auf · silu(ab · xn / S)`:
+    /// aus `dL/du` (`S * H`) der Anteil an `dL/d xn`, auf `g_frac`.
+    pub fn niedrigrang_rueckwaerts(&self, tb: &Torblock, spur: &Torblockspur, du: &[Grad], g_frac: u8) -> Vec<Grad> {
+        use integer_llm_kernels::backward::linear_backward_eingang;
+        use integer_llm_kernels::vierstrom_rueckweg::silu_zerlegt_rueckwaerts;
+        let ls = self.vierstrom_teile().log2_stroeme();
+        let sig = self.sigmoidtafel();
+        // `auf`: u = auf · silu(...).
+        let ds = linear_backward_eingang(du, &tb.auf.data, tb.auf.cols(), &tb.auf.shifts, g_frac, g_frac);
+        // SiLU auf `d / S`: die Ableitung nach `d / S`, dann geteilt durch S.
+        let dz = silu_zerlegt_rueckwaerts(&ds, &spur.d, tb.ab_frac + ls, &sig);
+        let dd: Vec<Grad> = dz.iter().map(|&v| rshift_round_i64(i64::from(v), ls).clamp(i64::from(Grad::MIN), i64::from(Grad::MAX)) as Grad).collect();
+        linear_backward_eingang(&dd, &tb.ab.data, tb.ab.cols(), &tb.ab.shifts, g_frac, g_frac)
+    }
+
     /// **`X[s] + t[s] * aus`, in alle Stroeme**, mit einer Rundung je Kanal.
     ///
     /// ⚑ Beide Summanden werden exakt auf die feinste der beteiligten Skalen
@@ -255,15 +496,7 @@ impl IntegerModel {
         let breite = s_n * h;
         let zustand = self.ngrammzustand(cache, ebene, ne);
         let kennungen = ne.masse.kennungen(token as u64, &zustand.kontext);
-
-        // Die Zeilen der Tabelle, aneinander, auf `e_frac`.
-        let mut e = Vec::with_capacity(kennungen.len() * ne.kopfbreite);
-        for &k in &kennungen {
-            let zeile = k as usize;
-            let w = ne.tabelle.row(zeile);
-            let shift = ne.tabelle.shifts[zeile];
-            e.extend(w.iter().map(|&v| clamp_i16_from_i64(rescale_i64(i64::from(v), shift, ne.e_frac))));
-        }
+        let e = Self::ngramm_zeilen(ne, &kennungen);
         let spos = zustand_laenge(cache);
         spur(spos, ebene, "ple_e", &e, &[ne.e_frac]);
         let k_roh = projektion_fuer_alle(&[&e], &ne.schluessel, ne.e_frac, ne.schluessel_frac).pop().expect("eine Eingabe");
@@ -308,6 +541,73 @@ impl IntegerModel {
             neu.push(clamp_i16_from_i64(rescale_i64(summe, f, ziel[c])));
         }
         neu
+    }
+
+    /// Die Zeilen der Tabelle zu den Kennungen, aneinander, auf `e_frac`.
+    fn ngramm_zeilen(ne: &Ngrammeinbettung, kennungen: &[u64]) -> Vec<i16> {
+        let mut e = Vec::with_capacity(kennungen.len() * ne.kopfbreite);
+        for &k in kennungen {
+            let zeile = k as usize;
+            let w = ne.tabelle.row(zeile);
+            let shift = ne.tabelle.shifts[zeile];
+            e.extend(w.iter().map(|&v| clamp_i16_from_i64(rescale_i64(i64::from(v), shift, ne.e_frac))));
+        }
+        e
+    }
+
+    /// **Die N-Gramm-Ebene auf der Karte, Teil der CPU vor dem Token**
+    /// (2026-12-17, Stromweg): die Zeilen der Tabelle (sie liegen im
+    /// Arbeitsspeicher) und der Puffer der Faltung zum Hinaufladen; der
+    /// Kontext schreitet fort wie in [`Self::ngramm_addieren`]. Den Puffer nach
+    /// dem Token setzt [`Self::ngramm_verlauf_setzen`].
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn ngramm_karte_vorbereiten(&self, ne: &Ngrammeinbettung, ebene: usize, token: usize, cache: &mut KVCache) -> (Vec<i16>, Vec<i16>) {
+        let verlauf = self.ngrammzustand(cache, ebene, ne).faltung.verlauf().to_vec();
+        (self.ngramm_karte_zeilen(ne, ebene, token, cache), verlauf)
+    }
+
+    /// Nur die Zeilen der Tabelle (der Kontext schreitet fort), ohne den
+    /// Puffer der Faltung: im gebuendelten Vorlauf je Token (den Puffer
+    /// braucht dort nur das erste; je Token kopiert waren es bei 25 000 Token
+    /// 3,7 GB).
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn ngramm_karte_zeilen(&self, ne: &Ngrammeinbettung, ebene: usize, token: usize, cache: &mut KVCache) -> Vec<i16> {
+        let zustand = self.ngrammzustand(cache, ebene, ne);
+        let kennungen = ne.masse.kennungen(token as u64, &zustand.kontext);
+        let e = Self::ngramm_zeilen(ne, &kennungen);
+        zustand.kontext = Ngrammmasse::weiter(&zustand.kontext, token as u64, ne.eos);
+        e
+    }
+
+    /// [`Self::ngramm_karte_zeilen`] fuer viele Token: die Kontexte der Reihe
+    /// nach (jeder haengt nur an den Token davor), die Zeilen der Tabelle dann
+    /// auf mehreren Faeden; dieselben Zeilen, derselbe Kontext am Ende.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn ngramm_karte_zeilen_viele(&self, ne: &Ngrammeinbettung, ebene: usize, tokens: &[usize], cache: &mut KVCache) -> Vec<Vec<i16>> {
+        let zustand = self.ngrammzustand(cache, ebene, ne);
+        let mut kontexte = Vec::with_capacity(tokens.len());
+        let mut kontext = zustand.kontext.clone();
+        for &t in tokens {
+            let weiter = Ngrammmasse::weiter(&kontext, t as u64, ne.eos);
+            kontexte.push(std::mem::replace(&mut kontext, weiter));
+        }
+        zustand.kontext = kontext;
+        let faeden = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+        let je = tokens.len().div_ceil(faeden).max(1);
+        std::thread::scope(|sc| {
+            let teile: Vec<_> = tokens
+                .chunks(je)
+                .zip(kontexte.chunks(je))
+                .map(|(ts, ks)| sc.spawn(move || ts.iter().zip(ks).map(|(&t, k)| Self::ngramm_zeilen(ne, &ne.masse.kennungen(t as u64, k))).collect::<Vec<_>>()))
+                .collect();
+            teile.into_iter().flat_map(|h| h.join().expect("ein Faden der N-Gramm-Zeilen ist abgestuerzt")).collect()
+        })
+    }
+
+    /// Der Puffer der Faltung von der Karte zurueck in den Zustand.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn ngramm_verlauf_setzen(&self, ne: &Ngrammeinbettung, ebene: usize, cache: &mut KVCache, verlauf: &[i16]) {
+        self.ngrammzustand(cache, ebene, ne).faltung.verlauf_setzen(verlauf);
     }
 
     /// Der Zustand der N-Gramm-Einbettung einer Ebene, bei Bedarf angelegt.
@@ -415,19 +715,13 @@ impl IntegerModel {
         }
     }
 
-    /// **Eine Ebene dieser Bauart fuer ein Token.** Ausgang auf `ziel`.
-    #[allow(clippy::too_many_arguments)]
-    fn vierstrom_ebene(
-        &self,
-        layer: &TransformerLayer,
-        ve: &Vierstromebene,
-        x: Vec<i16>,
-        token: usize,
-        pos: usize,
-        cache: &mut KVCache,
-        ziel: &[u8],
-        mut auf: Option<&mut crate::mitschnitt::Ebenenmitschnitt>,
-    ) -> Vec<i16> {
+    /// **Die erste Haelfte einer Ebene**: N-Gramm (falls die Ebene eine hat),
+    /// Torblock vor dem Mischer, Mischer, Einspeisen, bis zum Zustand vor dem
+    /// Torblock des Gemischs (`x_mitte`, auf `vor_gemisch.ein_fracs`).
+    ///
+    /// ⚑ Herausgeloest (2026-12-18), damit der Trainingsweg der letzten Ebene
+    /// dieselbe Rechnung nimmt wie die Inferenz.
+    pub(crate) fn vierstrom_bis_mitte(&self, layer: &TransformerLayer, ve: &Vierstromebene, x: Vec<i16>, token: usize, pos: usize, cache: &mut KVCache) -> Vec<i16> {
         let i = layer.layer_idx;
         let x = match &ve.ngramm {
             Some(ne) => {
@@ -443,6 +737,111 @@ impl IntegerModel {
         spur(pos, i, "mischer", &o, &ve.mischer_aus_fracs);
         let x_mitte = self.einspeisen(&x, &ve.vor_mischer.ein_fracs, &t.expect("vor dem Mischer gibt es Faktoren"), &o, &ve.mischer_aus_fracs, &ve.vor_gemisch.ein_fracs);
         spur(pos, i, "mitte", &x_mitte, &ve.vor_gemisch.ein_fracs);
+        x_mitte
+    }
+
+    /// [`Self::vierstrom_bis_zum_letzten_gemisch`] fuer Werkzeuge ausserhalb
+    /// der Kiste (der Abgleich von `vierstrom_training`).
+    pub fn vierstrom_bis_zum_letzten_gemisch_oeffentlich(&self, token: usize, pos: usize, cache: &mut KVCache) -> Vec<i16> {
+        self.vierstrom_bis_zum_letzten_gemisch(token, pos, cache)
+    }
+
+    /// **Die Zustaende vor dem Gemisch der letzten Ebene, auf den Karten**
+    /// (Training, Stufe V1a): der gebuendelte Vorlauf des Stromwegs ueber
+    /// `folge[..n-1]` mit eingeschaltetem Abgriff. `None`, wenn es keinen
+    /// Stromweg gibt oder der Vorlauf nicht gebuendelt lief (dann nimmt der
+    /// Aufrufer den Weg ueber [`Self::vierstrom_bis_zum_letzten_gemisch`]).
+    ///
+    /// ⛔️ Dieselben Zahlen wie auf der CPU; eine Probe haelt das fest.
+    pub fn vierstrom_mitten_auf_karten(&self, folge: &[usize]) -> Option<Vec<Vec<i16>>> {
+        self.vierstrom_abgriff_auf_karten(folge).map(|(_, mitte)| mitte)
+    }
+
+    /// Wie [`Self::vierstrom_mitten_auf_karten`], dazu je Token der Eingang der
+    /// letzten Ebene (fuer den Mischer im Training, Stufe V1b).
+    pub fn vierstrom_abgriff_auf_karten(&self, folge: &[usize]) -> Option<(Vec<Vec<i16>>, Vec<Vec<i16>>)> {
+        self.vierstrom_abgriff_ab(folge, self.num_layers - 1)
+    }
+
+    /// Wie [`Self::vierstrom_abgriff_auf_karten`], der Eingang aber an der
+    /// Ebene `von` (Training mehrerer Ebenen, Stufe V2).
+    pub fn vierstrom_abgriff_ab(&self, folge: &[usize], von: usize) -> Option<(Vec<Vec<i16>>, Vec<Vec<i16>>)> {
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = (folge, von);
+            None
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            let n = folge.len().checked_sub(1)?;
+            if n < 2 {
+                return None;
+            }
+            let weg = self.stromweg.get_or_init(|| crate::stromweg::Stromweg::bauen(self)).as_ref()?;
+            let mut cache = KVCache::new(self.num_layers, self.num_kv_heads);
+            weg.abgriff_beginnen(von);
+            let _ = self.vorbereiten_stapel(&folge[..n], 0, &mut cache);
+            let ab = weg.abgriff_nehmen()?;
+            (ab.mitte.len() == n && ab.eingang.len() == n).then_some((ab.eingang, ab.mitte))
+        }
+    }
+
+    /// **Ein Token bis vor das Gemisch der letzten Ebene** (Training, Stufe V1):
+    /// alle Ebenen davor vollstaendig, die letzte bis `x_mitte`. Fuellt den
+    /// Speicher wie die Inferenz.
+    pub(crate) fn vierstrom_bis_zum_letzten_gemisch(&self, token: usize, pos: usize, cache: &mut KVCache) -> Vec<i16> {
+        self.vierstrom_eingang_und_mitte(token, pos, cache).1
+    }
+
+    /// Wie [`Self::vierstrom_bis_zum_letzten_gemisch`], dazu der Eingang der
+    /// letzten Ebene (fuer den Mischer im Training, Stufe V1b).
+    pub fn vierstrom_eingang_und_mitte(&self, token: usize, pos: usize, cache: &mut KVCache) -> (Vec<i16>, Vec<i16>) {
+        self.vierstrom_eingang_ab(token, pos, cache, self.layers.len() - 1)
+    }
+
+    /// Wie [`Self::vierstrom_eingang_und_mitte`], der Eingang aber an der
+    /// Ebene `von` (Stufe V2). Bei einer Ebene mit N-Gramm ist es der Eingang
+    /// vor ihm (anders als der Abgriff auf der Karte); das Training lehnt
+    /// solche Ebenen ab.
+    pub fn vierstrom_eingang_ab(&self, token: usize, pos: usize, cache: &mut KVCache, von: usize) -> (Vec<i16>, Vec<i16>) {
+        let vs = self.vierstrom_teile();
+        let h = self.hidden_size;
+        let erste = vs.eingang(0);
+        let emb = self.embedding_table.row(token);
+        let emb_shift = self.embedding_table.shifts[token];
+        let mut x: Vec<i16> = (0..vs.stroeme * h)
+            .map(|c| clamp_i16(rescale(i32::from(emb[c % h]), emb_shift, erste[c])))
+            .collect();
+        let letzte = self.layers.len() - 1;
+        let mut eingang = Vec::new();
+        for (i, layer) in self.layers.iter().enumerate().take(letzte) {
+            if i == von {
+                eingang = x.clone();
+            }
+            x = self.vierstrom_ebene(layer, &vs.ebenen[i], x, token, pos, cache, vs.eingang(i + 1), None);
+        }
+        if von >= letzte {
+            eingang = x.clone();
+        }
+        let mitte = self.vierstrom_bis_mitte(&self.layers[letzte], &vs.ebenen[letzte], x, token, pos, cache);
+        (eingang, mitte)
+    }
+
+    /// **Eine Ebene dieser Bauart fuer ein Token.** Ausgang auf `ziel`.
+    #[allow(clippy::too_many_arguments)]
+    fn vierstrom_ebene(
+        &self,
+        layer: &TransformerLayer,
+        ve: &Vierstromebene,
+        x: Vec<i16>,
+        token: usize,
+        pos: usize,
+        cache: &mut KVCache,
+        ziel: &[u8],
+        mut auf: Option<&mut crate::mitschnitt::Ebenenmitschnitt>,
+    ) -> Vec<i16> {
+        let i = layer.layer_idx;
+        let x_mitte = self.vierstrom_bis_mitte(layer, ve, x, token, pos, cache);
 
         let (ein2, t2) = self.torblock(&ve.vor_gemisch, &x_mitte);
         spur(pos, i, "ein_gemisch", &ein2, &[ve.vor_gemisch.aus_frac]);
@@ -479,16 +878,27 @@ impl IntegerModel {
     /// **Ein Token durch alle Ebenen und den Schlussblock**: der gemischte
     /// Eingang des Kopfes, auf `final_norm_frac`.
     pub(super) fn vierstrom_durch(&self, token: usize, pos: usize, cache: &mut KVCache) -> Vec<i16> {
-        // ⚑ **Zuerst der Stromweg** (12.104 R7): der ganze Token auf den
-        //   Karten. Geht er nicht, verteilt der Ressourcenverteiler die
-        //   Matrizen (Matrixweg); laesst er einen Token aus (ab der Laenge der
-        //   Blockauswahl), rechnet dieser auf der CPU.
+        if let Some((ein, _)) = self.vierstrom_auf_karten(token, pos, cache, false) {
+            return ein;
+        }
+        self.vierstrom_durch_mit(token, pos, cache, None)
+    }
+
+    /// **Zuerst der Stromweg** (12.104 R7): der ganze Token auf den Karten,
+    /// mit `kopf` samt dem Kopf im Strom der Karte (dann kommen die Logits
+    /// mit). Geht er nicht, verteilt der Ressourcenverteiler die Matrizen
+    /// (Matrixweg); laesst er einen Token aus (ab der Laenge der
+    /// Blockauswahl), kommt `None`, und der Token rechnet auf der CPU.
+    #[allow(clippy::type_complexity)]
+    fn vierstrom_auf_karten(&self, token: usize, pos: usize, cache: &mut KVCache, kopf: bool) -> Option<(Vec<i16>, Option<Vec<i32>>)> {
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        let _ = (token, pos, &cache, kopf);
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             match self.stromweg.get_or_init(|| crate::stromweg::Stromweg::bauen(self)) {
                 Some(weg) => {
-                    if let Some(ein) = weg.token(self, token, pos, cache) {
-                        return ein;
+                    if let Some(r) = weg.token(self, token, pos, cache, if kopf { self.wegkopf() } else { None }) {
+                        return Some(r);
                     }
                     if std::env::var_os("MYL_STROMWEG_GRUND").is_some() {
                         eprintln!("[stromweg] Position {pos} rechnet auf der CPU (Speicher bei {})", cache.positionen_der_ebene(self.layers.iter().find(|l| !l.ist_rekurrent()).map_or(0, |l| l.layer_idx)));
@@ -502,7 +912,7 @@ impl IntegerModel {
                 }
             }
         }
-        self.vierstrom_durch_mit(token, pos, cache, None)
+        None
     }
 
     /// **Die Logits eines Tokens samt Mitschnitt** des Gemischs je Ebene
@@ -535,7 +945,12 @@ impl IntegerModel {
 
     /// **Die Logits eines Tokens** bei dieser Bauart.
     pub(super) fn vierstrom_token(&self, token: usize, pos: usize, cache: &mut KVCache) -> Vec<i32> {
-        let ein = self.vierstrom_durch(token, pos, cache);
+        let ein = match self.vierstrom_auf_karten(token, pos, cache, true) {
+            // Der Kopf rechnete schon im Strom der Karte.
+            Some((_, Some(logits))) => return logits,
+            Some((ein, None)) => ein,
+            None => self.vierstrom_durch_mit(token, pos, cache, None),
+        };
         self.logits_aus_normiertem(&ein, self.config.logit_frac_bits)
     }
 }
@@ -553,4 +968,239 @@ fn spur(pos: usize, ebene: usize, teil: &str, werte: &[i16], fracs: &[u8]) {
 /// gesehen hat (nur zur Fehlersuche).
 fn zustand_laenge(cache: &mut KVCache) -> usize {
     cache.zustand_mut().map(|z| z.laenge()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod rueckweg_proben {
+    use super::*;
+
+    /// Das Zufallsmodell der Bauart (`tests/test_flashnext_mini.py` mit
+    /// `MYL_FLASHNEXT_BEHALTEN=<ordner>`), angegeben mit `MYL_VIERSTROM_MINI`.
+    fn mini() -> Option<IntegerModel> {
+        let p = std::env::var_os("MYL_VIERSTROM_MINI")?;
+        Some(crate::loader::load_model(std::path::Path::new(&p)).expect("das Zufallsmodell laedt"))
+    }
+
+    fn zufall(n: usize, saat: u64, spanne: i64) -> Vec<i64> {
+        let mut s = saat.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..n)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                (s % (2 * spanne as u64 + 1)) as i64 - spanne
+            })
+            .collect()
+    }
+
+    /// Steigung und Korrelation von gemessener gegen vorhergesagte
+    /// Richtungsableitung ueber viele Richtungen.
+    fn regression(m: &IntegerModel, tb: &Torblock, x: &[i16], w: &[i64], v: &[i64], stoerung: i64, richtungen: u64) -> (f64, f64) {
+        let vs = m.vierstrom_teile();
+        let n = vs.stroeme * m.hidden_size;
+        let g_frac = 16u8;
+        let t_frac = m.sigmoid_aus_frac - 1;
+        let (_, _, spur) = m.torblock_mit_spur(tb, x);
+        let verlust = |x: &[i16]| -> f64 {
+            let (e, t) = m.torblock(tb, x);
+            let a: f64 = e.iter().zip(w).map(|(&e, &w)| f64::from(e) / f64::from(1u32 << tb.aus_frac) * w as f64).sum();
+            let b: f64 = t.map_or(0.0, |t| t.iter().zip(v).map(|(&t, &v)| t as f64 / f64::from(1u32 << t_frac) * v as f64).sum());
+            (a + b) / f64::from(1u32 << g_frac)
+        };
+        let d_ein: Vec<Grad> = w.iter().map(|&v| v as Grad).collect();
+        let dt: Vec<Grad> = v.iter().map(|&v| v as Grad).collect();
+        let dx = m.torblock_rueckwaerts(tb, &spur, &d_ein, tb.einspeisung.as_ref().map(|_| dt.as_slice()), g_frac);
+        let (mut mp, mut pp, mut mm) = (0.0f64, 0.0f64, 0.0f64);
+        for r in 0..richtungen {
+            let delta: Vec<i64> = zufall(n, 1000 + r, stoerung);
+            let schritt = |vz: i64| -> Vec<i16> { x.iter().zip(&delta).map(|(&a, &d)| (i64::from(a) + vz * d) as i16).collect() };
+            let g = (verlust(&schritt(1)) - verlust(&schritt(-1))) / 2.0;
+            let p: f64 = dx.iter().zip(&delta).zip(&tb.ein_fracs).map(|((&g, &d), &f)| f64::from(g) / f64::from(1u32 << g_frac) * d as f64 / f64::from(1u32 << f)).sum();
+            mp += g * p;
+            pp += p * p;
+            mm += g * g;
+        }
+        (mp / pp, mp / (pp.sqrt() * mm.sqrt()))
+    }
+
+    /// ⛔️ **Der Kopf rueckwaerts trifft die Richtungsableitung** des Verlusts
+    /// `-ln p(ziel)` (aus den ganzzahligen Logits reell gerechnet) ueber den
+    /// Zustand vor dem Schlussblock.
+    #[test]
+    fn der_kopf_rueckwaerts_trifft_die_richtungsableitung() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let vs = m.vierstrom_teile();
+        let n = vs.stroeme * m.hidden_size;
+        let (logit_frac, prob_frac, g_frac) = (16u8, 24u8, 16u8);
+        for ziel in [3usize, 77, 200] {
+            let x: Vec<i16> = zufall(n, 41 + ziel as u64, 3000).iter().map(|&v| v as i16).collect();
+            let verlust = |x: &[i16]| -> f64 {
+                let ein = m.torblock(&vs.schluss, x).0;
+                let l: Vec<f64> = m.logits_aus_normiertem(&ein, logit_frac).iter().map(|&v| f64::from(v) / f64::from(1u32 << logit_frac)).collect();
+                let mx = l.iter().cloned().fold(f64::MIN, f64::max);
+                let z: f64 = l.iter().map(|v| (v - mx).exp()).sum();
+                -(l[ziel] - mx - z.ln())
+            };
+            let (_, dx) = m.vierstrom_kopf_gradient(&x, ziel, logit_frac, prob_frac, g_frac);
+            let (mut mp, mut pp, mut mm) = (0.0f64, 0.0f64, 0.0f64);
+            for r in 0..200u64 {
+                // 📌 Mit 32 Einheiten lagen die Logitaenderungen bei einem
+                //   unwahrscheinlichen Ziel (p = 0,00004) in der Groesse ihrer
+                //   Rundung (Korrelation 0,75); ab 128 traf es (0,97 bis 0,999).
+                let delta: Vec<i64> = zufall(n, 5000 + r, 128);
+                let schritt = |vz: i64| -> Vec<i16> { x.iter().zip(&delta).map(|(&a, &d)| (i64::from(a) + vz * d) as i16).collect() };
+                let g = (verlust(&schritt(1)) - verlust(&schritt(-1))) / 2.0;
+                let p: f64 = dx.iter().zip(&delta).zip(&vs.schluss.ein_fracs).map(|((&g, &d), &f)| f64::from(g) / f64::from(1u32 << g_frac) * d as f64 / f64::from(1u32 << f)).sum();
+                mp += g * p;
+                pp += p * p;
+                mm += g * g;
+            }
+            let (steigung, korr) = (mp / pp, mp / (pp.sqrt() * mm.sqrt()));
+            eprintln!("Kopf, Ziel {ziel}: Steigung {steigung:.3}, Korrelation {korr:.3}");
+            assert!((steigung - 1.0).abs() < 0.15 && korr > 0.9, "Kopf, Ziel {ziel}: Steigung {steigung}, Korrelation {korr}");
+        }
+    }
+
+    /// ⛔️ **Der Niedrigrangzweig fuer sich** (`u = auf · silu(ab · xn / S)`):
+    /// Im Verbund traegt er so wenig zum Gradienten bei, dass dort selbst ein
+    /// Faktor vier nicht auffiel (Gegenprobe 2026-12-18); hier wird er allein
+    /// gegen die Richtungsableitung ueber `xn` gemessen.
+    #[test]
+    fn der_niedrigrangzweig_trifft_die_richtungsableitung() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let vs = m.vierstrom_teile();
+        let n = vs.stroeme * m.hidden_size;
+        let ls = vs.log2_stroeme();
+        let g_frac = 16u8;
+        // ⚑ Dazu eine Variante mit doppeltem `ab` (Zeilenshifts - 1): Im
+        //   Zufallsmodell liegen die SiLU-Argumente nahe null, wo silu' kaum von
+        //   ihnen abhaengt, und eine falsche Eingangsskala fiele nicht auf
+        //   (Gegenprobe 2026-12-18). Mit groesseren Argumenten zaehlt sie.
+        let gross = |tb: &Torblock| -> Torblock {
+            let mut ab = tb.ab.clone();
+            ab.shifts = ab.shifts.iter().map(|&s| s.saturating_sub(1)).collect();
+            Torblock {
+                norm: tb.norm.clone(),
+                ab,
+                auf: tb.auf.clone(),
+                einspeisung: tb.einspeisung.clone(),
+                ein_fracs: tb.ein_fracs.clone(),
+                norm_frac: tb.norm_frac,
+                ab_frac: tb.ab_frac,
+                auf_ein_frac: tb.auf_ein_frac,
+                auf_frac: tb.auf_frac,
+                einspeisung_frac: tb.einspeisung_frac,
+                aus_frac: tb.aus_frac,
+            }
+        };
+        let vergroessert = gross(&vs.ebenen[0].vor_mischer);
+        for (nr, tb) in [&vs.ebenen[0].vor_mischer, &vs.schluss, &vergroessert].into_iter().enumerate() {
+            let x: Vec<i16> = zufall(n, 5 + nr as u64, 3000).iter().map(|&v| v as i16).collect();
+            let (_, _, spur) = m.torblock_mit_spur(tb, &x);
+            let u_von = |xn: &[i16]| -> Vec<i16> {
+                let d = projektion_fuer_alle(&[xn], &tb.ab, tb.norm_frac, tb.ab_frac).pop().expect("eine Eingabe");
+                let s_val: Vec<i16> = d
+                    .iter()
+                    .map(|&v| clamp_i16_from_i64(silu_zerlegt(i64::from(v), tb.ab_frac + ls, &m.sigmoid_lut, m.sigmoid_versatz, m.sigmoid_ein_frac, m.sigmoid_aus_frac, tb.auf_ein_frac)))
+                    .collect();
+                projektion_fuer_alle(&[&s_val], &tb.auf, tb.auf_ein_frac, tb.auf_frac).pop().expect("eine Eingabe")
+            };
+            assert_eq!(u_von(&spur.xn), spur.u, "Block {nr}: der Nachbau des Zweigs rechnet anders");
+            // ⛔️ Klemmt ein Wert, ist die Vorwaertsfunktion dort flach, und die
+            //   Differenz misst die Saettigung statt der Ableitung (2026-12-18:
+            //   mit achtfachem `ab` klemmten 7 von 16 Werten von `d`).
+            let klemmt = |v: &[i16]| v.iter().filter(|&&x| x == i16::MAX || x == i16::MIN).count();
+            assert_eq!(klemmt(&spur.d) + klemmt(&spur.u), 0, "Block {nr}: Werte klemmen, die Probe waere nicht aussagekraeftig");
+            let c: Vec<i64> = zufall(n, 17 + nr as u64, 1 << 14);
+            let verlust = |xn: &[i16]| -> f64 {
+                u_von(xn).iter().zip(&c).map(|(&u, &c)| f64::from(u) / f64::from(1u32 << tb.auf_frac) * c as f64).sum::<f64>() / f64::from(1u32 << g_frac)
+            };
+            let du: Vec<Grad> = c.iter().map(|&v| v as Grad).collect();
+            let dxn = m.niedrigrang_rueckwaerts(tb, &spur, &du, g_frac);
+            let (mut mp, mut pp, mut mm) = (0.0f64, 0.0f64, 0.0f64);
+            for r in 0..200u64 {
+                let delta: Vec<i64> = zufall(n, 3000 + r, 16);
+                let schritt = |vz: i64| -> Vec<i16> { spur.xn.iter().zip(&delta).map(|(&a, &d)| (i64::from(a) + vz * d) as i16).collect() };
+                let g = (verlust(&schritt(1)) - verlust(&schritt(-1))) / 2.0;
+                let p: f64 = dxn.iter().zip(&delta).map(|(&g, &d)| f64::from(g) / f64::from(1u32 << g_frac) * d as f64 / f64::from(1u32 << tb.norm_frac)).sum();
+                mp += g * p;
+                pp += p * p;
+                mm += g * g;
+            }
+            let (steigung, korr) = (mp / pp, mp / (pp.sqrt() * mm.sqrt()));
+            eprintln!("Block {nr}, Niedrigrang: Steigung {steigung:.3}, Korrelation {korr:.3}");
+            assert!((steigung - 1.0).abs() < 0.1 && korr > 0.9, "Block {nr}, Niedrigrang: Steigung {steigung}, Korrelation {korr}");
+        }
+    }
+
+    /// ⛔️ **Der Torblock als Stapel rechnet Zahl fuer Zahl wie je Zeile**
+    /// (Ausgang, Faktoren und jede Groesse der Spur), an allen drei Arten von
+    /// Torbloecken.
+    #[test]
+    fn der_torblock_als_stapel_gleicht_dem_je_zeile() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let vs = m.vierstrom_teile();
+        let n = vs.stroeme * m.hidden_size;
+        for (nr, tb) in [&vs.ebenen[0].vor_mischer, &vs.ebenen[1].vor_gemisch, &vs.schluss].into_iter().enumerate() {
+            let xs: Vec<Vec<i16>> = (0..5).map(|k| zufall(n, 40 + 7 * nr as u64 + k, 3000).iter().map(|&v| v as i16).collect()).collect();
+            let stapel = m.torblock_mit_spur_stapel(tb, &xs.iter().map(Vec::as_slice).collect::<Vec<_>>());
+            assert_eq!(stapel.len(), xs.len());
+            for (k, (x, (ein, t, sp))) in xs.iter().zip(stapel).enumerate() {
+                let (ein1, t1, sp1) = m.torblock_mit_spur(tb, x);
+                assert_eq!(ein, ein1, "Block {nr}, Zeile {k}: Ausgang");
+                assert_eq!(t, t1, "Block {nr}, Zeile {k}: Faktoren");
+                assert_eq!((sp.x, sp.xn, sp.d, sp.u, sp.t), (sp1.x, sp1.xn, sp1.d, sp1.u, sp1.t), "Block {nr}, Zeile {k}: Spur");
+                assert_eq!(format!("{:?}", sp.normspuren), format!("{:?}", sp1.normspuren), "Block {nr}, Zeile {k}: Normspur");
+            }
+        }
+    }
+
+    /// ⛔️ **Die Spur rechnet wie der Vorwaertsweg, und der Rueckweg trifft
+    /// die Richtungsableitung** des ganzzahligen Torblocks: Verlust
+    /// `L = sum w * ein + sum v * t` (reell), mittig gemessen.
+    ///
+    /// 📌 **Ueber viele Richtungen, nicht ueber einzelne** (2026-12-18): Das
+    /// Zufallsmodell traegt den Zustand auf 19 Bit, die Ausgaenge auf 14;
+    /// eine einzelne Richtung streute zwischen 0,57 und 1,5 ohne Trend, und
+    /// die Faktoren aenderten sich unter kleinen Stoerungen gar nicht. Die
+    /// Steigung der Regression ueber 300 Richtungen mittelt das Rauschen der
+    /// Rundung heraus; ein falscher Rueckweg verschiebt sie.
+    #[test]
+    fn der_torblock_rueckwaerts_trifft_die_richtungsableitung() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let vs = m.vierstrom_teile();
+        let h = m.hidden_size;
+        let n = vs.stroeme * h;
+        for (nr, tb) in [&vs.ebenen[0].vor_mischer, &vs.ebenen[1].vor_gemisch, &vs.schluss].into_iter().enumerate() {
+            let x: Vec<i16> = zufall(n, 3 + nr as u64, 3000).iter().map(|&v| v as i16).collect();
+            let (ein, t) = m.torblock(tb, &x);
+            let (ein2, t2, _) = m.torblock_mit_spur(tb, &x);
+            assert_eq!(ein, ein2, "Block {nr}: die Spur rechnet anders als der Vorwaertsweg");
+            assert_eq!(t, t2, "Block {nr}: Faktoren verschieden");
+            let w: Vec<i64> = zufall(h, 11 + nr as u64, 1 << 14);
+            let null_v = vec![0i64; vs.stroeme];
+            let (steigung, korr) = regression(&m, tb, &x, &w, &null_v, 32, 300);
+            eprintln!("Block {nr}, Pfad ein: Steigung {steigung:.3}, Korrelation {korr:.3}");
+            assert!((steigung - 1.0).abs() < 0.1 && korr > 0.9, "Block {nr}, Pfad ein: Steigung {steigung}, Korrelation {korr}");
+            if tb.einspeisung.is_some() {
+                let null_w = vec![0i64; h];
+                let v: Vec<i64> = zufall(vs.stroeme, 13 + nr as u64, 1 << 14);
+                let (steigung, korr) = regression(&m, tb, &x, &null_w, &v, 96, 300);
+                eprintln!("Block {nr}, Pfad Faktoren: Steigung {steigung:.3}, Korrelation {korr:.3}");
+                assert!((steigung - 1.0).abs() < 0.2 && korr > 0.5, "Block {nr}, Pfad Faktoren: Steigung {steigung}, Korrelation {korr}");
+            }
+        }
+    }
 }

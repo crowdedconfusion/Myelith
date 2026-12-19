@@ -33,15 +33,15 @@
 // Schleifenindizes sind Kanal-/Positionsnummern ueber parallele Puffer.
 #![allow(clippy::needless_range_loop)]
 
-use crate::ressourcen::backend::Backend;
+use crate::attention::attention_int;
 use crate::linear::linear_w8a16;
+use crate::mlp::mlp_int;
+use crate::ressourcen::backend::Backend;
 use crate::rmsnorm::rmsnorm_i16;
 #[cfg(not(target_arch = "aarch64"))]
-use crate::softmax::softmax_int;
-use crate::attention::attention_int;
-#[cfg(not(target_arch = "aarch64"))]
 use crate::rope::apply_rope_i16;
-use crate::mlp::mlp_int;
+#[cfg(not(target_arch = "aarch64"))]
+use crate::softmax::softmax_int;
 
 pub struct SimdBackend {
     target: SimdTarget,
@@ -62,17 +62,23 @@ impl SimdBackend {
         #[cfg(target_arch = "x86_64")]
         {
             if std::is_x86_feature_detected!("avx512f") {
-                return Some(SimdBackend { target: SimdTarget::Avx512 });
+                return Some(SimdBackend {
+                    target: SimdTarget::Avx512,
+                });
             }
             if std::is_x86_feature_detected!("avx2") {
-                return Some(SimdBackend { target: SimdTarget::Avx2 });
+                return Some(SimdBackend {
+                    target: SimdTarget::Avx2,
+                });
             }
         }
 
         #[cfg(target_arch = "aarch64")]
         {
             // NEON ist auf aarch64 immer verfuegbar.
-            Some(SimdBackend { target: SimdTarget::Neon })
+            Some(SimdBackend {
+                target: SimdTarget::Neon,
+            })
         }
 
         // Auf aarch64 ist dieser Zweig nicht erreichbar (NEON immer da);
@@ -95,9 +101,9 @@ impl SimdBackend {
 
 #[cfg(target_arch = "x86_64")]
 mod avx2 {
+    use crate::fixed_point::{clamp_i16, clamp_i16_from_i64, rescale, rescale_i64, rshift_round};
     #[cfg(target_arch = "x86_64")]
     use core::arch::x86_64::*;
-    use crate::fixed_point::{clamp_i16, clamp_i16_from_i64, rescale, rescale_i64, rshift_round};
 
     /// AVX2 Softmax: exp-LUT-basiert, numerisch stabil (Max-Subtraktion),
     /// ganzzahlige Normalisierung mit RNE-Rundung.
@@ -152,7 +158,9 @@ mod avx2 {
         if sum == 0 {
             let base = one / n as i32;
             let rem = one - base * n as i32;
-            return (0..n).map(|i| base + if (i as i32) < rem { 1 } else { 0 }).collect();
+            return (0..n)
+                .map(|i| base + if (i as i32) < rem { 1 } else { 0 })
+                .collect();
         }
 
         let mut probs = Vec::with_capacity(n);
@@ -162,7 +170,11 @@ mod avx2 {
             let r = (num % sum).abs();
             let d = sum.abs();
             let rounded = if r * 2 > d || (r * 2 == d && (q & 1) != 0) {
-                if (num > 0) == (sum > 0) { q + 1 } else { q - 1 }
+                if (num > 0) == (sum > 0) {
+                    q + 1
+                } else {
+                    q - 1
+                }
             } else {
                 q
             };
@@ -357,7 +369,11 @@ mod avx2 {
                 silu_lut[silu_lut.len() - 1] as i64
             };
             let prod = activated * (up[i] as i64);
-            h.push(clamp_i16_from_i64(rescale_i64(prod, silu_out_frac + up_out_frac, down_in_frac)));
+            h.push(clamp_i16_from_i64(rescale_i64(
+                prod,
+                silu_out_frac + up_out_frac,
+                down_in_frac,
+            )));
         }
         h
     }
@@ -369,8 +385,8 @@ mod avx2 {
 
 #[cfg(target_arch = "aarch64")]
 mod neon {
-    use core::arch::aarch64::*;
     use crate::fixed_point::{clamp_i16, rshift_round};
+    use core::arch::aarch64::*;
 
     /// NEON Softmax: exp-LUT-basiert, numerisch stabil.
     /// Vektorisiert: Max-Reduktion (4x i32 parallel pro NEON-Register).
@@ -426,7 +442,9 @@ mod neon {
         if sum == 0 {
             let base = one / n as i32;
             let rem = one - base * n as i32;
-            return (0..n).map(|i| base + if (i as i32) < rem { 1 } else { 0 }).collect();
+            return (0..n)
+                .map(|i| base + if (i as i32) < rem { 1 } else { 0 })
+                .collect();
         }
 
         let mut probs = Vec::with_capacity(n);
@@ -436,7 +454,11 @@ mod neon {
             let r = (num % sum).abs();
             let d = sum.abs();
             let rounded = if r * 2 > d || (r * 2 == d && (q & 1) != 0) {
-                if (num > 0) == (sum > 0) { q + 1 } else { q - 1 }
+                if (num > 0) == (sum > 0) {
+                    q + 1
+                } else {
+                    q - 1
+                }
             } else {
                 q
             };
@@ -594,7 +616,17 @@ impl Backend for SimdBackend {
         out_frac: u8,
     ) {
         // Delegiert an Referenz-Kernel (Zukuenftig: AVX2 sum-of-squares).
-        let result = rmsnorm_i16(x, x_shifts, gamma, gamma_shifts, rsqrt_lut, lut_input_shift, lut_output_frac, inv_n_q20, out_frac);
+        let result = rmsnorm_i16(
+            x,
+            x_shifts,
+            gamma,
+            gamma_shifts,
+            rsqrt_lut,
+            lut_input_shift,
+            lut_output_frac,
+            inv_n_q20,
+            out_frac,
+        );
         out.copy_from_slice(&result);
     }
 
@@ -641,7 +673,17 @@ impl Backend for SimdBackend {
     ) {
         // Attention nutzt softmax_avx2 intern ueber softmax_int-Aufrufe.
         // Der Q*K^T dot-product und die V-Gewichtung delegieren an Referenz.
-        let result = attention_int(q, k, v, mask, score_mult, score_shift, exp_lut, lut_shift, prob_frac);
+        let result = attention_int(
+            q,
+            k,
+            v,
+            mask,
+            score_mult,
+            score_shift,
+            exp_lut,
+            lut_shift,
+            prob_frac,
+        );
         for (i, row) in result.iter().enumerate() {
             out[i].copy_from_slice(row);
         }
@@ -659,20 +701,30 @@ impl Backend for SimdBackend {
         #[cfg(target_arch = "x86_64")]
         if std::is_x86_feature_detected!("avx2") {
             for (seq_idx, &pos) in positions.iter().enumerate() {
-                if pos >= cos_lut.len() { continue; }
+                if pos >= cos_lut.len() {
+                    continue;
+                }
                 let cos_row = &cos_lut[pos * (q[seq_idx].len() / 2)..];
                 let sin_row = &sin_lut[pos * (q[seq_idx].len() / 2)..];
-                let q_rot = unsafe { avx2::rotate_half_split_avx2(&q[seq_idx], cos_row, sin_row, frac_bits) };
+                let q_rot = unsafe {
+                    avx2::rotate_half_split_avx2(&q[seq_idx], cos_row, sin_row, frac_bits)
+                };
                 q[seq_idx].copy_from_slice(&q_rot);
             }
             for (seq_idx, &pos) in positions.iter().enumerate() {
-                if seq_idx >= k.len() { break; }
-                if pos >= cos_lut.len() { continue; }
+                if seq_idx >= k.len() {
+                    break;
+                }
+                if pos >= cos_lut.len() {
+                    continue;
+                }
                 let head_dim = k[seq_idx].len();
                 let half = head_dim / 2;
                 let cos_row = &cos_lut[pos * half..pos * half + half];
                 let sin_row = &sin_lut[pos * half..pos * half + half];
-                let k_rot = unsafe { avx2::rotate_half_split_avx2(&k[seq_idx], cos_row, sin_row, frac_bits) };
+                let k_rot = unsafe {
+                    avx2::rotate_half_split_avx2(&k[seq_idx], cos_row, sin_row, frac_bits)
+                };
                 k[seq_idx].copy_from_slice(&k_rot);
             }
             return;
@@ -680,20 +732,30 @@ impl Backend for SimdBackend {
         #[cfg(target_arch = "aarch64")]
         {
             for (seq_idx, &pos) in positions.iter().enumerate() {
-                if pos >= cos_lut.len() { continue; }
+                if pos >= cos_lut.len() {
+                    continue;
+                }
                 let cos_row = &cos_lut[pos * (q[seq_idx].len() / 2)..];
                 let sin_row = &sin_lut[pos * (q[seq_idx].len() / 2)..];
-                let q_rot = unsafe { neon::rotate_half_split_neon(&q[seq_idx], cos_row, sin_row, frac_bits) };
+                let q_rot = unsafe {
+                    neon::rotate_half_split_neon(&q[seq_idx], cos_row, sin_row, frac_bits)
+                };
                 q[seq_idx].copy_from_slice(&q_rot);
             }
             for (seq_idx, &pos) in positions.iter().enumerate() {
-                if seq_idx >= k.len() { break; }
-                if pos >= cos_lut.len() { continue; }
+                if seq_idx >= k.len() {
+                    break;
+                }
+                if pos >= cos_lut.len() {
+                    continue;
+                }
                 let head_dim = k[seq_idx].len();
                 let half = head_dim / 2;
                 let cos_row = &cos_lut[pos * half..pos * half + half];
                 let sin_row = &sin_lut[pos * half..pos * half + half];
-                let k_rot = unsafe { neon::rotate_half_split_neon(&k[seq_idx], cos_row, sin_row, frac_bits) };
+                let k_rot = unsafe {
+                    neon::rotate_half_split_neon(&k[seq_idx], cos_row, sin_row, frac_bits)
+                };
                 k[seq_idx].copy_from_slice(&k_rot);
             }
         }
@@ -736,13 +798,22 @@ impl Backend for SimdBackend {
 
         let result = mlp_int(
             x,
-            W_gate, W_up, W_down,
-            hidden_size, intermediate_size,
-            gate_w_shifts, up_w_shifts, down_w_shifts,
+            W_gate,
+            W_up,
+            W_down,
+            hidden_size,
+            intermediate_size,
+            gate_w_shifts,
+            up_w_shifts,
+            down_w_shifts,
             silu_lut,
             in_frac,
-            gate_out_frac, up_out_frac, down_in_frac,
-            silu_in_frac, silu_lut_offset, silu_out_frac,
+            gate_out_frac,
+            up_out_frac,
+            down_in_frac,
+            silu_in_frac,
+            silu_lut_offset,
+            silu_out_frac,
             out_frac,
         );
         out.copy_from_slice(&result);
@@ -776,7 +847,9 @@ mod avx2_gleichheit {
         }
         // 16 Werte, also genau ein AVX2-Block je Hälfte plus nichts.
         // Große Beträge, damit x0*cos - x1*sin den i16-Bereich sprengt.
-        let vec: Vec<i16> = (0..16).map(|i| if i % 2 == 0 { 32000 } else { -32000 }).collect();
+        let vec: Vec<i16> = (0..16)
+            .map(|i| if i % 2 == 0 { 32000 } else { -32000 })
+            .collect();
         let cos_row: Vec<i16> = vec![30000; 8];
         let sin_row: Vec<i16> = vec![-30000; 8];
         let frac_bits = 8u8;

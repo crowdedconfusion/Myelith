@@ -53,11 +53,19 @@ use crate::rope::rotate_half_split_i16;
 /// und +a ([`ternaer_aus_master`]), und der Gradient geht unveraendert an
 /// den Master (Straight-Through). Dasselbe Δm, dieselbe Aggregation,
 /// dieselbe Pruefung im Netz.
+///
+/// ⚑ **`Vierbit` ist das Training in der Zielform der Gemischexperten**
+/// (2026-12-18): je Gruppe von 128 nur die 16 Stufen `a * q + b` des
+/// Gitters, das der Tensor im Artefakt traegt, auf dessen Zeilenshift.
+/// Gitter und Shift bleiben fest, gelernt werden die Codes
+/// ([`vierbit_aus_master`]). Weil die Form das Gitter der Quelle braucht,
+/// geht sie nicht durch [`gewicht_aus_master_als`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Gewichtsform {
     #[default]
     Int8,
     Ternaer,
+    Vierbit,
 }
 
 /// **Entpackt eine ternaere Zeile zu Mastern, die [`ternaer_aus_master`]
@@ -134,7 +142,127 @@ pub fn gewicht_aus_master_als(
     match form {
         Gewichtsform::Int8 => gewicht_aus_master(master, in_features, master_frac),
         Gewichtsform::Ternaer => ternaer_aus_master(master, in_features, master_frac),
+        // ⛔️ Ohne das Gitter der Quelle gibt es keine Vierbitform; der
+        //   Aufrufer nimmt `vierbit_aus_master`. Eine stille Ersatzform
+        //   (etwa int8) waere ein anderes Modell als das trainierte.
+        Gewichtsform::Vierbit => panic!(
+            "gewicht_aus_master_als: die Vierbitform braucht Gitter und Zeilenshifts der Quelle \
+             (vierbit_aus_master)"
+        ),
     }
+}
+
+/// **Das Vierbitgewicht eines Masters auf einem festen Gitter**, als
+/// int8-Matrix mit Zeilenshift wie [`gewicht_aus_master`].
+///
+/// `shifts` (einer je Zeile) und `gitter` (je Gruppe von 128 der Schritt
+/// `a` ohne Vorzeichen und der Versatz `b` mit Vorzeichen, Zeile fuer
+/// Zeile, wie im Artefakt, [`crate::vierbit`]) kommen aus dem Tensor der
+/// Quelle und bleiben, wie sie sind.
+///
+/// Je Gewicht:
+///
+/// 1. `t = rshift_round(m, master_frac - shift)`, der Master im
+///    int8-Raster seiner Zeile;
+/// 2. `q` von 0 bis 15 mit dem kleinsten Abstand `|a * q + b - t|`
+///    ([`naechster_code`], ohne Division); ⚑ **ein Gleichstand nimmt den
+///    kleineren Code**, festgelegt, damit jede Umsetzung dieselbe Zahl
+///    liefert; ein Schritt null gibt `q = 0`;
+/// 3. das Gewicht ist `a * q + b`.
+///
+/// ⚑ **Warum fest.** Das Gitter des Artefakts ist mit GPTQ und der
+/// Kovarianz der Aktivierungen gewaehlt. Leitete das Training es aus den
+/// Mastern neu ab (etwa kleinster und groesster Wert), verloere das Modell
+/// vor dem ersten Schritt an Guete, und ein Gitter, das nicht alle 16
+/// Stufen nutzt, kaeme bei jeder Ableitung anders heraus (die Lehre aus
+/// Fund 510 beim ternaeren Weg). Fest gelassen ergibt der Master, der aus
+/// dem Artefakt entpackt ist (`w << (frac - shift)`), genau das Gewicht
+/// der Quelle: Der Start ist bitgleich.
+///
+/// ⚠️ **Was ueber die Enden des Gitters waechst, bleibt dort stehen**
+/// (`q = 0` oder `15`). Der Master laeuft weiter (Straight-Through), das
+/// Gewicht nicht. Ein neues Gitter ist ein eigener Schritt, nicht dieser.
+///
+/// # Panics
+///
+/// Wenn die Laengen nicht zur Form passen, eine Zeile nicht aus ganzen
+/// Gruppen besteht oder ein Shift ueber `master_frac` liegt.
+pub fn vierbit_aus_master(
+    master: &[Master],
+    in_features: usize,
+    master_frac: u8,
+    shifts: &[u8],
+    gitter: &[u8],
+) -> (Vec<i8>, Vec<u8>) {
+    use crate::vierbit::{GITTER_JE_GRUPPE, GRUPPE};
+    assert!(
+        in_features > 0 && in_features.is_multiple_of(GRUPPE),
+        "vierbit_aus_master: {in_features} Spalten sind kein Vielfaches von {GRUPPE}"
+    );
+    assert!(
+        master.len().is_multiple_of(in_features),
+        "vierbit_aus_master: {} Master passen nicht zu Zeilen à {in_features}",
+        master.len()
+    );
+    let zeilen = master.len() / in_features;
+    let je_zeile = in_features / GRUPPE;
+    assert_eq!(shifts.len(), zeilen, "vierbit_aus_master: ein Shift je Zeile");
+    assert_eq!(gitter.len(), zeilen * je_zeile * GITTER_JE_GRUPPE, "vierbit_aus_master: zwei Byte Gitter je Gruppe");
+    let mut w = vec![0i8; master.len()];
+    for (z, zeile) in w.chunks_mut(in_features).enumerate() {
+        let shift = shifts[z];
+        assert!(shift <= master_frac, "vierbit_aus_master: Zeile {z} hat den Shift {shift} ueber {master_frac}");
+        for (g, gruppe) in zeile.chunks_mut(GRUPPE).enumerate() {
+            let stelle = (z * je_zeile + g) * GITTER_JE_GRUPPE;
+            let a = i32::from(gitter[stelle]);
+            let b = i32::from(gitter[stelle + 1] as i8);
+            let anfang = z * in_features + g * GRUPPE;
+            for (i, ziel) in gruppe.iter_mut().enumerate() {
+                let t = crate::fixed_point::rshift_round(master[anfang + i], master_frac - shift);
+                let q = naechster_code(t, a, b);
+                // a <= 255 und q <= 15 mit b so, dass das Gitter in den
+                // Behaelter passt (so hat `packen` es gebaut); sonst ist das
+                // Gitter selbst kaputt, und das soll laut werden.
+                *ziel = i8::try_from(a * q + b).expect("vierbit_aus_master: das Gitter liegt nicht im int8-Bereich");
+            }
+        }
+    }
+    (w, shifts.to_vec())
+}
+
+/// **Der Code von 0 bis 15, dessen Stufe `a * q + b` am naechsten an `t`
+/// liegt**; bei Gleichstand der kleinere, bei `a = 0` die Null.
+///
+/// ⛔️ **Nur Codes, deren Stufe in int8 liegt** (Fund 2026-12-18, erster Lauf
+/// an einem 35B mit vier Stroemen): `vierbit::packen` waehlt `b` als kleinsten Wert und `a`
+/// als Teiler der Abstaende; die *benutzten* Stufen passen in int8, die Codes
+/// darueber nicht unbedingt (etwa `b = -10`, `a = 10`, Werte bis 120: Code 15
+/// waere 140). Wanderte ein Master nach oben, waehlte die Suche einen solchen
+/// Code, und das Gewicht verliess den Behaelter. Die hoechste zulaessige Stufe
+/// ist die groesste mit `a * q + b <= 127` (`b >= -128`, nach unten ist Code 0
+/// immer zulaessig).
+///
+/// Ohne Division: `q` ist die Zahl der Stufen ab der ersten, die hoechstens
+/// `t` sind, dann entscheidet der Vergleich mit der naechsten.
+pub fn naechster_code(t: i32, a: i32, b: i32) -> i32 {
+    if a <= 0 {
+        return 0;
+    }
+    let t = i64::from(t);
+    let (a, b) = (i64::from(a), i64::from(b));
+    let mut oben = 15i64;
+    while oben > 0 && a * oben + b > 127 {
+        oben -= 1;
+    }
+    // Die groesste Stufe <= t (oder 0, wenn t unter der ersten liegt).
+    let mut q = 0i64;
+    while q < oben && a * (q + 1) + b <= t {
+        q += 1;
+    }
+    if q < oben && (a * (q + 1) + b) - t < t - (a * q + b) {
+        q += 1;
+    }
+    q as i32
 }
 
 /// **Das ternaere Gewicht eines Masters**, als int8-Matrix mit
@@ -1518,11 +1646,75 @@ pub fn gradienten_der_aufmerksamkeit_aus_gradient(
     tor: Option<TorVorgaben<'_>>,
     v: Aufmerksamkeitsvorgaben,
 ) -> Aufmerksamkeitsgradienten {
+    gradienten_der_aufmerksamkeit_eingang_auf(g_aus, x, spur, gew, cos_lut, sin_lut, qkn, tor, v, v.act_frac)
+}
+
+/// Wie [`gradienten_der_aufmerksamkeit_aus_gradient`], der Gradient nach dem
+/// Eingang aber auf `eingang_frac` Bruchbits statt auf `act_frac`.
+///
+/// 📌 **Warum waehlbar** (2026-12-18): Auf `act_frac` (14 Bit am Modell mit
+/// vier Stroemen) rundet ein kleiner Gradient nach dem Eingang weg; gemessen
+/// am Zustandsmischer, dessen Eingangsgradient fast ueberall 0 oder 1 war. Wer
+/// den Gradienten durch mehrere Ebenen weiterreicht, waehlt eine feinere
+/// Skala. Die Gewichtsgradienten aendert das nicht.
+#[allow(clippy::too_many_arguments)]
+pub fn gradienten_der_aufmerksamkeit_eingang_auf(
+    g_aus: &[Vec<Grad>],
+    x: &[Vec<i16>],
+    spur: &Aufmerksamkeitsspur,
+    gew: Aufmerksamkeitsgewichte<'_>,
+    cos_lut: &[i16],
+    sin_lut: &[i16],
+    qkn: Option<QkNormVorgaben<'_>>,
+    tor: Option<TorVorgaben<'_>>,
+    v: Aufmerksamkeitsvorgaben,
+    eingang_frac: u8,
+) -> Aufmerksamkeitsgradienten {
+    let mut gr = gradienten_der_aufmerksamkeit_gruppe(&[g_aus], &[x], &[spur], gew, cos_lut, sin_lut, qkn, tor, v, eingang_frac);
+    Aufmerksamkeitsgradienten {
+        q: nach_grad(&gr.q),
+        k: nach_grad(&gr.k),
+        v: nach_grad(&gr.v),
+        o: nach_grad(&gr.o),
+        eingang: gr.eingaenge.pop().expect("eine Folge"),
+    }
+}
+
+/// Ergebnis von [`gradienten_der_aufmerksamkeit_gruppe`]: die
+/// Gewichtsgradienten als exakte Summe ueber alle Folgen (ungesaettigt), je
+/// Folge der Gradient nach dem Eingang.
+pub struct Aufmerksamkeitsgruppengradienten {
+    pub q: Vec<i64>,
+    pub k: Vec<i64>,
+    pub v: Vec<i64>,
+    pub o: Vec<i64>,
+    pub eingaenge: Vec<Vec<Vec<Grad>>>,
+}
+
+/// **Der Rueckweg der Aufmerksamkeit fuer eine Gruppe von Folgen**
+/// (2026-12-19): die Ausgabeprojektion und die drei Eingangsprojektionen je
+/// Matrix als ein Stapel ueber alle Positionen aller Folgen (auf der Karte,
+/// wenn das Training es einschaltet), der Kern (Tor, Aufmerksamkeit, Drehung,
+/// QK-Normierung) je Folge wie bisher. Mit einer Folge dieselben Zahlen wie
+/// [`gradienten_der_aufmerksamkeit_eingang_auf`] vor dem Saettigen.
+#[allow(clippy::too_many_arguments)]
+pub fn gradienten_der_aufmerksamkeit_gruppe(
+    g_aus_je: &[&[Vec<Grad>]],
+    x_je: &[&[Vec<i16>]],
+    spuren: &[&Aufmerksamkeitsspur],
+    gew: Aufmerksamkeitsgewichte<'_>,
+    cos_lut: &[i16],
+    sin_lut: &[i16],
+    qkn: Option<QkNormVorgaben<'_>>,
+    tor: Option<TorVorgaben<'_>>,
+    v: Aufmerksamkeitsvorgaben,
+    eingang_frac: u8,
+) -> Aufmerksamkeitsgruppengradienten {
+    assert!(g_aus_je.len() == x_je.len() && x_je.len() == spuren.len(), "je Folge ein Gradient, eine Eingabe, eine Spur");
     let hs = v.hidden_size;
     let hd = v.head_dim;
     let q_breite = v.num_heads * hd;
     let kv_breite = v.num_kv_heads * hd;
-    let t_len = x.len();
     let gruppe = v.num_heads / v.num_kv_heads.max(1);
     // Die Tabellenzeilen sind `drehbreite / 2` breit, wie vorwaerts.
     let halb = v.drehbreite / 2;
@@ -1539,9 +1731,6 @@ pub fn gradienten_der_aufmerksamkeit_aus_gradient(
     // Position bekommen Beitraege von jedem Abfragekopf der Gruppe und
     // von jeder spaeteren Abfrage. In `i64` gesammelt und **einmal** am
     // Ende gesaettigt: Eine Saettigung je Beitrag verschoebe die Summe.
-    let mut g_k_roped = vec![vec![vec![0i64; hd]; v.num_kv_heads]; t_len];
-    let mut g_v_roh = vec![vec![vec![0i64; hd]; v.num_kv_heads]; t_len];
-    let mut g_q_roped = vec![vec![vec![0i64; hd]; v.num_heads]; t_len];
 
     // ⛔️ **Die Skalen, wie die Aufmerksamkeit Q und K gesehen hat** (Fund
     //   509): nach der QK-Normierung ist das deren Ausgangsskala und nicht
@@ -1579,202 +1768,267 @@ pub fn gradienten_der_aufmerksamkeit_aus_gradient(
     //   exakte i64-Additionen.
     // ⚑ **Mit Tor:** `g_attn_alle` ist der Gradient nach dem Wert VOR dem
     //   Tor, `g_tor_alle` der nach dem rohen Tor, beide auf dem Bus.
-    let mut g_tor_alle: Vec<Vec<Grad>> = Vec::new();
-    let g_attn_alle: Vec<Vec<Grad>> = g_aus
+    // ⚑ **Dieselbe gedrehte Eingabe wie vorwaerts**, neu gerechnet statt
+    //   mitgefuehrt: Die Drehung ist eine reine Funktion, und `dL/dW` gilt dem,
+    //   was die Matrix gelesen hat. Alle Positionen als ein Stapel (auf der
+    //   Karte, wenn das Training es einschaltet; dieselben Zahlen).
+    let zos: Vec<std::borrow::Cow<'_, [i16]>> = spuren
         .iter()
-        .enumerate()
-        .map(|(t, g_y)| {
-            // ⚑ **Dieselbe gedrehte Eingabe wie vorwaerts**, neu gerechnet
-            //   statt mitgefuehrt: Die Drehung ist eine reine Funktion, und
-            //   `dL/dW` gilt dem, was die Matrix gelesen hat.
-            let (zo, _) = eingang(gew.drehung.o, &spur.attn_aus[t], v.attn_out_frac);
-            let gz = crate::backward::linear_backward_summierend(
-                g_y, &zo, wo, q_breite, so, v.aus_frac, v.attn_out_frac, &mut gw_o,
-            );
-            let gz = match gew.drehung.o {
-                Some(d) => zurueckgedreht(&gz, d),
-                None => gz,
-            };
-            match &tor {
-                Some(tv) => {
-                    let (ga, gt) = tv.rueckwaerts(&gz, &spur.vor_tor[t], &spur.tor[t], v.q_frac, v.attn_out_frac);
-                    g_tor_alle.push(gt);
-                    ga
-                }
-                None => gz,
-            }
-        })
+        .zip(x_je)
+        .flat_map(|(spur, x)| (0..x.len()).map(|t| eingang(gew.drehung.o, &spur.attn_aus[t], v.attn_out_frac).0))
         .collect();
-
-    struct Gruppe {
-        /// `[t][Kopf in der Gruppe][d]`
-        q: Vec<Vec<Vec<i64>>>,
-        /// `[j][d]`
-        k: Vec<Vec<i64>>,
-        v: Vec<Vec<i64>>,
-    }
-    let eine_gruppe = |kv: usize| -> Gruppe {
-        let k_alle: Vec<Vec<i16>> = (0..t_len).map(|j| spur.k[j][kv].clone()).collect();
-        let v_alle: Vec<Vec<i16>> = (0..t_len).map(|j| spur.v[j][kv].clone()).collect();
-        let mut aus = Gruppe {
-            q: vec![vec![vec![0i64; hd]; gruppe]; t_len],
-            k: vec![vec![0i64; hd]; t_len],
-            v: vec![vec![0i64; hd]; t_len],
-        };
-        for t in 0..t_len {
-            let maske = vec![true; t + 1];
-            for im in 0..gruppe {
-                let h = kv * gruppe + im;
-                let (gq, gk, gv) = attention_backward(
-                    &g_attn_alle[t][h * hd..(h + 1) * hd],
-                    &spur.q[t][h],
-                    &k_alle[..=t],
-                    &v_alle[..=t],
-                    &spur.wahrscheinlichkeiten[t][h],
-                    &maske,
-                    skalen,
-                );
-                for (z, g) in aus.q[t][im].iter_mut().zip(&gq) {
-                    *z += i64::from(*g);
+    let gz_alle = crate::ressourcen::beschleunigt::rueckweg::projektion_stapel(
+        &g_aus_je.iter().flat_map(|g| g.iter().map(Vec::as_slice)).collect::<Vec<_>>(),
+        &zos.iter().map(|z| z.as_ref()).collect::<Vec<_>>(),
+        wo,
+        q_breite,
+        so,
+        v.aus_frac,
+        v.attn_out_frac,
+        &mut gw_o,
+    );
+    let mut eingang: Vec<Vec<Grad>> = Vec::new();
+    // Je Position: die Gradienten nach q, k und v und die (gedrehten) Eingaben.
+    type Vorbereitet = (Vec<Grad>, Vec<Grad>, Vec<Grad>, [Vec<i16>; 3], [Eingangswahl; 3]);
+    let mut vorbereitet: Vec<Vorbereitet> = Vec::new();
+    let mut x_alle: Vec<&[i16]> = Vec::new();
+    let mut gz_rest = gz_alle.into_iter();
+    let gz_je: Vec<Vec<Vec<Grad>>> = x_je.iter().map(|x| gz_rest.by_ref().take(x.len()).collect()).collect();
+    // ⚑ **Die Folgen gleichzeitig** (2026-12-19): Der Kern verteilt je Folge
+    //   nur ueber die KV-Gruppen (am 35B mit vier Stroemen zwei). Jede Folge
+    //   rechnet fuer sich und gibt ihre vorbereiteten Zeilen zurueck; die
+    //   Reihenfolge danach ist die der Folgen, also dieselben Zahlen.
+    let eine_folge = |spur: &Aufmerksamkeitsspur, x: &[Vec<i16>], gz_folge: Vec<Vec<Grad>>| -> Vec<Vorbereitet> {
+        let mut vorbereitet: Vec<Vorbereitet> = Vec::with_capacity(x.len());
+        let t_len = x.len();
+        let mut g_tor_alle: Vec<Vec<Grad>> = Vec::new();
+        // ⚑ **Summen, keine Zuweisungen**, siehe oben; je Folge neu.
+        let mut g_k_roped = vec![vec![vec![0i64; hd]; v.num_kv_heads]; t_len];
+        let mut g_v_roh = vec![vec![vec![0i64; hd]; v.num_kv_heads]; t_len];
+        let mut g_q_roped = vec![vec![vec![0i64; hd]; v.num_heads]; t_len];
+        let g_attn_alle: Vec<Vec<Grad>> = gz_folge
+            .into_iter()
+            .enumerate()
+            .map(|(t, gz)| {
+                let gz = match gew.drehung.o {
+                    Some(d) => zurueckgedreht(&gz, d),
+                    None => gz,
+                };
+                match &tor {
+                    Some(tv) => {
+                        let (ga, gt) = tv.rueckwaerts(&gz, &spur.vor_tor[t], &spur.tor[t], v.q_frac, v.attn_out_frac);
+                        g_tor_alle.push(gt);
+                        ga
+                    }
+                    None => gz,
                 }
-                for (j, (zk, zv)) in gk.iter().zip(gv.iter()).enumerate() {
-                    for d in 0..hd {
-                        aus.k[j][d] += i64::from(zk[d]);
-                        aus.v[j][d] += i64::from(zv[d]);
+            })
+            .collect();
+
+        struct Gruppe {
+            /// `[t][Kopf in der Gruppe][d]`
+            q: Vec<Vec<Vec<i64>>>,
+            /// `[j][d]`
+            k: Vec<Vec<i64>>,
+            v: Vec<Vec<i64>>,
+        }
+        let eine_gruppe = |kv: usize| -> Gruppe {
+            let k_alle: Vec<Vec<i16>> = (0..t_len).map(|j| spur.k[j][kv].clone()).collect();
+            let v_alle: Vec<Vec<i16>> = (0..t_len).map(|j| spur.v[j][kv].clone()).collect();
+            let mut aus = Gruppe {
+                q: vec![vec![vec![0i64; hd]; gruppe]; t_len],
+                k: vec![vec![0i64; hd]; t_len],
+                v: vec![vec![0i64; hd]; t_len],
+            };
+            for t in 0..t_len {
+                let maske = vec![true; t + 1];
+                for im in 0..gruppe {
+                    let h = kv * gruppe + im;
+                    let (gq, gk, gv) = attention_backward(
+                        &g_attn_alle[t][h * hd..(h + 1) * hd],
+                        &spur.q[t][h],
+                        &k_alle[..=t],
+                        &v_alle[..=t],
+                        &spur.wahrscheinlichkeiten[t][h],
+                        &maske,
+                        skalen,
+                    );
+                    for (z, g) in aus.q[t][im].iter_mut().zip(&gq) {
+                        *z += i64::from(*g);
+                    }
+                    for (j, (zk, zv)) in gk.iter().zip(gv.iter()).enumerate() {
+                        for d in 0..hd {
+                            aus.k[j][d] += i64::from(zk[d]);
+                            aus.v[j][d] += i64::from(zv[d]);
+                        }
                     }
                 }
             }
-        }
-        aus
-    };
-    let faeden = crate::linear::kerngrenze().min(v.num_kv_heads).max(1);
-    let gruppen: Vec<Gruppe> = if faeden < 2 || t_len < 2 {
-        (0..v.num_kv_heads).map(eine_gruppe).collect()
-    } else {
-        // `std::thread::scope` statt des Fadenpools: `attention_backward`
-        // traegt Zusicherungen, und deren Panik muss beim Aufrufer ankommen.
-        let je = v.num_kv_heads.div_ceil(faeden);
-        std::thread::scope(|bereich| {
-            let griffe: Vec<_> = (0..v.num_kv_heads)
-                .step_by(je)
-                .map(|anfang| {
-                    let eine_gruppe = &eine_gruppe;
-                    bereich.spawn(move || {
-                        (anfang..(anfang + je).min(v.num_kv_heads)).map(eine_gruppe).collect::<Vec<_>>()
+            aus
+        };
+        let faeden = crate::linear::kerngrenze().min(v.num_kv_heads).max(1);
+        let gruppen: Vec<Gruppe> = if faeden < 2 || t_len < 2 {
+            (0..v.num_kv_heads).map(eine_gruppe).collect()
+        } else {
+            // `std::thread::scope` statt des Fadenpools: `attention_backward`
+            // traegt Zusicherungen, und deren Panik muss beim Aufrufer ankommen.
+            let je = v.num_kv_heads.div_ceil(faeden);
+            std::thread::scope(|bereich| {
+                let griffe: Vec<_> = (0..v.num_kv_heads)
+                    .step_by(je)
+                    .map(|anfang| {
+                        let eine_gruppe = &eine_gruppe;
+                        bereich.spawn(move || {
+                            (anfang..(anfang + je).min(v.num_kv_heads)).map(eine_gruppe).collect::<Vec<_>>()
+                        })
                     })
-                })
-                .collect();
-            griffe
-                .into_iter()
-                .flat_map(|g| g.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                .collect()
-        })
-    };
-    for (kv, gr) in gruppen.into_iter().enumerate() {
-        for t in 0..t_len {
-            for im in 0..gruppe {
-                let h = kv * gruppe + im;
-                for (z, g) in g_q_roped[t][h].iter_mut().zip(&gr.q[t][im]) {
-                    *z += *g;
+                    .collect();
+                griffe
+                    .into_iter()
+                    .flat_map(|g| g.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                    .collect()
+            })
+        };
+        for (kv, gr) in gruppen.into_iter().enumerate() {
+            for t in 0..t_len {
+                for im in 0..gruppe {
+                    let h = kv * gruppe + im;
+                    for (z, g) in g_q_roped[t][h].iter_mut().zip(&gr.q[t][im]) {
+                        *z += *g;
+                    }
+                }
+                for d in 0..hd {
+                    g_k_roped[t][kv][d] += gr.k[t][d];
+                    g_v_roh[t][kv][d] += gr.v[t][d];
                 }
             }
-            for d in 0..hd {
-                g_k_roped[t][kv][d] += gr.k[t][d];
-                g_v_roh[t][kv][d] += gr.v[t][d];
+        }
+
+        for t in 0..t_len {
+            let idx = (v.positionsversatz + t) % n_pos;
+            let cos_row = &cos_lut[idx * halb..(idx + 1) * halb];
+            let sin_row = &sin_lut[idx * halb..(idx + 1) * halb];
+
+            let mut g_q_flat: Vec<Grad> = Vec::with_capacity(q_breite);
+            for roh in &g_q_roped[t] {
+                let kopf: Vec<Grad> = roh.iter().copied().map(begrenze).collect();
+                g_q_flat.extend(rope_backward(&kopf, cos_row, sin_row, v.rope_frac));
             }
+            let mut g_k_flat: Vec<Grad> = Vec::with_capacity(kv_breite);
+            let mut g_v_flat: Vec<Grad> = Vec::with_capacity(kv_breite);
+            for (roh_k, roh_v) in g_k_roped[t].iter().zip(g_v_roh[t].iter()) {
+                let kopf: Vec<Grad> = roh_k.iter().copied().map(begrenze).collect();
+                g_k_flat.extend(rope_backward(&kopf, cos_row, sin_row, v.rope_frac));
+                g_v_flat.extend(roh_v.iter().copied().map(begrenze));
+            }
+
+            // ⚑ **Und zurueck durch die QK-Normierung**, falls das Modell
+            // sie hat (Qwen3). Sie sitzt im Vorwaertspfad **vor** RoPE,
+            // also hier **danach**: Erst die Drehung zurueck, dann die
+            // Normierung.
+            //
+            // 📌 **Der Gradient auf die Gammas wird verworfen**, siehe
+            // `qk_norm_heads_backward`. Sie sind `head_dim` Zahlen je
+            // Ebene, und ein zusaetzlicher Meister verschoebe die Indizes
+            // des stochastischen Rundens.
+            if let Some(n) = &qkn {
+                let je_kopf = |flach: &[Grad], anzahl: usize| -> Vec<Vec<Grad>> {
+                    (0..anzahl).map(|h| flach[h * hd..(h + 1) * hd].to_vec()).collect()
+                };
+                let inv_n = crate::rmsnorm::inv_n_q20(hd);
+                let gq = crate::backward::qk_norm_heads_backward(
+                    &je_kopf(&g_q_flat, v.num_heads),
+                    &spur.q_vor_norm[t],
+                    &spur.q_normspur[t],
+                    v.q_frac,
+                    n.q_gamma,
+                    n.q_gamma_shifts,
+                    v.attn_out_frac,
+                    v.attn_out_frac,
+                    inv_n,
+                );
+                g_q_flat = gq.concat();
+                let gk = crate::backward::qk_norm_heads_backward(
+                    &je_kopf(&g_k_flat, v.num_kv_heads),
+                    &spur.k_vor_norm[t],
+                    &spur.k_normspur[t],
+                    v.k_frac,
+                    n.k_gamma,
+                    n.k_gamma_shifts,
+                    v.attn_out_frac,
+                    v.attn_out_frac,
+                    inv_n,
+                );
+                g_k_flat = gk.concat();
+            }
+
+            // ⚑ **Mit Tor bekommt `q_proj` beide Haelften zurueck**, je Kopf
+            //   verschraenkt wie vorwaerts; das Tor laeuft weder durch die
+            //   QK-Normierung noch durch die Drehung.
+            if tor.is_some() {
+                g_q_flat = abfrage_und_tor_verschraenken(&g_q_flat, &g_tor_alle[t], v.num_heads, hd);
+            }
+
+            // ⚑ **Der Eingangsgradient ist die Summe ueber Q, K und V**,
+            // denn alle drei lesen dieselbe Zeile. In `i64` addiert und
+            // **einmal** gesaettigt.
+            //
+            // ⚑ **Mit Drehung: je verschiedener Drehung eine Summe, und jede
+            //   wird einmal zurueckgedreht.** Der Rueckweg ist linear; erst
+            //   summieren und dann drehen rundet einmal statt dreimal. Welche
+            //   Matrizen eine Drehung teilen, entscheidet `eingaenge`, dieselbe
+            //   Stelle wie im Vorwaertspfad.
+            let (gedreht, wer) = gew.drehung.eingaenge(&x[t], v.act_frac);
+            vorbereitet.push((g_q_flat, g_k_flat, g_v_flat, gedreht, wer));
         }
+        vorbereitet
+    };
+    let je_folge: Vec<Vec<Vorbereitet>> = if spuren.len() < 2 {
+        spuren.iter().zip(x_je).zip(gz_je).map(|((&spur, &x), gz)| eine_folge(spur, x, gz)).collect()
+    } else {
+        std::thread::scope(|bereich| {
+            let griffe: Vec<_> = spuren
+                .iter()
+                .zip(x_je)
+                .zip(gz_je)
+                .map(|((&spur, &x), gz)| {
+                    let eine_folge = &eine_folge;
+                    bereich.spawn(move || eine_folge(spur, x, gz))
+                })
+                .collect();
+            griffe.into_iter().map(|g| g.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+        })
+    };
+    for (teil, &x) in je_folge.into_iter().zip(x_je) {
+        vorbereitet.extend(teil);
+        x_alle.extend(x.iter().map(Vec::as_slice));
     }
-
-    let mut eingang: Vec<Vec<Grad>> = Vec::with_capacity(t_len);
-    for t in 0..t_len {
-        let idx = (v.positionsversatz + t) % n_pos;
-        let cos_row = &cos_lut[idx * halb..(idx + 1) * halb];
-        let sin_row = &sin_lut[idx * halb..(idx + 1) * halb];
-
-        let mut g_q_flat: Vec<Grad> = Vec::with_capacity(q_breite);
-        for roh in &g_q_roped[t] {
-            let kopf: Vec<Grad> = roh.iter().copied().map(begrenze).collect();
-            g_q_flat.extend(rope_backward(&kopf, cos_row, sin_row, v.rope_frac));
-        }
-        let mut g_k_flat: Vec<Grad> = Vec::with_capacity(kv_breite);
-        let mut g_v_flat: Vec<Grad> = Vec::with_capacity(kv_breite);
-        for (roh_k, roh_v) in g_k_roped[t].iter().zip(g_v_roh[t].iter()) {
-            let kopf: Vec<Grad> = roh_k.iter().copied().map(begrenze).collect();
-            g_k_flat.extend(rope_backward(&kopf, cos_row, sin_row, v.rope_frac));
-            g_v_flat.extend(roh_v.iter().copied().map(begrenze));
-        }
-
-        // ⚑ **Und zurueck durch die QK-Normierung**, falls das Modell
-        // sie hat (Qwen3). Sie sitzt im Vorwaertspfad **vor** RoPE,
-        // also hier **danach**: Erst die Drehung zurueck, dann die
-        // Normierung.
-        //
-        // 📌 **Der Gradient auf die Gammas wird verworfen**, siehe
-        // `qk_norm_heads_backward`. Sie sind `head_dim` Zahlen je
-        // Ebene, und ein zusaetzlicher Meister verschoebe die Indizes
-        // des stochastischen Rundens.
-        if let Some(n) = &qkn {
-            let je_kopf = |flach: &[Grad], anzahl: usize| -> Vec<Vec<Grad>> {
-                (0..anzahl).map(|h| flach[h * hd..(h + 1) * hd].to_vec()).collect()
-            };
-            let inv_n = crate::rmsnorm::inv_n_q20(hd);
-            let gq = crate::backward::qk_norm_heads_backward(
-                &je_kopf(&g_q_flat, v.num_heads),
-                &spur.q_vor_norm[t],
-                &spur.q_normspur[t],
-                v.q_frac,
-                n.q_gamma,
-                n.q_gamma_shifts,
-                v.attn_out_frac,
-                v.attn_out_frac,
-                inv_n,
-            );
-            g_q_flat = gq.concat();
-            let gk = crate::backward::qk_norm_heads_backward(
-                &je_kopf(&g_k_flat, v.num_kv_heads),
-                &spur.k_vor_norm[t],
-                &spur.k_normspur[t],
-                v.k_frac,
-                n.k_gamma,
-                n.k_gamma_shifts,
-                v.attn_out_frac,
-                v.attn_out_frac,
-                inv_n,
-            );
-            g_k_flat = gk.concat();
-        }
-
-        // ⚑ **Mit Tor bekommt `q_proj` beide Haelften zurueck**, je Kopf
-        //   verschraenkt wie vorwaerts; das Tor laeuft weder durch die
-        //   QK-Normierung noch durch die Drehung.
-        if tor.is_some() {
-            g_q_flat = abfrage_und_tor_verschraenken(&g_q_flat, &g_tor_alle[t], v.num_heads, hd);
-        }
-
-        // ⚑ **Der Eingangsgradient ist die Summe ueber Q, K und V**,
-        // denn alle drei lesen dieselbe Zeile. In `i64` addiert und
-        // **einmal** gesaettigt.
-        //
-        // ⚑ **Mit Drehung: je verschiedener Drehung eine Summe, und jede
-        //   wird einmal zurueckgedreht.** Der Rueckweg ist linear; erst
-        //   summieren und dann drehen rundet einmal statt dreimal. Welche
-        //   Matrizen eine Drehung teilen, entscheidet `eingaenge`, dieselbe
-        //   Stelle wie im Vorwaertspfad.
-        let (gedreht, wer) = gew.drehung.eingaenge(&x[t], v.act_frac);
+    // Die drei Eingangsprojektionen je Matrix als ein Stapel ueber alle
+    // Positionen (auf der Karte, wenn das Training es einschaltet; dieselben
+    // Zahlen), dann je Position zusammengefuehrt wie bisher.
+    let eingaben_der = |i: usize| -> Vec<&[i16]> {
+        vorbereitet.iter().enumerate().map(|(t, (_, _, _, gedreht, wer))| wer[i].0.map_or(x_alle[t], |j| gedreht[j].as_slice())).collect()
+    };
+    // Unabhaengig: je Matrix ein Faden, reihum auf die bereiten Karten (bei
+    // einer Karte nacheinander). Jede schreibt nur ihre eigene Summe.
+    let (gq_alle, gk_alle, gv_alle) = (
+        vorbereitet.iter().map(|p| p.0.as_slice()).collect::<Vec<_>>(),
+        vorbereitet.iter().map(|p| p.1.as_slice()).collect::<Vec<_>>(),
+        vorbereitet.iter().map(|p| p.2.as_slice()).collect::<Vec<_>>(),
+    );
+    let (xq, xk, xv) = (eingaben_der(0), eingaben_der(1), eingaben_der(2));
+    use crate::ressourcen::beschleunigt::rueckweg::projektion_stapel_auf;
+    let (gx_q, gx_k, gx_v) = std::thread::scope(|bereich| {
+        let a = bereich.spawn(|| projektion_stapel_auf(0, &gq_alle, &xq, wq, hs, sq, v.attn_out_frac, eingang_frac, &mut gw_q));
+        let b = bereich.spawn(|| projektion_stapel_auf(1, &gk_alle, &xk, wk, hs, sk, v.attn_out_frac, eingang_frac, &mut gw_k));
+        let c = bereich.spawn(|| projektion_stapel_auf(2, &gv_alle, &xv, wv, hs, sv, v.attn_out_frac, eingang_frac, &mut gw_v));
+        let fertig = |h: std::thread::ScopedJoinHandle<'_, Vec<Vec<i32>>>| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+        (fertig(a), fertig(b), fertig(c))
+    });
+    for (t, (_, _, _, _, wer)) in vorbereitet.iter().enumerate() {
         let mut gx_summe = vec![0i64; hs];
         let mut gx_gedreht: [Vec<i64>; 3] = Default::default();
-        for (i, (g, w, sh, ziel_w)) in [
-            (&g_q_flat, wq, sq, &mut gw_q),
-            (&g_k_flat, wk, sk, &mut gw_k),
-            (&g_v_flat, wv, sv, &mut gw_v),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let xe = wer[i].0.map_or(x[t].as_slice(), |j| gedreht[j].as_slice());
-            let gx = crate::backward::linear_backward_summierend(
-                g, xe, w, hs, sh, v.attn_out_frac, v.act_frac, ziel_w,
-            );
+        for (i, gx) in [&gx_q[t], &gx_k[t], &gx_v[t]].into_iter().enumerate() {
             let ziel = match wer[i].0 {
                 Some(j) => {
                     if gx_gedreht[j].is_empty() {
@@ -1800,13 +2054,9 @@ pub fn gradienten_der_aufmerksamkeit_aus_gradient(
         eingang.push(gx_summe.into_iter().map(begrenze).collect());
     }
 
-    Aufmerksamkeitsgradienten {
-        q: nach_grad(&gw_q),
-        k: nach_grad(&gw_k),
-        v: nach_grad(&gw_v),
-        o: nach_grad(&gw_o),
-        eingang,
-    }
+    let mut rest = eingang.into_iter();
+    let eingaenge = x_je.iter().map(|x| rest.by_ref().take(x.len()).collect()).collect();
+    Aufmerksamkeitsgruppengradienten { q: gw_q, k: gw_k, v: gw_v, o: gw_o, eingaenge }
 }
 
 // ---------------------------------------------------------------------------
@@ -5456,5 +5706,128 @@ mod gedrehte_tests {
         assert_eq!(gr_mit.down, gr_ohne.down);
         assert_eq!(gr_mit.eingang, zurueck(&gr_ohne.eingang, d), "der Eingangsgradient ist nicht zurueckgedreht");
         assert_ne!(gr_mit.eingang, gr_ohne.eingang);
+    }
+}
+
+#[cfg(test)]
+mod vierbit_tests {
+    use super::*;
+    use crate::vierbit::{packen, Vierbitmatrix, GRUPPE};
+
+    fn zufall(n: usize, saat: u64) -> Vec<u64> {
+        let mut s = saat.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..n)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                s
+            })
+            .collect()
+    }
+
+    /// Eine vierbittige int8-Matrix mit Gruppen, die nicht alle 16 Stufen
+    /// nutzen, und einer Gruppe mit Schritt null.
+    fn vierbittig(zeilen: usize, spalten: usize, saat: u64) -> Vec<i8> {
+        let r = zufall(zeilen * spalten, saat);
+        let (mut a, mut b, mut oben) = (1i32, 0i32, 15u64);
+        (0..zeilen * spalten)
+            .map(|i| {
+                if i % GRUPPE == 0 {
+                    let g = i / GRUPPE;
+                    a = [1i32, 3, 8, 0][g % 4];
+                    b = if a == 0 { -5 } else { -60 + (r[i] % 40) as i32 };
+                    oben = [15u64, 11, 7, 1][(g / 4) % 4];
+                }
+                (a * (r[i] >> 9).wrapping_rem(oben + 1) as i32 + b) as i8
+            })
+            .collect()
+    }
+
+    /// ⛔️ **Der Start ist bitgleich**: Master aus dem Artefakt entpackt
+    /// (`w << (frac - shift)`, wie `master_aus_gewicht`) ergeben auf dem
+    /// Gitter der Quelle genau die Werte der Quelle.
+    #[test]
+    fn entpackte_master_ergeben_die_quelle() {
+        let (zeilen, spalten, frac) = (5, 3 * GRUPPE, 20u8);
+        let werte = vierbittig(zeilen, spalten, 7);
+        let p = packen(&werte, spalten).expect("vierbittig");
+        let shifts: Vec<u8> = (0..zeilen).map(|z| 4 + z as u8).collect();
+        let m = Vierbitmatrix::neu(&p.codes, &p.gitter, zeilen, spalten).expect("Form");
+        let master: Vec<Master> =
+            (0..zeilen).flat_map(|z| {
+                let s = shifts[z];
+                m.zeile_entpacken(z).into_iter().map(move |w| w << (frac - s))
+            }).collect();
+        let shifts_quelle: Vec<u8> = (0..zeilen).map(|z| 4 + z as u8).collect();
+        let (w, s) = vierbit_aus_master(&master, spalten, frac, &shifts_quelle, &p.gitter);
+        assert_eq!(w, werte);
+        assert_eq!(s, shifts_quelle);
+        // Und das Ergebnis laesst sich wieder exakt packen (der Weg ins Artefakt).
+        let wieder = packen(&w, spalten).expect("bleibt vierbittig");
+        let m2 = Vierbitmatrix::neu(&wieder.codes, &wieder.gitter, zeilen, spalten).expect("Form");
+        for z in 0..zeilen {
+            assert_eq!(m2.zeile_entpacken(z), m.zeile_entpacken(z), "Zeile {z}");
+        }
+    }
+
+    /// Bewegte Master landen auf der naechsten Stufe, Gleichstand auf der
+    /// kleineren, ueber die Enden hinaus am Rand; das Ergebnis bleibt
+    /// vierbittig auf dem Gitter der Quelle.
+    #[test]
+    fn bewegte_master_bleiben_auf_dem_gitter() {
+        let (spalten, frac, shift) = (GRUPPE, 20u8, 6u8);
+        // Gitter a = 4, b = -30: Stufen -30, -26, ..., 30.
+        let gitter = [4u8, (-30i8) as u8];
+        let hoch = |t: i32| -> Master { t << (frac - shift) };
+        let halbe = 1 << (frac - shift - 1);
+        let mut master = vec![hoch(-30); spalten];
+        master[0] = hoch(-28); // genau zwischen -30 und -26: kleinere
+        master[1] = hoch(-27); // naeher an -26 (ein Rest unter dem int8-Raster rundet weg)
+        master[2] = hoch(-29) + halbe; // rundet auf -29 oder -28, beides naeher an -30 oder gleich
+        master[3] = hoch(100); // ueber dem Ende
+        master[4] = hoch(-100); // unter dem Anfang
+        master[5] = hoch(31);
+        let (w, _) = vierbit_aus_master(&master, spalten, frac, &[shift], &gitter);
+        assert_eq!(&w[..6], &[-30, -26, -30, 30, -30, 30]);
+        assert!(w.iter().all(|&v| (i32::from(v) + 30) % 4 == 0), "auf dem Gitter");
+        assert!(packen(&w, spalten).is_ok());
+    }
+
+    /// `naechster_code` gegen die naive Suche ueber alle 16 Stufen.
+    #[test]
+    fn der_naechste_code_ist_der_naechste() {
+        for a in [0i32, 1, 2, 3, 7, 16, 255] {
+            for b in [-128i32, -60, -1, 0, 5, 127] {
+                for t in -400i32..400 {
+                    let soll = if a == 0 {
+                        0
+                    } else {
+                        (0..16).filter(|&q| q == 0 || a * q + b <= 127).min_by_key(|&q| ((a * q + b - t).abs(), q)).expect("16 Stufen")
+                    };
+                    assert_eq!(naechster_code(t, a, b), soll, "a {a}, b {b}, t {t}");
+                }
+            }
+        }
+    }
+
+    /// ⛔️ **Ein Gitter, dessen obere Codes ueber 127 laegen**: Ein Master weit
+    /// oben bleibt auf der hoechsten Stufe, die in int8 passt (Fund
+    /// 2026-12-18, ein 35B mit vier Stroemen, erster Durchgang).
+    #[test]
+    fn obere_codes_ausserhalb_von_int8_werden_nicht_gewaehlt() {
+        let (spalten, frac, shift) = (GRUPPE, 20u8, 6u8);
+        // b = -10, a = 10: Stufen -10, 0, ..., 120 passen, 130, 140 nicht.
+        let gitter = [10u8, (-10i8) as u8];
+        let master = vec![200i32 << (frac - shift); spalten];
+        let (w, _) = vierbit_aus_master(&master, spalten, frac, &[shift], &gitter);
+        assert!(w.iter().all(|&v| v == 120), "{:?}", &w[..4]);
+    }
+
+    /// Ohne Gitter gibt es keine Vierbitform.
+    #[test]
+    #[should_panic(expected = "Vierbitform braucht Gitter")]
+    fn ohne_gitter_keine_vierbitform() {
+        let _ = gewicht_aus_master_als(&[0; GRUPPE], GRUPPE, 20, Gewichtsform::Vierbit);
     }
 }

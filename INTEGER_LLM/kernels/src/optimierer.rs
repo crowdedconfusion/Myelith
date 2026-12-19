@@ -147,7 +147,9 @@ pub fn ausserhalb_der_form(master: &[Master]) -> Option<usize> {
     // klemmt. Ein Prüfer, der am Extremwert paniked, prüft das
     // Interessanteste nicht.
     let grenze = MASTER_GRENZE as u64;
-    master.iter().position(|v| u64::from(v.unsigned_abs()) > grenze)
+    master
+        .iter()
+        .position(|v| u64::from(v.unsigned_abs()) > grenze)
 }
 
 /// Der Würfel: eine reine Funktion aus Ebene, Schritt und Index.
@@ -183,7 +185,7 @@ pub fn runde_stochastisch(fein: i64, wurf: u64) -> i64 {
     let stufe = 1i64 << FEIN_BITS;
     let ganz = fein.div_euclid(stufe);
     let rest = fein.rem_euclid(stufe); // stets 0..stufe, auch negativ
-    // Der Wurf entscheidet über die eine zusätzliche Stufe.
+                                       // Der Wurf entscheidet über die eine zusätzliche Stufe.
     let schwelle = (wurf & ((1u64 << FEIN_BITS) - 1)) as i64;
     if schwelle < rest {
         ganz + 1
@@ -276,12 +278,17 @@ pub fn sammle(ziel: &mut [i64], grad: &[Grad], lr_zaehler: i64, lr_nenner: i64) 
 /// den Bereich verlässt, bleibt am Rand stehen. Ein umlaufendes Gewicht
 /// wäre ein Vorzeichenwechsel aus dem Nichts.
 pub fn schritt_aus_summe(master: &mut [Master], summe: &[i64], kennung: Schrittkennung) {
-    assert_eq!(master.len(), summe.len(), "schritt_aus_summe: Laengen passen nicht");
+    assert_eq!(
+        master.len(),
+        summe.len(),
+        "schritt_aus_summe: Laengen passen nicht"
+    );
     for (i, (w, f)) in master.iter_mut().zip(summe).enumerate() {
         let index = kennung.index_versatz + i as u64;
         let stufen = runde_stochastisch(*f, wuerfel(kennung.ebene, kennung.schritt, index));
-        *w = (*w as i64).saturating_add(stufen).clamp(Master::MIN as i64, Master::MAX as i64)
-            as Master;
+        *w = (*w as i64)
+            .saturating_add(stufen)
+            .clamp(Master::MIN as i64, Master::MAX as i64) as Master;
     }
 }
 
@@ -390,8 +397,15 @@ pub fn schritt_normiert(
     kennung: Schrittkennung,
     lr_nenner: i64,
 ) -> Option<u64> {
-    assert_eq!(master.len(), summe.len(), "schritt_normiert: Laengen passen nicht");
-    assert!(lr_nenner > 0, "schritt_normiert: Lernraten-Nenner muss > 0 sein");
+    assert_eq!(
+        master.len(),
+        summe.len(),
+        "schritt_normiert: Laengen passen nicht"
+    );
+    assert!(
+        lr_nenner > 0,
+        "schritt_normiert: Lernraten-Nenner muss > 0 sein"
+    );
     let g_max = summe.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
     if g_max == 0 {
         return None;
@@ -423,8 +437,9 @@ pub fn schritt_normiert(
         let index = kennung.index_versatz + i as u64;
         let fein = ((*f as i128) * ziel / teiler) as i64;
         let stufen = runde_stochastisch(fein, wuerfel(kennung.ebene, kennung.schritt, index));
-        *w = (*w as i64).saturating_add(stufen).clamp(Master::MIN as i64, Master::MAX as i64)
-            as Master;
+        *w = (*w as i64)
+            .saturating_add(stufen)
+            .clamp(Master::MIN as i64, Master::MAX as i64) as Master;
     }
     Some(g_max)
 }
@@ -482,8 +497,15 @@ pub fn schritt_normiert_je_zeile(
     kennung: Schrittkennung,
     lr_nenner: i64,
 ) -> Option<u64> {
-    assert_eq!(master.len(), summe.len(), "schritt_normiert_je_zeile: Laengen passen nicht");
-    assert!(lr_nenner > 0, "schritt_normiert_je_zeile: Lernraten-Nenner muss > 0 sein");
+    assert_eq!(
+        master.len(),
+        summe.len(),
+        "schritt_normiert_je_zeile: Laengen passen nicht"
+    );
+    assert!(
+        lr_nenner > 0,
+        "schritt_normiert_je_zeile: Lernraten-Nenner muss > 0 sein"
+    );
     if zeilenbreite == 0 || !master.len().is_multiple_of(zeilenbreite) {
         return schritt_normiert(master, summe, kennung, lr_nenner);
     }
@@ -510,8 +532,9 @@ pub fn schritt_normiert_je_zeile(
             let index = kennung.index_versatz + (ab + i) as u64;
             let fein = ((*f as i128) * ziel / teiler) as i64;
             let stufen = runde_stochastisch(fein, wuerfel(kennung.ebene, kennung.schritt, index));
-            *w = (*w as i64).saturating_add(stufen).clamp(Master::MIN as i64, Master::MAX as i64)
-                as Master;
+            *w = (*w as i64)
+                .saturating_add(stufen)
+                .clamp(Master::MIN as i64, Master::MAX as i64) as Master;
         }
     }
     Some(g_max)
@@ -579,7 +602,12 @@ impl Lernratenplan {
     /// Eine feste Schrittweite, also kein Plan: jeder Schritt bekommt
     /// `nenner`.
     pub const fn fest(nenner: i64) -> Self {
-        Self { nenner, warmlauf: 0, gesamt: 0, endteiler: 1 }
+        Self {
+            nenner,
+            warmlauf: 0,
+            gesamt: 0,
+            endteiler: 1,
+        }
     }
 
     /// Ob jeder Schritt denselben Nenner bekommt.
@@ -590,7 +618,10 @@ impl Lernratenplan {
     /// Der Anteil der vollen Schrittweite im Schritt `schritt`, in
     /// Einheiten von `1 / 2^16`. Immer in `1..=2^16`.
     pub fn anteil(&self, schritt: u64) -> i64 {
-        assert!(self.endteiler > 0, "Lernratenplan: der Endteiler muss > 0 sein");
+        assert!(
+            self.endteiler > 0,
+            "Lernratenplan: der Endteiler muss > 0 sein"
+        );
         if schritt < self.warmlauf {
             let a = Self::EINS * (schritt as i128 + 1) / (self.warmlauf as i128 + 1);
             return a.max(1) as i64;
@@ -600,7 +631,11 @@ impl Lernratenplan {
         // besteht, hat keinen Abfall.
         let letzter = self.gesamt.saturating_sub(1);
         if self.endteiler == 1 || letzter <= self.warmlauf {
-            return if schritt >= letzter && self.gesamt > 0 { ende.max(1) as i64 } else { Self::EINS as i64 };
+            return if schritt >= letzter && self.gesamt > 0 {
+                ende.max(1) as i64
+            } else {
+                Self::EINS as i64
+            };
         }
         let weg = (letzter - self.warmlauf) as i128;
         let gegangen = ((schritt - self.warmlauf) as i128).min(weg);
@@ -631,7 +666,12 @@ mod lernratenplan {
 
     #[test]
     fn der_warmlauf_steigt_und_der_abfall_faellt() {
-        let p = Lernratenplan { nenner: 32, warmlauf: 4, gesamt: 60, endteiler: 8 };
+        let p = Lernratenplan {
+            nenner: 32,
+            warmlauf: 4,
+            gesamt: 60,
+            endteiler: 8,
+        };
         assert!(!p.ist_fest());
         // Warmlauf: ein Fuenftel, zwei Fuenftel, ...; der nullte Schritt
         // ist kein Stillstand.
@@ -642,7 +682,10 @@ mod lernratenplan {
         assert_eq!(p.nenner_bei(4), 32);
         assert_eq!(p.nenner_bei(59), 256);
         for k in 0..4u64 {
-            assert!(p.anteil(k) < p.anteil(k + 1), "Warmlauf steigt nicht bei {k}");
+            assert!(
+                p.anteil(k) < p.anteil(k + 1),
+                "Warmlauf steigt nicht bei {k}"
+            );
         }
         for k in 4..59u64 {
             assert!(p.anteil(k) > p.anteil(k + 1), "Abfall faellt nicht bei {k}");
@@ -654,7 +697,12 @@ mod lernratenplan {
     fn der_abfall_ist_linear_in_der_schrittweite() {
         // Auf halbem Weg liegt der Anteil in der Mitte zwischen eins und
         // dem Endwert, nicht der Nenner.
-        let p = Lernratenplan { nenner: 64, warmlauf: 0, gesamt: 101, endteiler: 4 };
+        let p = Lernratenplan {
+            nenner: 64,
+            warmlauf: 0,
+            gesamt: 101,
+            endteiler: 4,
+        };
         assert_eq!(p.anteil(0), 1 << 16);
         assert_eq!(p.anteil(100), 1 << 14);
         assert_eq!(p.anteil(50), ((1 << 16) + (1 << 14)) / 2);
@@ -663,7 +711,12 @@ mod lernratenplan {
 
     #[test]
     fn nach_dem_ende_bleibt_der_endwert_stehen() {
-        let p = Lernratenplan { nenner: 32, warmlauf: 2, gesamt: 10, endteiler: 4 };
+        let p = Lernratenplan {
+            nenner: 32,
+            warmlauf: 2,
+            gesamt: 10,
+            endteiler: 4,
+        };
         assert_eq!(p.nenner_bei(9), 128);
         for k in [10u64, 11, 1_000_000, u64::MAX] {
             assert_eq!(p.nenner_bei(k), 128);
@@ -674,11 +727,36 @@ mod lernratenplan {
     fn die_raender_brechen_nicht() {
         // Nur Warmlauf, ein einziger Schritt, gar keiner, riesiger Teiler.
         for p in [
-            Lernratenplan { nenner: 32, warmlauf: 5, gesamt: 5, endteiler: 4 },
-            Lernratenplan { nenner: 32, warmlauf: 0, gesamt: 1, endteiler: 4 },
-            Lernratenplan { nenner: 32, warmlauf: 0, gesamt: 0, endteiler: 4 },
-            Lernratenplan { nenner: 1, warmlauf: 3, gesamt: 9, endteiler: i64::MAX },
-            Lernratenplan { nenner: i64::MAX, warmlauf: 3, gesamt: 9, endteiler: 16 },
+            Lernratenplan {
+                nenner: 32,
+                warmlauf: 5,
+                gesamt: 5,
+                endteiler: 4,
+            },
+            Lernratenplan {
+                nenner: 32,
+                warmlauf: 0,
+                gesamt: 1,
+                endteiler: 4,
+            },
+            Lernratenplan {
+                nenner: 32,
+                warmlauf: 0,
+                gesamt: 0,
+                endteiler: 4,
+            },
+            Lernratenplan {
+                nenner: 1,
+                warmlauf: 3,
+                gesamt: 9,
+                endteiler: i64::MAX,
+            },
+            Lernratenplan {
+                nenner: i64::MAX,
+                warmlauf: 3,
+                gesamt: 9,
+                endteiler: 16,
+            },
         ] {
             for k in 0..12u64 {
                 let a = p.anteil(k);
@@ -706,9 +784,14 @@ mod zeilennormierung {
         let gross: Vec<Master> = (0..breite).map(|i| 100_000 + i as Master * 1000).collect();
         let klein: Vec<Master> = (0..breite).map(|i| 1_000 + i as Master * 10).collect();
         let start: Vec<Master> = gross.iter().chain(klein.iter()).copied().collect();
-        let grad: Vec<i32> =
-            (0..2 * breite).map(|i| if i % 2 == 0 { 1000i32 } else { -1000 }).collect();
-        let kn = Schrittkennung { ebene: 1, schritt: 0, index_versatz: 0 };
+        let grad: Vec<i32> = (0..2 * breite)
+            .map(|i| if i % 2 == 0 { 1000i32 } else { -1000 })
+            .collect();
+        let kn = Schrittkennung {
+            ebene: 1,
+            schritt: 0,
+            index_versatz: 0,
+        };
 
         let mut a = start.clone();
         let mut sa = vec![0i64; 2 * breite];
@@ -727,7 +810,10 @@ mod zeilennormierung {
                 .zip(&start[breite..])
                 .map(|(n, s)| (*n as i64 - *s as i64).abs())
                 .sum();
-            let betrag: i64 = start[breite..].iter().map(|w| w.unsigned_abs() as i64).sum();
+            let betrag: i64 = start[breite..]
+                .iter()
+                .map(|w| w.unsigned_abs() as i64)
+                .sum();
             d as f64 / betrag as f64
         };
         let matrix = rel(&a);
@@ -747,9 +833,15 @@ mod zeilennormierung {
     #[test]
     fn die_groesste_zeile_bewegt_sich_wie_zuvor() {
         let breite: usize = 8;
-        let start: Vec<Master> = (0..2 * breite).map(|i| 50_000 - (i as Master) * 100).collect();
+        let start: Vec<Master> = (0..2 * breite)
+            .map(|i| 50_000 - (i as Master) * 100)
+            .collect();
         let grad: Vec<i32> = (0..2 * breite).map(|i| (i as i32 % 5) - 2).collect();
-        let kn = Schrittkennung { ebene: 3, schritt: 7, index_versatz: 0 };
+        let kn = Schrittkennung {
+            ebene: 3,
+            schritt: 7,
+            index_versatz: 0,
+        };
 
         let mut a = start.clone();
         let mut sa = vec![0i64; 2 * breite];
@@ -773,7 +865,11 @@ mod zeilennormierung {
         let start: Vec<Master> = (0..3 * breite).map(|i| 2000 + i as Master * 300).collect();
         let klein: Vec<i32> = (0..3 * breite).map(|i| i as i32 - 6).collect();
         let gross: Vec<i32> = klein.iter().map(|g| g * 1000).collect();
-        let kn = Schrittkennung { ebene: 2, schritt: 1, index_versatz: 0 };
+        let kn = Schrittkennung {
+            ebene: 2,
+            schritt: 1,
+            index_versatz: 0,
+        };
 
         let mut a = start.clone();
         let mut sa = vec![0i64; 3 * breite];
@@ -795,7 +891,11 @@ mod zeilennormierung {
     fn eine_unpassende_breite_faellt_sauber_zurueck() {
         let start: Vec<Master> = (0..10).map(|i| 700 + i as Master * 50).collect();
         let grad: Vec<i32> = (0..10).map(|i| i - 5).collect();
-        let kn = Schrittkennung { ebene: 0, schritt: 0, index_versatz: 0 };
+        let kn = Schrittkennung {
+            ebene: 0,
+            schritt: 0,
+            index_versatz: 0,
+        };
 
         let mut a = start.clone();
         let mut sa = vec![0i64; 10];
@@ -807,7 +907,10 @@ mod zeilennormierung {
             let mut sb = vec![0i64; 10];
             sammle_roh(&mut sb, &grad);
             schritt_normiert_je_zeile(&mut b, &mut sb, breite, kn, 32);
-            assert_eq!(a, b, "Breite {breite} faellt nicht auf die Matrixnormierung zurueck");
+            assert_eq!(
+                a, b,
+                "Breite {breite} faellt nicht auf die Matrixnormierung zurueck"
+            );
         }
     }
 
@@ -819,10 +922,22 @@ mod zeilennormierung {
         let grad: Vec<i32> = vec![5, -5, 5, -5, 5, -5, 5, -5];
         let mut s = vec![0i64; 8];
         sammle_roh(&mut s, &grad);
-        let kn = Schrittkennung { ebene: 4, schritt: 2, index_versatz: 0 };
+        let kn = Schrittkennung {
+            ebene: 4,
+            schritt: 2,
+            index_versatz: 0,
+        };
         schritt_normiert_je_zeile(&mut m, &mut s, breite, kn, 8);
-        assert_eq!(&m[..breite], &[0, 0, 0, 0], "die Nullzeile hat eine Skala bekommen");
-        assert_ne!(&m[breite..], &[900, 800, 700, 600], "die zweite Zeile hat sich nicht bewegt");
+        assert_eq!(
+            &m[..breite],
+            &[0, 0, 0, 0],
+            "die Nullzeile hat eine Skala bekommen"
+        );
+        assert_ne!(
+            &m[breite..],
+            &[900, 800, 700, 600],
+            "die zweite Zeile hat sich nicht bewegt"
+        );
     }
 }
 
@@ -839,7 +954,11 @@ mod normierung {
     fn die_skala_des_gradienten_faellt_heraus() {
         let klein: Vec<i32> = (0..64).map(|i| i - 32).collect();
         let gross: Vec<i32> = klein.iter().map(|g| g * 1000).collect();
-        let kn = Schrittkennung { ebene: 2, schritt: 0, index_versatz: 0 };
+        let kn = Schrittkennung {
+            ebene: 2,
+            schritt: 0,
+            index_versatz: 0,
+        };
 
         // ⚑ **Ein Startstand, der nicht null ist.** Die Bewegung ist
         // seit dem 2026-09-06 ein Anteil des **eigenen** Betragsmaximums
@@ -885,7 +1004,11 @@ mod normierung {
             schritt_normiert(
                 &mut m,
                 &mut s,
-                Schrittkennung { ebene: 0, schritt: 0, index_versatz: 0 },
+                Schrittkennung {
+                    ebene: 0,
+                    schritt: 0,
+                    index_versatz: 0,
+                },
                 n,
             );
             // Das groesste Element des Gradienten ist -1000, es sitzt
@@ -914,7 +1037,11 @@ mod normierung {
             schritt_normiert(
                 &mut m,
                 &mut s,
-                Schrittkennung { ebene: 0, schritt: 0, index_versatz: 0 },
+                Schrittkennung {
+                    ebene: 0,
+                    schritt: 0,
+                    index_versatz: 0
+                },
                 4
             ),
             None
@@ -935,7 +1062,11 @@ mod normierung {
             schritt_normiert(
                 &mut m,
                 &mut s,
-                Schrittkennung { ebene: 0, schritt: 0, index_versatz: 0 },
+                Schrittkennung {
+                    ebene: 0,
+                    schritt: 0,
+                    index_versatz: 0
+                },
                 8
             ),
             None
@@ -998,7 +1129,11 @@ mod sammlung {
         schritt_aus_summe(
             &mut master,
             &summe,
-            Schrittkennung { ebene: 3, schritt: 0, index_versatz: 0 },
+            Schrittkennung {
+                ebene: 3,
+                schritt: 0,
+                index_versatz: 0,
+            },
         );
         assert!(
             master.iter().all(|w| *w == (N / 2) as Master),
@@ -1020,7 +1155,11 @@ mod sammlung {
             schritt(
                 &mut master,
                 &grad,
-                Schrittkennung { ebene: 3, schritt: s, index_versatz: 0 },
+                Schrittkennung {
+                    ebene: 3,
+                    schritt: s,
+                    index_versatz: 0,
+                },
                 1,
                 2,
             );
@@ -1055,7 +1194,11 @@ mod sammlung {
     #[test]
     fn eins_gesammelt_ist_ein_gewoehnlicher_schritt() {
         let grad: Vec<i32> = (0..64).map(|i| i * 37 - 900).collect();
-        let kn = Schrittkennung { ebene: 5, schritt: 11, index_versatz: 7 };
+        let kn = Schrittkennung {
+            ebene: 5,
+            schritt: 11,
+            index_versatz: 7,
+        };
 
         let mut a = leer();
         schritt(&mut a, &grad, kn, 1, 1 << 12);
@@ -1089,7 +1232,15 @@ mod shardtransparenz {
         let n = 64usize;
         let anfang: Vec<Master> = (0..n).map(|i| (i as Master) * 977 - 20_000).collect();
         let grad: Vec<i32> = (0..n).map(|i| (i as i32) * 37 + 401).collect();
-        (anfang, grad, Schrittkennung { ebene: 7, schritt: 3, index_versatz: 0 })
+        (
+            anfang,
+            grad,
+            Schrittkennung {
+                ebene: 7,
+                schritt: 3,
+                index_versatz: 0,
+            },
+        )
     }
 
     /// ⚑ **Die Eigenschaft, an der geshardetes Training haengt.**
@@ -1127,7 +1278,10 @@ mod shardtransparenz {
             schritt(
                 &mut geteilt[a..b],
                 &grad[a..b],
-                Schrittkennung { index_versatz: a as u64, ..kn },
+                Schrittkennung {
+                    index_versatz: a as u64,
+                    ..kn
+                },
                 1,
                 NENNER,
             );
@@ -1168,8 +1322,28 @@ mod shardtransparenz {
         let grad: Vec<i32> = vec![3_000; n];
         let mut a = anfang.clone();
         let mut b = anfang.clone();
-        schritt(&mut a, &grad, Schrittkennung { ebene: 0, schritt: 1, index_versatz: 0 }, 1, 1 << 14);
-        schritt(&mut b, &grad, Schrittkennung { ebene: 1, schritt: 1, index_versatz: 0 }, 1, 1 << 14);
+        schritt(
+            &mut a,
+            &grad,
+            Schrittkennung {
+                ebene: 0,
+                schritt: 1,
+                index_versatz: 0,
+            },
+            1,
+            1 << 14,
+        );
+        schritt(
+            &mut b,
+            &grad,
+            Schrittkennung {
+                ebene: 1,
+                schritt: 1,
+                index_versatz: 0,
+            },
+            1,
+            1 << 14,
+        );
         assert_ne!(a, b, "die Ebenennummer geht nicht in den Wuerfel ein");
     }
 }
@@ -1181,7 +1355,13 @@ mod grenze_tests {
     /// Innerhalb der Form meldet die Prüfung nichts.
     #[test]
     fn was_hineinpasst_wird_nicht_gemeldet() {
-        let m = vec![0, 1, -1, MASTER_GRENZE as Master, -(MASTER_GRENZE as Master)];
+        let m = vec![
+            0,
+            1,
+            -1,
+            MASTER_GRENZE as Master,
+            -(MASTER_GRENZE as Master),
+        ];
         assert_eq!(ausserhalb_der_form(&m), None);
     }
 
@@ -1190,7 +1370,11 @@ mod grenze_tests {
     /// Oktave. Diese Werte gehen alle noch durch.
     #[test]
     fn die_letzte_oktave_gehoert_noch_dazu() {
-        for v in [127i64 << MASTER_FRAC, (127i64 << MASTER_FRAC) + 1, MASTER_GRENZE] {
+        for v in [
+            127i64 << MASTER_FRAC,
+            (127i64 << MASTER_FRAC) + 1,
+            MASTER_GRENZE,
+        ] {
             assert_eq!(
                 ausserhalb_der_form(&[v as Master]),
                 None,
@@ -1321,7 +1505,11 @@ mod tests {
     fn der_schritt_haengt_nicht_am_zuschnitt() {
         let grad: Vec<Grad> = (0..64).map(|i| (i * 37 % 101) - 50).collect();
         let start: Vec<Master> = (0..64).map(|i| i * 3).collect();
-        let k = |versatz| Schrittkennung { ebene: 5, schritt: 42, index_versatz: versatz };
+        let k = |versatz| Schrittkennung {
+            ebene: 5,
+            schritt: 42,
+            index_versatz: versatz,
+        };
 
         // In einem Zug.
         let mut ganz = start.clone();
@@ -1375,11 +1563,31 @@ mod tests {
     #[test]
     fn am_rand_wird_gesaettigt_und_nicht_umgelaufen() {
         let mut oben = vec![Master::MAX];
-        schritt(&mut oben, &[-1_000_000], Schrittkennung { ebene: 0, schritt: 0, index_versatz: 0 }, 1_000, 1);
+        schritt(
+            &mut oben,
+            &[-1_000_000],
+            Schrittkennung {
+                ebene: 0,
+                schritt: 0,
+                index_versatz: 0,
+            },
+            1_000,
+            1,
+        );
         assert_eq!(oben[0], Master::MAX);
 
         let mut unten = vec![Master::MIN];
-        schritt(&mut unten, &[1_000_000], Schrittkennung { ebene: 0, schritt: 0, index_versatz: 0 }, 1_000, 1);
+        schritt(
+            &mut unten,
+            &[1_000_000],
+            Schrittkennung {
+                ebene: 0,
+                schritt: 0,
+                index_versatz: 0,
+            },
+            1_000,
+            1,
+        );
         assert_eq!(unten[0], Master::MIN);
     }
 
@@ -1388,7 +1596,17 @@ mod tests {
     fn ohne_gradient_keine_bewegung() {
         let mut w = vec![7, -7, 0, 12345];
         let vorher = w.clone();
-        schritt(&mut w, &[0, 0, 0, 0], Schrittkennung { ebene: 2, schritt: 99, index_versatz: 0 }, 5, 1);
+        schritt(
+            &mut w,
+            &[0, 0, 0, 0],
+            Schrittkennung {
+                ebene: 2,
+                schritt: 99,
+                index_versatz: 0,
+            },
+            5,
+            1,
+        );
         assert_eq!(w, vorher);
     }
 
@@ -1400,11 +1618,31 @@ mod tests {
         // Ein Gradient, der ganze Stufen ergibt: kein Würfel im Spiel.
         let g = (stufe / (1i64 << FEIN_BITS)) as Grad * 4;
         let mut w = vec![100 as Master];
-        schritt(&mut w, &[g], Schrittkennung { ebene: 0, schritt: 0, index_versatz: 0 }, 1, 1);
+        schritt(
+            &mut w,
+            &[g],
+            Schrittkennung {
+                ebene: 0,
+                schritt: 0,
+                index_versatz: 0,
+            },
+            1,
+            1,
+        );
         assert!(w[0] < 100, "positiver Gradient muss das Gewicht senken");
 
         let mut w2 = vec![100 as Master];
-        schritt(&mut w2, &[-g], Schrittkennung { ebene: 0, schritt: 0, index_versatz: 0 }, 1, 1);
+        schritt(
+            &mut w2,
+            &[-g],
+            Schrittkennung {
+                ebene: 0,
+                schritt: 0,
+                index_versatz: 0,
+            },
+            1,
+            1,
+        );
         assert!(w2[0] > 100, "negativer Gradient muss es heben");
     }
 }
@@ -1462,10 +1700,7 @@ mod abdruck_tests {
     fn derselbe_zustand_ergibt_denselben_abdruck() {
         let a = vec![1i32, -2, 3];
         let b = vec![4i32, 5];
-        assert_eq!(
-            trainingsabdruck(&[&a, &b]),
-            trainingsabdruck(&[&a, &b])
-        );
+        assert_eq!(trainingsabdruck(&[&a, &b]), trainingsabdruck(&[&a, &b]));
     }
 
     /// ⚑ **Ein einziges Gewicht reicht.** Ein Abdruck, der eine
@@ -1603,8 +1838,8 @@ pub fn delta(vorher: &[Master], nachher: &[Master]) -> Vec<Master> {
             // Differenz zweier i32 passt nicht immer in i32; ein Umlauf
             // machte aus einem grossen Schritt einen grossen Schritt in
             // die Gegenrichtung.
-            (i64::from(*b) - i64::from(*a))
-                .clamp(i64::from(Master::MIN), i64::from(Master::MAX)) as Master
+            (i64::from(*b) - i64::from(*a)).clamp(i64::from(Master::MIN), i64::from(Master::MAX))
+                as Master
         })
         .collect()
 }
@@ -1812,7 +2047,10 @@ mod duenne_aggregation_tests {
         let mut duenn = start.clone();
         aggregiere_duenn(
             &mut duenn,
-            &[&[(0usize, &a1[..]), (4, &a2[..])], &[(1usize, &b1[..]), (4, &b2[..])]],
+            &[
+                &[(0usize, &a1[..]), (4, &a2[..])],
+                &[(1usize, &b1[..]), (4, &b2[..])],
+            ],
         );
 
         // Dasselbe von Hand als dichte Beitraege.
@@ -1909,7 +2147,11 @@ mod vektorbau {
     fn zahlen_fuer_den_konformitaetsvektor() {
         let master: Vec<Master> = vec![1280, -640, 320, 16, -1280, 96, -32, 4096];
         let grad: Vec<Grad> = vec![1500, -700, 40, 900, -3, 1000000, 7, -250000];
-        let kn = Schrittkennung { ebene: 3, schritt: 17, index_versatz: 64 };
+        let kn = Schrittkennung {
+            ebene: 3,
+            schritt: 17,
+            index_versatz: 64,
+        };
         let nenner = 256i64;
 
         let mut summe = vec![0i64; grad.len()];

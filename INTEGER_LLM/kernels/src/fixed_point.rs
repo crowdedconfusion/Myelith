@@ -41,33 +41,49 @@
 /// Clamp auf i8-Bereich.
 #[inline(always)]
 pub fn clamp_i8(x: i32) -> i8 {
-    if x < -128 { -128 }
-    else if x > 127 { 127 }
-    else { x as i8 }
+    if x < -128 {
+        -128
+    } else if x > 127 {
+        127
+    } else {
+        x as i8
+    }
 }
 
 /// Clamp auf i16-Bereich.
 #[inline(always)]
 pub fn clamp_i16(x: i32) -> i16 {
-    if x < -32768 { -32768 }
-    else if x > 32767 { 32767 }
-    else { x as i16 }
+    if x < -32768 {
+        -32768
+    } else if x > 32767 {
+        32767
+    } else {
+        x as i16
+    }
 }
 
 /// Clamp auf i16-Bereich aus i64 (fuer Akkumulator-Zwischenwerte).
 #[inline(always)]
 pub fn clamp_i16_from_i64(x: i64) -> i16 {
-    if x < -32768 { -32768 }
-    else if x > 32767 { 32767 }
-    else { x as i16 }
+    if x < -32768 {
+        -32768
+    } else if x > 32767 {
+        32767
+    } else {
+        x as i16
+    }
 }
 
 /// Clamp auf i32-Bereich (nützlich fuer i64-Zwischenwerte).
 #[inline(always)]
 pub fn clamp_i32(x: i64) -> i32 {
-    if x < i32::MIN as i64 { i32::MIN }
-    else if x > i32::MAX as i64 { i32::MAX }
-    else { x as i32 }
+    if x < i32::MIN as i64 {
+        i32::MIN
+    } else if x > i32::MAX as i64 {
+        i32::MAX
+    } else {
+        x as i32
+    }
 }
 
 /// Round-to-nearest-even Rechts-Shift.
@@ -339,12 +355,25 @@ mod tests {
             }
         }
         for shift in 0..=62u32 {
-            let mut werte: Vec<i64> = vec![0, 1, -1, 2, -2, 3, -3, i64::MAX / 2, i64::MIN / 2, 123_456_789, -987_654_321];
+            let mut werte: Vec<i64> = vec![
+                0,
+                1,
+                -1,
+                2,
+                -2,
+                3,
+                -3,
+                i64::MAX / 2,
+                i64::MIN / 2,
+                123_456_789,
+                -987_654_321,
+            ];
             if shift >= 1 {
                 let halb = 1i64 << (shift - 1);
                 for q in [-3i64, -2, -1, 0, 1, 2, 3, 1000, -1001] {
                     for d in [-1i64, 0, 1] {
-                        if let Some(w) = q.checked_shl(shift).and_then(|v| v.checked_add(halb + d)) {
+                        if let Some(w) = q.checked_shl(shift).and_then(|v| v.checked_add(halb + d))
+                        {
                             if (w >> shift) == q || (w >> shift) == q + 1 {
                                 werte.push(w);
                             }
@@ -353,18 +382,41 @@ mod tests {
                 }
             }
             for &w in &werte {
-                assert_eq!(i128::from(rshift_round_i64(w, shift as u8)), alt(i128::from(w), shift), "i64 {w} >> {shift}");
-                assert_eq!(rshift_round_i128(i128::from(w), shift), alt(i128::from(w), shift), "i128 {w} >> {shift}");
+                assert_eq!(
+                    i128::from(rshift_round_i64(w, shift as u8)),
+                    alt(i128::from(w), shift),
+                    "i64 {w} >> {shift}"
+                );
+                assert_eq!(
+                    rshift_round_i128(i128::from(w), shift),
+                    alt(i128::from(w), shift),
+                    "i128 {w} >> {shift}"
+                );
                 if shift <= 30 {
                     if let Ok(w32) = i32::try_from(w) {
-                        assert_eq!(i128::from(rshift_round(w32, shift as u8)), alt(i128::from(w32), shift), "i32 {w32} >> {shift}");
+                        assert_eq!(
+                            i128::from(rshift_round(w32, shift as u8)),
+                            alt(i128::from(w32), shift),
+                            "i32 {w32} >> {shift}"
+                        );
                     }
                 }
             }
         }
         for shift in [63u32, 64, 100, 126] {
-            for w in [i128::MAX / 4, i128::MIN / 4, (1i128 << 100) + (1i128 << 62), -(1i128 << 99) - 1, 5, -5] {
-                assert_eq!(rshift_round_i128(w, shift), alt(w, shift), "i128 {w} >> {shift}");
+            for w in [
+                i128::MAX / 4,
+                i128::MIN / 4,
+                (1i128 << 100) + (1i128 << 62),
+                -(1i128 << 99) - 1,
+                5,
+                -5,
+            ] {
+                assert_eq!(
+                    rshift_round_i128(w, shift),
+                    alt(w, shift),
+                    "i128 {w} >> {shift}"
+                );
             }
         }
     }
@@ -414,26 +466,26 @@ mod tests {
         let vector: &[(i32, u8, i32)] = &[
             // positive Werte
             (0, 3, 0),
-            (1, 1, 0),        // 0,5 -> 0 (quotient 0 gerade)
+            (1, 1, 0), // 0,5 -> 0 (quotient 0 gerade)
             (2, 1, 1),
-            (3, 1, 2),        // 1,5 -> 2 (quotient 1 ungerade)
+            (3, 1, 2), // 1,5 -> 2 (quotient 1 ungerade)
             (4, 1, 2),
-            (5, 1, 2),        // 2,5 -> 2 (quotient 2 gerade)
+            (5, 1, 2), // 2,5 -> 2 (quotient 2 gerade)
             (6, 1, 3),
-            (7, 1, 4),        // 3,5 -> 4 (quotient 3 ungerade)
+            (7, 1, 4), // 3,5 -> 4 (quotient 3 ungerade)
             (8, 3, 1),
-            (12, 3, 2),       // 1,5 -> 2
+            (12, 3, 2),           // 1,5 -> 2
             (1_000_000, 8, 3906), // 3906,25 -> 3906
             // negative Werte
-            (-1, 1, 0),       // -0,5 -> 0 (round-to-even)
+            (-1, 1, 0), // -0,5 -> 0 (round-to-even)
             (-2, 1, -1),
-            (-3, 1, -2),      // -1,5 -> -2
+            (-3, 1, -2), // -1,5 -> -2
             (-4, 1, -2),
-            (-5, 1, -2),      // -2,5 -> -2 (round-to-even)
+            (-5, 1, -2), // -2,5 -> -2 (round-to-even)
             (-6, 1, -3),
-            (-7, 1, -4),      // -3,5 -> -4
+            (-7, 1, -4), // -3,5 -> -4
             (-8, 3, -1),
-            (-12, 3, -2),     // -1,5 -> -2 (round-to-even)
+            (-12, 3, -2),           // -1,5 -> -2 (round-to-even)
             (-1_000_000, 8, -3906), // -3906,25 -> -3906
         ];
         for &(value, shift, expected) in vector {
@@ -501,10 +553,10 @@ mod tests {
         // Zweierpotenz. Der Multiplikator muss dann exakt 2^(15 - log2/2)
         // sein - nur so bleibt das Ergebnis bitgleich zum frueheren
         // Shift-Verhalten und bestehende Artefakte gueltig.
-        assert_eq!(inv_sqrt_q15(4), 1 << 14);    // 1/2
-        assert_eq!(inv_sqrt_q15(16), 1 << 13);   // 1/4
-        assert_eq!(inv_sqrt_q15(64), 1 << 12);   // 1/8   <- Qwen2.5-0.5B
-        assert_eq!(inv_sqrt_q15(256), 1 << 11);  // 1/16
+        assert_eq!(inv_sqrt_q15(4), 1 << 14); // 1/2
+        assert_eq!(inv_sqrt_q15(16), 1 << 13); // 1/4
+        assert_eq!(inv_sqrt_q15(64), 1 << 12); // 1/8   <- Qwen2.5-0.5B
+        assert_eq!(inv_sqrt_q15(256), 1 << 11); // 1/16
     }
 
     #[test]
@@ -514,9 +566,9 @@ mod tests {
         // 0,125 statt 1/sqrt(128) = 0,0884 - um sqrt(2) zu gross. head_dim
         // 128 ist der Normalfall ab Qwen2.5-1.5B; abgedeckt war er von
         // keinem Test, weil 0.5B mit head_dim 64 zufaellig richtig lag.
-        assert_eq!(inv_sqrt_q15(128), 2896);  // round(32768 / sqrt(128))
+        assert_eq!(inv_sqrt_q15(128), 2896); // round(32768 / sqrt(128))
         assert_eq!(inv_sqrt_q15(512), 1448);
-        assert_eq!(inv_sqrt_q15(2), 23170);   // round(32768 / sqrt(2))
+        assert_eq!(inv_sqrt_q15(2), 23170); // round(32768 / sqrt(2))
 
         // Der alte Shift-Wert waere 2^12 = 4096 gewesen - Faktor 1,414 zu gross.
         assert!(inv_sqrt_q15(128) < 4096);
@@ -546,7 +598,12 @@ mod tests {
     #[test]
     fn inv_sqrt_q15_ist_fuer_jede_gerade_zweierpotenz_exakt() {
         for j in 0..=15u32 {
-            assert_eq!(inv_sqrt_q15(1usize << (2 * j)), 1i64 << (15 - j), "head_dim 2^{}", 2 * j);
+            assert_eq!(
+                inv_sqrt_q15(1usize << (2 * j)),
+                1i64 << (15 - j),
+                "head_dim 2^{}",
+                2 * j
+            );
         }
     }
 
@@ -560,7 +617,8 @@ mod tests {
         let gilt = |n: u64| {
             let r = u128::from(isqrt_round(n));
             let v = 4 * u128::from(n);
-            n == 0 && r == 0 || (r >= 1 && (2 * r - 1) * (2 * r - 1) < v && v < (2 * r + 1) * (2 * r + 1))
+            n == 0 && r == 0
+                || (r >= 1 && (2 * r - 1) * (2 * r - 1) < v && v < (2 * r + 1) * (2 * r + 1))
         };
         for n in 0..=(1u64 << 20) {
             assert!(gilt(n), "n = {n}: isqrt_round = {}", isqrt_round(n));
@@ -574,7 +632,12 @@ mod tests {
             let n = s >> (i % 64);
             assert!(gilt(n), "n = {n}: isqrt_round = {}", isqrt_round(n));
         }
-        for n in [u64::MAX, u64::MAX - 1, (u64::from(u32::MAX)) * u64::from(u32::MAX), 1u64 << 63] {
+        for n in [
+            u64::MAX,
+            u64::MAX - 1,
+            (u64::from(u32::MAX)) * u64::from(u32::MAX),
+            1u64 << 63,
+        ] {
             assert!(gilt(n), "n = {n}: isqrt_round = {}", isqrt_round(n));
         }
     }
@@ -583,12 +646,12 @@ mod tests {
     fn test_isqrt_round_deterministisch() {
         assert_eq!(isqrt_round(0), 0);
         assert_eq!(isqrt_round(1), 1);
-        assert_eq!(isqrt_round(2), 1);   // 1.414 -> 1
-        assert_eq!(isqrt_round(3), 2);   // 1.732 -> 2
+        assert_eq!(isqrt_round(2), 1); // 1.414 -> 1
+        assert_eq!(isqrt_round(3), 2); // 1.732 -> 2
         assert_eq!(isqrt_round(4), 2);
-        assert_eq!(isqrt_round(8_388_608), 2896);  // 2^30 / 128
+        assert_eq!(isqrt_round(8_388_608), 2896); // 2^30 / 128
         assert_eq!(isqrt_round(16_777_216), 4096); // 2^30 / 64, exakt
-        // Gegen die Gleitkomma-Referenz, aber ohne sie im Rechenpfad.
+                                                   // Gegen die Gleitkomma-Referenz, aber ohne sie im Rechenpfad.
         for n in [5u64, 99, 1000, 123_456, 1 << 40] {
             let erwartet = (n as f64).sqrt().round() as u64;
             assert_eq!(isqrt_round(n), erwartet, "n={}", n);

@@ -64,15 +64,24 @@ pub fn verteilen(lasten: &[Last], gewichte: &[u32]) -> Vec<Vec<Teil>> {
     if aktive.is_empty() {
         return plan;
     }
-    let ganz = |a: usize| Teil { auftrag: a, von: 0, bis: lasten[a].zeilen };
+    let ganz = |a: usize| Teil {
+        auftrag: a,
+        von: 0,
+        bis: lasten[a].zeilen,
+    };
     if aktive.len() == 1 {
-        plan[aktive[0]] = (0..lasten.len()).filter(|&a| lasten[a].zeilen > 0).map(ganz).collect();
+        plan[aktive[0]] = (0..lasten.len())
+            .filter(|&a| lasten[a].zeilen > 0)
+            .map(ganz)
+            .collect();
         return plan;
     }
     if lasten.len() >= 2 * aktive.len() {
         // Die teuersten zuerst; bei gleichen Kosten der fruehere Auftrag,
         // damit die Verteilung nicht von der Sortierung abhaengt.
-        let mut reihe: Vec<usize> = (0..lasten.len()).filter(|&a| lasten[a].zeilen > 0).collect();
+        let mut reihe: Vec<usize> = (0..lasten.len())
+            .filter(|&a| lasten[a].zeilen > 0)
+            .collect();
         reihe.sort_by(|&a, &b| lasten[b].kosten().cmp(&lasten[a].kosten()).then(a.cmp(&b)));
         let mut last = vec![0u128; gewichte.len()];
         for a in reihe {
@@ -80,7 +89,9 @@ pub fn verteilen(lasten: &[Last], gewichte: &[u32]) -> Vec<Vec<Teil>> {
             let mut beste = aktive[0];
             for &d in &aktive[1..] {
                 // (last[d] + c) / g[d] < (last[beste] + c) / g[beste], ueber Kreuz.
-                if (last[d] + c) * (gewichte[beste] as u128) < (last[beste] + c) * (gewichte[d] as u128) {
+                if (last[d] + c) * (gewichte[beste] as u128)
+                    < (last[beste] + c) * (gewichte[d] as u128)
+                {
                     beste = d;
                 }
             }
@@ -106,7 +117,11 @@ pub fn verteilen(lasten: &[Last], gewichte: &[u32]) -> Vec<Vec<Teil>> {
             // aktive Karte endet genau bei der Zeilenzahl.
             let bis = ((kacheln * bisher / summe) as usize * AUSRICHTUNG).min(l.zeilen);
             if bis > von {
-                plan[d].push(Teil { auftrag: a, von, bis });
+                plan[d].push(Teil {
+                    auftrag: a,
+                    von,
+                    bis,
+                });
                 von = bis;
             }
         }
@@ -129,7 +144,10 @@ mod proben {
                     *n += 1;
                 }
             }
-            assert!(gezaehlt.iter().all(|&n| n == 1), "Auftrag {a}: {gezaehlt:?}");
+            assert!(
+                gezaehlt.iter().all(|&n| n == 1),
+                "Auftrag {a}: {gezaehlt:?}"
+            );
         }
     }
 
@@ -137,18 +155,38 @@ mod proben {
     /// ausgerichtet.
     #[test]
     fn eine_matrix_wird_nach_zeilen_geteilt() {
-        let lasten = [Last { zeilen: 9_728, je_zeile: 2_560 * 128 }];
+        let lasten = [Last {
+            zeilen: 9_728,
+            je_zeile: 2_560 * 128,
+        }];
         let plan = verteilen(&lasten, &[1, 1]);
         deckt_genau_ab(&lasten, &plan);
-        assert_eq!(plan[0], vec![Teil { auftrag: 0, von: 0, bis: 4_864 }]);
-        assert_eq!(plan[1], vec![Teil { auftrag: 0, von: 4_864, bis: 9_728 }]);
+        assert_eq!(
+            plan[0],
+            vec![Teil {
+                auftrag: 0,
+                von: 0,
+                bis: 4_864
+            }]
+        );
+        assert_eq!(
+            plan[1],
+            vec![Teil {
+                auftrag: 0,
+                von: 4_864,
+                bis: 9_728
+            }]
+        );
         assert_eq!(plan[0][0].bis % AUSRICHTUNG, 0);
     }
 
     /// ⚑ **Die Gewichte bestimmen den Anteil**: 3 zu 1.
     #[test]
     fn die_gewichte_bestimmen_den_anteil() {
-        let lasten = [Last { zeilen: 64 * 100, je_zeile: 1 }];
+        let lasten = [Last {
+            zeilen: 64 * 100,
+            je_zeile: 1,
+        }];
         let plan = verteilen(&lasten, &[3, 1]);
         deckt_genau_ab(&lasten, &plan);
         assert_eq!(plan[0][0].bis, 64 * 75);
@@ -158,7 +196,10 @@ mod proben {
     /// die zweite Karte bekommt dann nichts statt einer leeren Kachel.
     #[test]
     fn eine_kleine_matrix_bleibt_ganz() {
-        let lasten = [Last { zeilen: 40, je_zeile: 10 }];
+        let lasten = [Last {
+            zeilen: 40,
+            je_zeile: 10,
+        }];
         let plan = verteilen(&lasten, &[1, 1]);
         deckt_genau_ab(&lasten, &plan);
         assert_eq!(plan.iter().filter(|p| !p.is_empty()).count(), 1);
@@ -168,13 +209,22 @@ mod proben {
     /// 128 gleiche Experten auf vier Karten, je 32.
     #[test]
     fn viele_auftraege_gehen_ganz_und_gleich() {
-        let lasten = vec![Last { zeilen: 768, je_zeile: 2_048 * 20 }; 128];
+        let lasten = vec![
+            Last {
+                zeilen: 768,
+                je_zeile: 2_048 * 20
+            };
+            128
+        ];
         let plan = verteilen(&lasten, &[1, 1, 1, 1]);
         deckt_genau_ab(&lasten, &plan);
         for p in &plan {
             assert_eq!(p.len(), 32);
             assert!(p.iter().all(|t| t.von == 0 && t.bis == 768));
-            assert!(p.windows(2).all(|w| w[0].auftrag < w[1].auftrag), "nicht in Auftragsreihenfolge");
+            assert!(
+                p.windows(2).all(|w| w[0].auftrag < w[1].auftrag),
+                "nicht in Auftragsreihenfolge"
+            );
         }
     }
 
@@ -182,7 +232,12 @@ mod proben {
     /// liegt am Ende nah beieinander.
     #[test]
     fn ungleiche_auftraege_werden_ausgeglichen() {
-        let lasten: Vec<Last> = (1..=20).map(|i| Last { zeilen: 64 * i, je_zeile: 1_000 }).collect();
+        let lasten: Vec<Last> = (1..=20)
+            .map(|i| Last {
+                zeilen: 64 * i,
+                je_zeile: 1_000,
+            })
+            .collect();
         let gewichte = [2u32, 1, 1];
         let plan = verteilen(&lasten, &gewichte);
         deckt_genau_ab(&lasten, &plan);
@@ -191,7 +246,10 @@ mod proben {
             .zip(gewichte)
             .map(|(p, g)| p.iter().map(|t| lasten[t.auftrag].kosten()).sum::<u128>() / g as u128)
             .collect();
-        let (min, max) = (je_gewicht.iter().min().unwrap(), je_gewicht.iter().max().unwrap());
+        let (min, max) = (
+            je_gewicht.iter().min().unwrap(),
+            je_gewicht.iter().max().unwrap(),
+        );
         // Hoechstens ein grosser Auftrag Unterschied.
         assert!(max - min <= lasten[19].kosten(), "{je_gewicht:?}");
     }
@@ -199,11 +257,27 @@ mod proben {
     /// ⚑ **Ohne Gewicht keine Arbeit**, und ohne Karte kein Plan.
     #[test]
     fn eine_karte_ohne_gewicht_bekommt_nichts() {
-        let lasten = [Last { zeilen: 1_000, je_zeile: 7 }, Last { zeilen: 0, je_zeile: 7 }];
+        let lasten = [
+            Last {
+                zeilen: 1_000,
+                je_zeile: 7,
+            },
+            Last {
+                zeilen: 0,
+                je_zeile: 7,
+            },
+        ];
         let plan = verteilen(&lasten, &[0, 5]);
         deckt_genau_ab(&lasten, &plan);
         assert!(plan[0].is_empty());
-        assert_eq!(plan[1], vec![Teil { auftrag: 0, von: 0, bis: 1_000 }]);
+        assert_eq!(
+            plan[1],
+            vec![Teil {
+                auftrag: 0,
+                von: 0,
+                bis: 1_000
+            }]
+        );
         assert!(verteilen(&lasten, &[0, 0]).iter().all(Vec::is_empty));
         assert!(verteilen(&lasten, &[]).is_empty());
     }
@@ -212,7 +286,15 @@ mod proben {
     /// sind.
     #[test]
     fn der_plan_ist_wiederholbar() {
-        let lasten: Vec<Last> = (0..37).map(|i| Last { zeilen: 64 + (i % 5) * 64, je_zeile: 11 }).collect();
-        assert_eq!(verteilen(&lasten, &[1, 2, 1]), verteilen(&lasten, &[1, 2, 1]));
+        let lasten: Vec<Last> = (0..37)
+            .map(|i| Last {
+                zeilen: 64 + (i % 5) * 64,
+                je_zeile: 11,
+            })
+            .collect();
+        assert_eq!(
+            verteilen(&lasten, &[1, 2, 1]),
+            verteilen(&lasten, &[1, 2, 1])
+        );
     }
 }

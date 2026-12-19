@@ -1,10 +1,15 @@
 //! Schreibt aus einem Artefakt und einem trainierten Gewichtsstand ein
 //! neues Artefakt.
 //!
-//! Usage: stand_ins_artefakt <quelle> <stand> <ziel> [--ternaer]
+//! Usage: stand_ins_artefakt <quelle> <stand> <ziel> [--ternaer | --int8]
 //!
 //! `<stand>` ist die Datei, die `trainingsguete --stand-schreiben`
 //! hinterlaesst. Der Ebenenbereich steht in ihr.
+//!
+//! `--int8` gehoert dazu, wenn ein Artefakt mit Vierbitexperten mit
+//! `trainingsguete --int8` trainiert wurde; ohne ihn schreibt es die
+//! Vierbitmatrizen auf dem Gitter der Quelle wieder vierbittig (der Stand
+//! selbst sagt nicht, in welcher Form er trainiert ist).
 //!
 //! `--ternaer` gehoert dazu, wenn der Stand aus einer ternaeren
 //! **Umwandlung** eines int8-Artefakts stammt (`trainingsguete
@@ -34,9 +39,10 @@ fn main() {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let ternaer = args.iter().any(|a| a == "--ternaer");
-    let pfade: Vec<&String> = args.iter().filter(|a| *a != "--ternaer").collect();
-    if pfade.len() != 3 || pfade.iter().any(|p| p.starts_with("--")) {
-        return Err("Usage: stand_ins_artefakt <quelle> <stand> <ziel> [--ternaer]".into());
+    let int8_form = args.iter().any(|a| a == "--int8");
+    let pfade: Vec<&String> = args.iter().filter(|a| *a != "--ternaer" && *a != "--int8").collect();
+    if pfade.len() != 3 || pfade.iter().any(|p| p.starts_with("--")) || (ternaer && int8_form) {
+        return Err("Usage: stand_ins_artefakt <quelle> <stand> <ziel> [--ternaer | --int8]".into());
     }
     let (quelle, stand, ziel) = (Path::new(pfade[0]), Path::new(pfade[1]), Path::new(pfade[2]));
     if ziel.exists() {
@@ -47,6 +53,8 @@ fn run() -> Result<(), String> {
     let mut g = Shardgewichte::aus_modell(&m, von, bis).map_err(|e| format!("{e:?}"))?;
     if ternaer {
         g.form_setzen(Gewichtsform::Ternaer).map_err(|e| format!("{e:?}"))?;
+    } else if int8_form {
+        g.form_setzen(Gewichtsform::Int8).map_err(|e| format!("{e:?}"))?;
     }
     stand_lesen(&mut g, stand)?;
     let b = stand_ins_artefakt(quelle, &m, &g, ziel)?;

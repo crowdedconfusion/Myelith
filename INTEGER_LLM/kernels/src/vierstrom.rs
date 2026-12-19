@@ -110,7 +110,8 @@ impl Ngrammmasse {
         let grundsaat = saat.wrapping_add(EBENENABSTAND.wrapping_mul(ebene_index));
         let multiplikatoren = (0..ngramm as u64)
             .map(|i| {
-                let wert = (u128::from(grundsaat) + u128::from(SPLITMIX_GAMMA) * u128::from(i + 1)) & MASKE64;
+                let wert = (u128::from(grundsaat) + u128::from(SPLITMIX_GAMMA) * u128::from(i + 1))
+                    & MASKE64;
                 2 * (splitmix64(wert as u64) % halb) + 1
             })
             .collect();
@@ -133,7 +134,14 @@ impl Ngrammmasse {
             summe += p;
         }
         let zeilen = summe.div_ceil(teiler) * teiler;
-        Self { multiplikatoren, groessen, versaetze, zeilen, ngramm, koepfe_je_ngramm }
+        Self {
+            multiplikatoren,
+            groessen,
+            versaetze,
+            zeilen,
+            ngramm,
+            koepfe_je_ngramm,
+        }
     }
 
     /// Wie viele Koepfe, also Tabellenzeilen je Token.
@@ -148,7 +156,11 @@ impl Ngrammmasse {
     /// Zurueck kommen [`Ngrammmasse::koepfe`] Zeilen, erst die Koepfe der
     /// Bigramme, dann die der Trigramme.
     pub fn kennungen(&self, token: u64, kontext: &[u64]) -> Vec<u64> {
-        assert_eq!(kontext.len(), self.ngramm - 1, "Kontext passt nicht zur N-Gramm-Laenge");
+        assert_eq!(
+            kontext.len(),
+            self.ngramm - 1,
+            "Kontext passt nicht zur N-Gramm-Laenge"
+        );
         let mut aus = Vec::with_capacity(self.koepfe());
         for n in 2..=self.ngramm {
             // ⚑ `token * m` passt nach `bemessen` in 63 Bit; `wrapping` nur,
@@ -223,7 +235,10 @@ pub fn wurzel_q(g: u128, g_frac: u32, aus_frac: u32) -> u64 {
         extra += 1;
     }
     let e = 2 * (aus_frac + extra) - g_frac;
-    assert!(e < 128 && (g == 0 || g.leading_zeros() > e), "wurzel_q: {g} << {e} sprengt u128");
+    assert!(
+        e < 128 && (g == 0 || g.leading_zeros() > e),
+        "wurzel_q: {g} << {e} sprengt u128"
+    );
     let r = isqrt_u128(g << e);
     if extra == 0 {
         // Runden zur naechsten Wurzel: liegt n naeher an (r+1)^2?
@@ -277,7 +292,11 @@ pub fn vorzeichenwurzel(g: i128, g_frac: u32, c_q16: u64, aus_frac: u32) -> i32 
     let produkt = i128::from(w) * i128::from(c_q16);
     let r = crate::fixed_point::rshift_round_i128(produkt, 32);
     let r = r.clamp(0, i128::from(i32::MAX)) as i32;
-    if g < 0 { -r } else { r }
+    if g < 0 {
+        -r
+    } else {
+        r
+    }
 }
 
 // ============================================================================
@@ -305,12 +324,33 @@ pub struct Abstandsfaltung {
 impl Abstandsfaltung {
     pub fn leer(kanaele: usize, kern: usize, abstand: usize) -> Self {
         assert!(kern >= 1 && abstand >= 1);
-        Self { kanaele, kern, abstand, verlauf: vec![0; (kern - 1) * abstand * kanaele] }
+        Self {
+            kanaele,
+            kern,
+            abstand,
+            verlauf: vec![0; (kern - 1) * abstand * kanaele],
+        }
     }
 
     /// Wie viele Positionen der Puffer haelt.
     pub fn tiefe(&self) -> usize {
         (self.kern - 1) * self.abstand
+    }
+
+    /// Der Puffer, `verlauf[p * kanaele + c]` (`p = 0` die aelteste
+    /// Position); so legt ihn auch die Karte ab (`myl_ngramm_faltung`).
+    pub fn verlauf(&self) -> &[i16] {
+        &self.verlauf
+    }
+
+    /// Setzt den Puffer (von der Karte zurueck); die Laenge muss passen.
+    pub fn verlauf_setzen(&mut self, v: &[i16]) {
+        assert_eq!(
+            v.len(),
+            self.verlauf.len(),
+            "Abstandsfaltung: der Puffer hat eine andere Laenge"
+        );
+        self.verlauf.copy_from_slice(v);
     }
 
     /// Alles auf null, wie am Anfang einer Folge.
@@ -323,10 +363,27 @@ impl Abstandsfaltung {
     /// Aktivierung an).
     ///
     /// `gewichte[c * kern + k]` mit der Zeilenskala `shifts[c]`.
-    pub fn schritt(&mut self, x: &[i16], x_frac: u8, gewichte: &[i8], shifts: &[u8], aus_frac: u8) -> Vec<i64> {
+    pub fn schritt(
+        &mut self,
+        x: &[i16],
+        x_frac: u8,
+        gewichte: &[i8],
+        shifts: &[u8],
+        aus_frac: u8,
+    ) -> Vec<i64> {
         let (c_n, kern, tiefe) = (self.kanaele, self.kern, self.tiefe());
-        assert_eq!(x.len(), c_n, "Abstandsfaltung: Eingang hat {} statt {} Kanaele", x.len(), c_n);
-        assert_eq!(gewichte.len(), c_n * kern, "Abstandsfaltung: Gewichte passen nicht");
+        assert_eq!(
+            x.len(),
+            c_n,
+            "Abstandsfaltung: Eingang hat {} statt {} Kanaele",
+            x.len(),
+            c_n
+        );
+        assert_eq!(
+            gewichte.len(),
+            c_n * kern,
+            "Abstandsfaltung: Gewichte passen nicht"
+        );
         assert_eq!(shifts.len(), c_n, "Abstandsfaltung: eine Skala je Kanal");
         let mut aus = Vec::with_capacity(c_n);
         for c in 0..c_n {
@@ -385,8 +442,16 @@ pub fn blockauswahl(wertungen: &[i64], k: usize) -> Vec<usize> {
 /// alle Bloecke derselbe positive Faktor und aendert die Reihenfolge nicht;
 /// gebraucht wird nur sie.
 pub fn blockwertung(abfragen: &[i16], kopf_dim: usize, schluessel: &[i16]) -> i64 {
-    assert_eq!(schluessel.len(), kopf_dim, "Blockschluessel hat die falsche Breite");
-    assert_eq!(abfragen.len() % kopf_dim, 0, "Abfragen sind keine ganzen Koepfe");
+    assert_eq!(
+        schluessel.len(),
+        kopf_dim,
+        "Blockschluessel hat die falsche Breite"
+    );
+    assert_eq!(
+        abfragen.len() % kopf_dim,
+        0,
+        "Abfragen sind keine ganzen Koepfe"
+    );
     abfragen
         .chunks_exact(kopf_dim)
         .map(|q| crate::attention::dot_int(q, schluessel).max(0))
@@ -408,7 +473,11 @@ pub fn blockmittel(schluessel: &[&[i16]]) -> Vec<i16> {
                 // Rundung zur naechsten, bei Gleichstand zur geraden Zahl.
                 let q = summe.div_euclid(n as i64);
                 let r = summe.rem_euclid(n as i64) * 2;
-                let q = if r > n as i64 || (r == n as i64 && q % 2 != 0) { q + 1 } else { q };
+                let q = if r > n as i64 || (r == n as i64 && q % 2 != 0) {
+                    q + 1
+                } else {
+                    q
+                };
                 clamp_i16_from_i64(q)
             }
         })
@@ -421,7 +490,7 @@ pub fn blockmittel(schluessel: &[&[i16]]) -> Vec<i16> {
 //
 // ⚑ **Eine Quelle fuer CPU und Karte** (2026-12-15): Die Laufzeit rechnet den
 // Torblock und das Einspeisen ueber diese Funktionen, und die Proben der Kerne
-// `myl_strom_*` (`ressourcen/karten/kerne.cu`) messen an denselben.
+// `myl_strom_*` (`ressourcen/beschleunigt/kerne.cu`) messen an denselben.
 
 /// Die Sigmoid-Tafel des Modells mit ihren Skalen.
 #[derive(Clone, Copy, Debug)]
@@ -435,7 +504,15 @@ pub struct Sigmoidtafel<'a> {
 /// **Das Mischen ueber die Stroeme im Torblock**: je Kanal `j` die Summe
 /// `sum_s sigmoid(u[s,j]) * xn[s,j]` in i64, einmal von `summe_frac` auf
 /// `aus_frac` gerundet. `u` auf `u_frac`, beide `S * h` lang.
-pub fn tor_mischen(u: &[i16], u_frac: u8, xn: &[i16], h: usize, sig: &Sigmoidtafel<'_>, summe_frac: u8, aus_frac: u8) -> Vec<i16> {
+pub fn tor_mischen(
+    u: &[i16],
+    u_frac: u8,
+    xn: &[i16],
+    h: usize,
+    sig: &Sigmoidtafel<'_>,
+    summe_frac: u8,
+    aus_frac: u8,
+) -> Vec<i16> {
     assert_eq!(u.len(), xn.len(), "Tor mischen: Breiten verschieden");
     let stroeme = xn.len() / h.max(1);
     (0..h)
@@ -443,7 +520,14 @@ pub fn tor_mischen(u: &[i16], u_frac: u8, xn: &[i16], h: usize, sig: &Sigmoidtaf
             let mut summe = 0i64;
             for s in 0..stroeme {
                 let c = s * h + j;
-                let g = crate::integer_math::torfaktor(u[c], u_frac, sig.lut, sig.versatz, sig.ein_frac, sig.aus_frac);
+                let g = crate::integer_math::torfaktor(
+                    u[c],
+                    u_frac,
+                    sig.lut,
+                    sig.versatz,
+                    sig.ein_frac,
+                    sig.aus_frac,
+                );
                 summe += g * i64::from(xn[c]);
             }
             clamp_i16_from_i64(rescale_i64(summe, summe_frac, aus_frac))
@@ -457,7 +541,13 @@ pub fn einspeisung_faktoren(roh: &[i16], roh_frac: u8, sig: &Sigmoidtafel<'_>) -
     roh.iter()
         .map(|&v| {
             let dom = crate::fixed_point::rescale(i32::from(v), roh_frac, sig.ein_frac);
-            crate::integer_math::sigmoid_nachschlagen(dom, sig.lut, sig.versatz, sig.ein_frac, sig.aus_frac)
+            crate::integer_math::sigmoid_nachschlagen(
+                dom,
+                sig.lut,
+                sig.versatz,
+                sig.ein_frac,
+                sig.aus_frac,
+            )
         })
         .collect()
 }
@@ -466,7 +556,15 @@ pub fn einspeisung_faktoren(roh: &[i16], roh_frac: u8, sig: &Sigmoidtafel<'_>) -
 /// Summanden exakt auf die feinste der beteiligten Skalen gehoben (nur
 /// Linksshifts), addiert und einmal auf `ziel` gebracht (Fund 31). `t` auf
 /// `t_frac`, `aus` (Breite `h`) je Kanal auf `aus_fracs`.
-pub fn einspeisen(x: &[i16], x_fracs: &[u8], t: &[i64], t_frac: u8, aus: &[i16], aus_fracs: &[u8], ziel: &[u8]) -> Vec<i16> {
+pub fn einspeisen(
+    x: &[i16],
+    x_fracs: &[u8],
+    t: &[i64],
+    t_frac: u8,
+    aus: &[i16],
+    aus_fracs: &[u8],
+    ziel: &[u8],
+) -> Vec<i16> {
     let h = aus.len();
     let mut neu = Vec::with_capacity(x.len());
     for (s, &ts) in t.iter().enumerate() {
@@ -497,12 +595,15 @@ mod proben {
     #[test]
     fn die_masse_stimmen_mit_dem_checkpoint() {
         let m = echte_masse();
-        assert_eq!(m.multiplikatoren, vec![23_703_573_157_769, 20_109_073_645_365, 8_052_911_324_071]);
+        assert_eq!(
+            m.multiplikatoren,
+            vec![23_703_573_157_769, 20_109_073_645_365, 8_052_911_324_071]
+        );
         assert_eq!(
             m.groessen,
             vec![
-                20000003, 20000023, 20000033, 20000047, 20000059, 20000063, 20000069, 20000077, 20000081,
-                20000093, 20000107, 20000147, 20000153, 20000159, 20000161, 20000171
+                20000003, 20000023, 20000033, 20000047, 20000059, 20000063, 20000069, 20000077,
+                20000081, 20000093, 20000107, 20000147, 20000153, 20000159, 20000161, 20000171
             ]
         );
         assert_eq!(m.versaetze[1], 20_000_003);
@@ -520,35 +621,83 @@ mod proben {
         let pruefe = |folge: &[u64], soll: &[[u64; 16]]| {
             let mut kontext = vec![eos; 2];
             for (t, &tok) in folge.iter().enumerate() {
-                assert_eq!(m.kennungen(tok, &kontext), soll[t].to_vec(), "Folge {folge:?}, Position {t}");
+                assert_eq!(
+                    m.kennungen(tok, &kontext),
+                    soll[t].to_vec(),
+                    "Folge {folge:?}, Position {t}"
+                );
                 kontext = Ngrammmasse::weiter(&kontext, tok, eos);
             }
         };
         pruefe(
             &[100, 2000, 248319, 7],
             &[
-                [5727835, 21884476, 43702108, 66434789, 84094509, 104112171, 134886528, 157314943, 162363667, 189466439, 200618315, 232121522, 258547276, 266199001, 289022207, 305180972],
-                [18305251, 20651032, 51860967, 75596311, 93122238, 105638796, 124421037, 149477849, 169789685, 181530548, 207004672, 221757328, 241317278, 261228606, 294610680, 302105392],
-                [15586355, 27602253, 57994815, 73455087, 82695252, 106710742, 123610832, 154447887, 171505319, 199661297, 217830223, 238455281, 243583131, 269763510, 298724326, 305281239],
-                [1196148, 36287911, 47578981, 67581089, 88620749, 116433004, 128900332, 146921636, 168773818, 189493805, 201555055, 237329026, 247148663, 277869377, 288309821, 302013249],
+                [
+                    5727835, 21884476, 43702108, 66434789, 84094509, 104112171, 134886528,
+                    157314943, 162363667, 189466439, 200618315, 232121522, 258547276, 266199001,
+                    289022207, 305180972,
+                ],
+                [
+                    18305251, 20651032, 51860967, 75596311, 93122238, 105638796, 124421037,
+                    149477849, 169789685, 181530548, 207004672, 221757328, 241317278, 261228606,
+                    294610680, 302105392,
+                ],
+                [
+                    15586355, 27602253, 57994815, 73455087, 82695252, 106710742, 123610832,
+                    154447887, 171505319, 199661297, 217830223, 238455281, 243583131, 269763510,
+                    298724326, 305281239,
+                ],
+                [
+                    1196148, 36287911, 47578981, 67581089, 88620749, 116433004, 128900332,
+                    146921636, 168773818, 189493805, 201555055, 237329026, 247148663, 277869377,
+                    288309821, 302013249,
+                ],
             ],
         );
         // ⚑ EOS mitten in der Folge: Das Token danach sieht nur EOS.
         pruefe(
             &[5, eos, 9, 11],
             &[
-                [15389869, 39778609, 55713969, 62213332, 88817728, 118483999, 133731511, 155458159, 179763390, 197956758, 205378969, 220499474, 242466248, 265658744, 293662119, 315720898],
-                [18392917, 34857659, 47499630, 74137148, 90126688, 103063933, 133351754, 142048315, 173113148, 192355065, 202997842, 236534513, 246250533, 276928146, 287367671, 301167364],
-                [18043673, 37626835, 51159316, 78294604, 94015356, 106720349, 136526052, 144330141, 176817901, 186368539, 203707490, 230017629, 247662678, 266533413, 293096193, 307951937],
-                [10041117, 28960672, 48420531, 71664411, 83016360, 106800418, 122476460, 150044571, 163654473, 184259024, 206781966, 224776026, 248853488, 273290488, 294849492, 303242927],
+                [
+                    15389869, 39778609, 55713969, 62213332, 88817728, 118483999, 133731511,
+                    155458159, 179763390, 197956758, 205378969, 220499474, 242466248, 265658744,
+                    293662119, 315720898,
+                ],
+                [
+                    18392917, 34857659, 47499630, 74137148, 90126688, 103063933, 133351754,
+                    142048315, 173113148, 192355065, 202997842, 236534513, 246250533, 276928146,
+                    287367671, 301167364,
+                ],
+                [
+                    18043673, 37626835, 51159316, 78294604, 94015356, 106720349, 136526052,
+                    144330141, 176817901, 186368539, 203707490, 230017629, 247662678, 266533413,
+                    293096193, 307951937,
+                ],
+                [
+                    10041117, 28960672, 48420531, 71664411, 83016360, 106800418, 122476460,
+                    150044571, 163654473, 184259024, 206781966, 224776026, 248853488, 273290488,
+                    294849492, 303242927,
+                ],
             ],
         );
         pruefe(
             &[eos, eos, 3],
             &[
-                [9663979, 26558231, 56120240, 74755659, 80459717, 109265651, 132697467, 151022725, 170054832, 192967038, 200687722, 225763581, 259275737, 272983544, 297596484, 300986548],
-                [9663979, 26558231, 56120240, 74755659, 80459717, 109265651, 132697467, 151022725, 170054832, 192967038, 200687722, 225763581, 259275737, 272983544, 297596484, 300986548],
-                [5318554, 26730617, 51177670, 61593418, 94411889, 119482836, 127837362, 140373362, 175277381, 199452204, 217186100, 238911097, 253868456, 270051525, 282384981, 306094789],
+                [
+                    9663979, 26558231, 56120240, 74755659, 80459717, 109265651, 132697467,
+                    151022725, 170054832, 192967038, 200687722, 225763581, 259275737, 272983544,
+                    297596484, 300986548,
+                ],
+                [
+                    9663979, 26558231, 56120240, 74755659, 80459717, 109265651, 132697467,
+                    151022725, 170054832, 192967038, 200687722, 225763581, 259275737, 272983544,
+                    297596484, 300986548,
+                ],
+                [
+                    5318554, 26730617, 51177670, 61593418, 94411889, 119482836, 127837362,
+                    140373362, 175277381, 199452204, 217186100, 238911097, 253868456, 270051525,
+                    282384981, 306094789,
+                ],
             ],
         );
     }
@@ -571,7 +720,19 @@ mod proben {
 
     #[test]
     fn wurzeln_sind_genau() {
-        for n in [0u128, 1, 2, 3, 4, 15, 16, 17, 1 << 40, (1 << 64) - 1, u128::MAX >> 2] {
+        for n in [
+            0u128,
+            1,
+            2,
+            3,
+            4,
+            15,
+            16,
+            17,
+            1 << 40,
+            (1 << 64) - 1,
+            u128::MAX >> 2,
+        ] {
             let r = isqrt_u128(n);
             assert!(r * r <= n && (r + 1) * (r + 1) > n, "{n}");
         }
@@ -635,6 +796,9 @@ mod proben {
         // Alle gewaehlt, wenn k reicht.
         assert_eq!(blockauswahl(&[1, 2, 3], 5), vec![0, 1, 2]);
         assert_eq!(blockwertung(&[1, 0, -1, 0], 2, &[3, 4]), 3);
-        assert_eq!(blockmittel(&[&[1, 2], &[2, 2], &[3, 2], &[3, -2]]), vec![2, 1]);
+        assert_eq!(
+            blockmittel(&[&[1, 2], &[2, 2], &[3, 2], &[3, -2]]),
+            vec![2, 1]
+        );
     }
 }

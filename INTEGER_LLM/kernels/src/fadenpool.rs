@@ -183,7 +183,9 @@ impl Drop for Rundenmarke {
 /// seinem Stapel, und eine Grenze, die sich zur Laufzeit ändern darf,
 /// könnte die Zahl der Fäden sonst nicht mehr treffen.
 fn groesse() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
 }
 
 fn pool() -> &'static Pool {
@@ -265,7 +267,9 @@ unsafe fn abschnitt_rechnen(a: &Aufgabe) {
         unsafe { std::mem::transmute((a.f_daten, a.f_tabelle)) };
     let naechster = unsafe { &*a.naechster };
     loop {
-        let start = naechster.fetch_add(1, Ordering::Relaxed).saturating_mul(a.block);
+        let start = naechster
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_mul(a.block);
         if start >= a.zeilen {
             return;
         }
@@ -296,8 +300,7 @@ where
     }
 
     let als_dyn: &(dyn Fn(usize) -> i16 + Sync) = &f;
-    let (f_daten, f_tabelle): (*const (), *const ()) =
-        unsafe { std::mem::transmute(als_dyn) };
+    let (f_daten, f_tabelle): (*const (), *const ()) = unsafe { std::mem::transmute(als_dyn) };
     let naechster = AtomicUsize::new(0);
     let aufgabe = Aufgabe {
         f_daten,
@@ -435,7 +438,9 @@ unsafe fn breit_rechnen(a: &Breitaufgabe) {
         unsafe { std::mem::transmute((a.f_daten, a.f_tabelle)) };
     let naechster = unsafe { &*a.naechster };
     loop {
-        let start = naechster.fetch_add(1, Ordering::Relaxed).saturating_mul(a.block);
+        let start = naechster
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_mul(a.block);
         if start >= a.zeilen {
             return;
         }
@@ -464,7 +469,9 @@ where
         ziel[1] = (wert >> 16) as u16 as i16;
     });
     flach
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| (((p[1] as u16 as u32) << 16) | p[0] as u16 as u32) as i32)
         .collect()
 }
@@ -482,7 +489,8 @@ where
     T: Send + Sync,
     F: Fn(usize) -> T + Sync,
 {
-    let faecher: Vec<std::sync::OnceLock<T>> = (0..anzahl).map(|_| std::sync::OnceLock::new()).collect();
+    let faecher: Vec<std::sync::OnceLock<T>> =
+        (0..anzahl).map(|_| std::sync::OnceLock::new()).collect();
     let _ = rechnen(anzahl, faeden, |i| {
         if faecher[i].set(f(i)).is_err() {
             unreachable!("jeder Index wird genau einmal gerechnet");
@@ -516,7 +524,11 @@ mod tests {
     /// Marke haengt diese Probe.
     #[test]
     fn eine_runde_in_einer_runde_rechnet_selbst() {
-        let innen = |z: usize| (0..40).map(|i| ((z * 31 + i * 7) % 1000) as i16).collect::<Vec<_>>();
+        let innen = |z: usize| {
+            (0..40)
+                .map(|i| ((z * 31 + i * 7) % 1000) as i16)
+                .collect::<Vec<_>>()
+        };
         let aussen = rechnen_breit(24, 40, 8, |z, ziel| {
             let werte = rechnen_breit(40, 1, 8, |i, feld| feld[0] = innen(z)[i]);
             ziel.copy_from_slice(&werte);
@@ -529,8 +541,7 @@ mod tests {
     #[test]
     fn jede_fadenzahl_gibt_dasselbe() {
         for zeilen in [0usize, 1, 2, 3, 7, 16, 33, 64, 129, 1000] {
-            let erwartet: Vec<i16> =
-                (0..zeilen).map(|i| ((i * 37) % 65536) as i16).collect();
+            let erwartet: Vec<i16> = (0..zeilen).map(|i| ((i * 37) % 65536) as i16).collect();
             for faeden in [1usize, 2, 3, 4, 8, 12, 64] {
                 let bekommen = rechnen(zeilen, faeden, |i| ((i * 37) % 65536) as i16);
                 assert_eq!(
@@ -587,13 +598,21 @@ mod tests {
     /// Ergebnisse, die kein einzelner Wert sind.
     #[test]
     fn verteilen_ist_die_schleife() {
-        let f = |i: usize| -> (Vec<i64>, u8) { ((0..i % 5).map(|j| (i * 31 + j) as i64).collect(), (i % 7) as u8) };
+        let f = |i: usize| -> (Vec<i64>, u8) {
+            (
+                (0..i % 5).map(|j| (i * 31 + j) as i64).collect(),
+                (i % 7) as u8,
+            )
+        };
         for anzahl in [0usize, 1, 2, 17, 100] {
             let erwartet: Vec<_> = (0..anzahl).map(f).collect();
             for faeden in [1usize, 2, 3, 16] {
-                assert_eq!(verteilen(anzahl, faeden, f), erwartet, "{anzahl} Indizes, {faeden} Faeden");
+                assert_eq!(
+                    verteilen(anzahl, faeden, f),
+                    erwartet,
+                    "{anzahl} Indizes, {faeden} Faeden"
+                );
             }
         }
     }
-
 }

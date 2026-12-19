@@ -110,7 +110,10 @@ pub fn ziehen(
 ) -> (usize, u64) {
     assert!(!logits.is_empty(), "ziehen: keine Logits");
     assert!(!exp_lut.is_empty(), "ziehen: keine exp-Tabelle");
-    assert!(p.kehrwert_temperatur_q8 >= 1 && p.top_k >= 1 && p.top_p_q16 >= 1, "ziehen: {p:?}");
+    assert!(
+        p.kehrwert_temperatur_q8 >= 1 && p.top_k >= 1 && p.top_p_q16 >= 1,
+        "ziehen: {p:?}"
+    );
 
     // 1. Die Kandidaten, strenge Ordnung: groesserer Logit, dann kleinerer Index.
     let ordnung = |a: &usize, b: &usize| logits[*b].cmp(&logits[*a]).then(a.cmp(b));
@@ -135,7 +138,10 @@ pub fn ziehen(
             } else {
                 crate::fixed_point::rshift_round_i64(produkt, (runter - rauf) as u8)
             };
-            usize::try_from(index).ok().and_then(|x| exp_lut.get(x)).map_or(0, |&e| i64::from(e.max(0)))
+            usize::try_from(index)
+                .ok()
+                .and_then(|x| exp_lut.get(x))
+                .map_or(0, |&e| i64::from(e.max(0)))
         })
         .collect();
 
@@ -178,11 +184,17 @@ mod tests {
     /// ganzzahlig erzeugt (exp(-i/256) ueber die Reihe waere Gleitkomma;
     /// hier genuegt die Halbierung alle 177 Schritte, also ln 2 * 256).
     fn tabelle() -> Vec<i16> {
-        (0..4096).map(|i| ((1i32 << 14) >> (i / 177)) as i16).collect()
+        (0..4096)
+            .map(|i| ((1i32 << 14) >> (i / 177)) as i16)
+            .collect()
     }
 
     fn param(t_q8: u32, k: usize, p: u32) -> Ziehparameter {
-        Ziehparameter { kehrwert_temperatur_q8: t_q8, top_k: k, top_p_q16: p }
+        Ziehparameter {
+            kehrwert_temperatur_q8: t_q8,
+            top_k: k,
+            top_p_q16: p,
+        }
     }
 
     /// ⚑ **Gleiche Saat, gleiches Token; andere Saat, anderes Token.**
@@ -190,11 +202,19 @@ mod tests {
     fn gleiche_saat_gleiches_token_andere_saat_andere_tokens() {
         let logits = vec![100, 100, 100, 100, -5000];
         let p = param(256, 20, 65536);
-        let a: Vec<usize> = (0..64).map(|s| ziehen(&logits, 6, &p, &tabelle(), 8, s).0).collect();
-        let b: Vec<usize> = (0..64).map(|s| ziehen(&logits, 6, &p, &tabelle(), 8, s).0).collect();
+        let a: Vec<usize> = (0..64)
+            .map(|s| ziehen(&logits, 6, &p, &tabelle(), 8, s).0)
+            .collect();
+        let b: Vec<usize> = (0..64)
+            .map(|s| ziehen(&logits, 6, &p, &tabelle(), 8, s).0)
+            .collect();
         assert_eq!(a, b, "bitgenau bei gleicher Saat");
         let verschieden: std::collections::BTreeSet<usize> = a.iter().copied().collect();
-        assert_eq!(verschieden.len(), 4, "vier gleich grosse Logits, alle vier gezogen: {a:?}");
+        assert_eq!(
+            verschieden.len(),
+            4,
+            "vier gleich grosse Logits, alle vier gezogen: {a:?}"
+        );
         assert!(!a.contains(&4), "der Schwanz weit unten kommt nicht dran");
     }
 
@@ -203,7 +223,11 @@ mod tests {
     fn top_k_eins_ist_argmax() {
         let logits = vec![3, 90, 90, 7];
         for s in 0..50 {
-            assert_eq!(ziehen(&logits, 6, &param(256, 1, 65536), &tabelle(), 8, s).0, 1, "Gleichstand: kleinerer Index");
+            assert_eq!(
+                ziehen(&logits, 6, &param(256, 1, 65536), &tabelle(), 8, s).0,
+                1,
+                "Gleichstand: kleinerer Index"
+            );
         }
     }
 
@@ -241,7 +265,11 @@ mod tests {
             n
         };
         let schmal = zaehlen(&param(256, 20, 32768));
-        assert_eq!(schmal[2] + schmal[3], 0, "Top-p 0,5 laesst nur die Spitze und wenig mehr: {schmal:?}");
+        assert_eq!(
+            schmal[2] + schmal[3],
+            0,
+            "Top-p 0,5 laesst nur die Spitze und wenig mehr: {schmal:?}"
+        );
         let kalt = zaehlen(&param(1024, 20, 65536)); // T = 0,25
         let warm = zaehlen(&param(128, 20, 65536)); // T = 2
         assert!(kalt[0] > warm[0], "kalt {kalt:?}, warm {warm:?}");
@@ -276,7 +304,9 @@ mod tests_alt {
             for wurf in 0..6 {
                 let mut v: Vec<i32> = (0..laenge)
                     .map(|_| {
-                        zustand = zustand.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        zustand = zustand
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
                         ((zustand >> 33) as i32) % 50
                     })
                     .collect();

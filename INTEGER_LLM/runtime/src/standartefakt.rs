@@ -118,7 +118,7 @@ pub fn stand_ins_artefakt(
         let e = g.von() + i;
         auftraege.extend(matrizen_der_ebene(m, e, stand, regel)?);
     }
-    for (name, _, _, _) in &auftraege {
+    for (name, _, _, _, _) in &auftraege {
         if manifest.get(name).is_none() {
             return Err(format!("{name} steht nicht im Manifest der Quelle"));
         }
@@ -132,8 +132,11 @@ pub fn stand_ins_artefakt(
     let mut ersetzt: Vec<String> = vec!["weights_manifest.json".into(), "theta_v.json".into()];
     let mut bericht = Artefaktbericht { matrizen: 0, uebernommen: 0, gewichtsbytes: 0, form };
 
-    for (name, master, breite, form) in &auftraege {
-        let (gewichte, shifts) = gewicht_aus_master_als(master, *breite, MASTER_FRAC, *form);
+    for (name, master, breite, form, quelle_tensor) in &auftraege {
+        let (gewichte, shifts) = match quelle_tensor {
+            Some(t) => crate::shardtraining::gewicht_wie_quelle(t, master, *breite, *form),
+            None => gewicht_aus_master_als(master, *breite, MASTER_FRAC, *form),
+        };
         let eintrag = manifest
             .get_mut(name)
             .and_then(Value::as_object_mut)
@@ -145,13 +148,17 @@ pub fn stand_ins_artefakt(
                 eintrag.get("shape").cloned().unwrap_or(Value::Null)
             ));
         }
-        for feld in ["file", "shifts_file", "betraege_file"] {
+        // ⚑ Auch das Gitter einer Vierbitquelle (2026-12-18): Schrieb der
+        //   Stand eine Vierbitmatrix als int8, blieb `gitter_file` im
+        //   Manifest stehen und die alte Gitterdatei wurde verlinkt.
+        for feld in ["file", "shifts_file", "betraege_file", "gitter_file"] {
             if let Some(alt) = eintrag.get(feld).and_then(Value::as_str) {
                 ersetzt.push(alt.to_string());
             }
         }
-        eintrag.remove("betraege_file");
-        eintrag.remove("betraege_hash");
+        for feld in ["betraege_file", "betraege_hash", "gitter_file", "gitter_hash"] {
+            eintrag.remove(feld);
+        }
 
         let sdatei = format!("{name}_shifts.bin");
         schreiben(&sdatei, &shifts)?;
@@ -186,6 +193,22 @@ pub fn stand_ins_artefakt(
                 eintrag.insert("betraege_file".into(), json!(bdatei));
                 eintrag.insert("betraege_hash".into(), json!(sha256_hex(&betraege)));
             }
+            Gewichtsform::Vierbit => {
+                // ⚑ Die Werte liegen auf dem Gitter der Quelle
+                //   (`vierbit_aus_master`); packen ist deshalb exakt, und wenn
+                //   es scheitert, ist das ein Fehler der Ableitung.
+                let gepackt = integer_llm_kernels::vierbit::packen(&gewichte, *breite)
+                    .map_err(|f| format!("{name}: {f}"))?;
+                let (cdatei, gdatei) = (format!("{name}.codes.bin"), format!("{name}.gitter.bin"));
+                schreiben(&cdatei, &gepackt.codes)?;
+                schreiben(&gdatei, &gepackt.gitter)?;
+                bericht.gewichtsbytes += (gepackt.codes.len() + gepackt.gitter.len()) as u64;
+                eintrag.insert("dtype".into(), json!(crate::loader::VIERBIT_DTYPE));
+                eintrag.insert("file".into(), json!(cdatei));
+                eintrag.insert("hash".into(), json!(sha256_hex(&gepackt.codes)));
+                eintrag.insert("gitter_file".into(), json!(gdatei));
+                eintrag.insert("gitter_hash".into(), json!(sha256_hex(&gepackt.gitter)));
+            }
         }
         bericht.matrizen += 1;
     }
@@ -217,7 +240,9 @@ pub fn stand_ins_artefakt(
 
 /// Eine Matrix, die ins Artefakt geschrieben wird: Manifestname, Master,
 /// Zeilenbreite und Form.
-type Schreibauftrag<'a> = (String, &'a [Master], usize, Gewichtsform);
+/// Dazu der Tensor der Quelle, wenn die Form ihn braucht (Vierbit: Gitter
+/// und Zeilenshifts).
+type Schreibauftrag<'a> = (String, &'a [Master], usize, Gewichtsform, Option<&'a crate::model::QTensor>);
 
 /// **Name, Master, Breite und Form jeder Matrix einer Ebene im Stand.**
 ///
@@ -231,7 +256,7 @@ type Schreibauftrag<'a> = (String, &'a [Master], usize, Gewichtsform);
 /// [`crate::shardtraining::zustandsformen`]); Router, geteilter Experte und
 /// Tor bleiben int8 wie dort.
 fn matrizen_der_ebene<'a>(
-    m: &IntegerModel,
+    m: &'a IntegerModel,
     e: usize,
     stand: &'a Ebenenstand,
     regel: Formregel,
@@ -244,7 +269,7 @@ fn matrizen_der_ebene<'a>(
             let breiten = breiten_der_ebene(m, mlp.gate_proj.shape[0]);
             let f = regel.fuer_ebene(ebene);
             for (k, teil) in MATRIXNAMEN.iter().enumerate() {
-                aus.push((n(teil), &master[k], breiten[k], f));
+                aus.push((n(teil), &master[k], breiten[k], f, None));
             }
         }
         (Ebenenstand::Gemisch { mischer, router, geteilt, experten }, Feedforward::Moe(moe)) => {
@@ -255,7 +280,7 @@ fn matrizen_der_ebene<'a>(
                         .iter()
                         .enumerate()
                     {
-                        aus.push((n(teil), &a[k], tensoren[k].cols(), regel.fuer(tensoren[k])));
+                        aus.push((n(teil), &a[k], tensoren[k].cols(), regel.fuer(tensoren[k]), Some(tensoren[k])));
                     }
                 }
                 (Mischerstand::Zustand(z), Mischer::Zustand(zs)) => {
@@ -272,12 +297,12 @@ fn matrizen_der_ebene<'a>(
                     .iter()
                     .enumerate()
                     {
-                        aus.push((n(teil), &z[k], tensoren[k].cols(), formen[k]));
+                        aus.push((n(teil), &z[k], tensoren[k].cols(), formen[k], Some(tensoren[k])));
                     }
                 }
                 _ => return Err(format!("Ebene {e}: der Mischer im Stand passt nicht zum Modell")),
             }
-            aus.push((n("mlp_gate_weight"), router, moe.router.cols(), Gewichtsform::Int8));
+            aus.push((n("mlp_gate_weight"), router, moe.router.cols(), Gewichtsform::Int8, None));
             if let (Some(g), Some(ge)) = (geteilt, moe.geteilter_experte.as_ref()) {
                 let teile = [
                     ("mlp_shared_expert_gate_proj_weight", ge.mlp.gate_proj.cols()),
@@ -286,7 +311,7 @@ fn matrizen_der_ebene<'a>(
                     ("mlp_shared_expert_gate_weight", ge.tor.cols()),
                 ];
                 for (k, (teil, breite)) in teile.iter().enumerate() {
-                    aus.push((n(teil), &g[k], *breite, Gewichtsform::Int8));
+                    aus.push((n(teil), &g[k], *breite, Gewichtsform::Int8, None));
                 }
             }
             for (nr, drei) in experten {
@@ -296,7 +321,7 @@ fn matrizen_der_ebene<'a>(
                     .ok_or_else(|| format!("Ebene {e}: Experte {nr} gibt es im Modell nicht"))?;
                 let tensoren = [&ex.gate_proj, &ex.up_proj, &ex.down_proj];
                 for (k, teil) in ["gate_proj_weight", "up_proj_weight", "down_proj_weight"].iter().enumerate() {
-                    aus.push((n(&format!("mlp_experts_{nr}_{teil}")), &drei[k], tensoren[k].cols(), regel.fuer(tensoren[k])));
+                    aus.push((n(&format!("mlp_experts_{nr}_{teil}")), &drei[k], tensoren[k].cols(), regel.fuer(tensoren[k]), Some(tensoren[k])));
                 }
             }
         }

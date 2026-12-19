@@ -100,13 +100,26 @@ impl<'a> Eingabe<'a> {
         }
         let hoch = x.iter().map(|&v| (v >> 8) as i8).collect();
         let tief = x.iter().map(|&v| (v & 0xFF) as u8).collect();
-        let summen = x.chunks(GRUPPE).map(|g| g.iter().map(|&v| i64::from(v)).sum()).collect();
-        Eingabe { x, hoch, tief, summen }
+        let summen = x
+            .chunks(GRUPPE)
+            .map(|g| g.iter().map(|&v| i64::from(v)).sum())
+            .collect();
+        Eingabe {
+            x,
+            hoch,
+            tief,
+            summen,
+        }
     }
 
     /// Ohne Vorbereitung, fuer eine int8-Matrix, die nur `x` liest.
     pub fn roh(x: &'a [i16]) -> Self {
-        Eingabe { x, hoch: Vec::new(), tief: Vec::new(), summen: Vec::new() }
+        Eingabe {
+            x,
+            hoch: Vec::new(),
+            tief: Vec::new(),
+            summen: Vec::new(),
+        }
     }
 
     pub fn x(&self) -> &'a [i16] {
@@ -156,9 +169,16 @@ impl<'a> Ternaermatrix<'a> {
     /// Prueft die Laengen gegen die Form. ⚑ **Hier und nur hier**: Die
     /// vektorisierte Fassung liest ohne Grenzpruefung und verlaesst sich
     /// darauf.
-    pub fn neu(muster: &'a [u8], betraege: &'a [i16], zeilen: usize, spalten: usize) -> Result<Self, String> {
+    pub fn neu(
+        muster: &'a [u8],
+        betraege: &'a [i16],
+        zeilen: usize,
+        spalten: usize,
+    ) -> Result<Self, String> {
         if spalten == 0 || !spalten.is_multiple_of(GRUPPE) {
-            return Err(format!("ternaere Matrix: {spalten} Spalten sind kein Vielfaches von {GRUPPE}"));
+            return Err(format!(
+                "ternaere Matrix: {spalten} Spalten sind kein Vielfaches von {GRUPPE}"
+            ));
         }
         let gruppen = zeilen
             .checked_mul(spalten / GRUPPE)
@@ -176,7 +196,11 @@ impl<'a> Ternaermatrix<'a> {
                 gruppen * BYTES_JE_GRUPPE
             ));
         }
-        Ok(Ternaermatrix { muster, betraege, spalten })
+        Ok(Ternaermatrix {
+            muster,
+            betraege,
+            spalten,
+        })
     }
 
     pub fn zeilen(&self) -> usize {
@@ -236,7 +260,13 @@ impl<'a> Ternaermatrix<'a> {
     /// ⚠️ Wie dort: jede Eingabe mindestens eine Zeile lang, sonst Panik.
     #[inline]
     pub fn zeile_mal_viele(&self, z: usize, e: &[Eingabe<'_>], aus: &mut [i64]) {
-        assert_eq!(e.len(), aus.len(), "ternaere Zeile: {} Eingaben, {} Ausgaben", e.len(), aus.len());
+        assert_eq!(
+            e.len(),
+            aus.len(),
+            "ternaere Zeile: {} Eingaben, {} Ausgaben",
+            e.len(),
+            aus.len()
+        );
         let n = self.spalten;
         let g = n / GRUPPE;
         for ein in e {
@@ -331,7 +361,13 @@ pub(crate) mod neon {
     /// `hoch.len() == tief.len() == betraege.len() * 128` und
     /// `summen.len() == betraege.len()` zu.
     #[inline]
-    pub unsafe fn zeile(muster: &[u8], betraege: &[i16], hoch: &[i8], tief: &[u8], summen: &[i64]) -> i64 {
+    pub unsafe fn zeile(
+        muster: &[u8],
+        betraege: &[i16],
+        hoch: &[i8],
+        tief: &[u8],
+        summen: &[i64],
+    ) -> i64 {
         let drei = vdupq_n_u8(3);
         let mut gesamt: i64 = 0;
         for (g, &betrag) in betraege.iter().enumerate() {
@@ -384,7 +420,13 @@ pub(crate) mod neon {
     ///
     /// Wie [`zeile`], und die Maschine muss `dotprod` haben.
     #[target_feature(enable = "dotprod")]
-    pub unsafe fn zeile_dot(muster: &[u8], betraege: &[i16], hoch: &[i8], tief: &[u8], summen: &[i64]) -> i64 {
+    pub unsafe fn zeile_dot(
+        muster: &[u8],
+        betraege: &[i16],
+        hoch: &[i8],
+        tief: &[u8],
+        summen: &[i64],
+    ) -> i64 {
         let drei = vdupq_n_u8(3);
         let mut gesamt: i64 = 0;
         for (g, &betrag) in betraege.iter().enumerate() {
@@ -418,7 +460,8 @@ pub(crate) mod neon {
                     }
                 }
             }
-            gesamt += (gruppensumme(sh0, sh1, st0, st1) - *summen.get_unchecked(g)) * i64::from(betrag);
+            gesamt +=
+                (gruppensumme(sh0, sh1, st0, st1) - *summen.get_unchecked(g)) * i64::from(betrag);
         }
         gesamt
     }
@@ -433,7 +476,12 @@ pub(crate) mod neon {
     /// `256 * s_hoch + s_tief`, nur anders geklammert.
     #[inline]
     #[target_feature(enable = "dotprod")]
-    unsafe fn gruppensumme(sh0: int32x4_t, sh1: int32x4_t, st0: uint32x4_t, st1: uint32x4_t) -> i64 {
+    unsafe fn gruppensumme(
+        sh0: int32x4_t,
+        sh1: int32x4_t,
+        st0: uint32x4_t,
+        st1: uint32x4_t,
+    ) -> i64 {
         let hoch = vshlq_n_s32::<8>(vaddq_s32(sh0, sh1));
         let tief = vreinterpretq_s32_u32(vaddq_u32(st0, st1));
         i64::from(vaddvq_s32(vaddq_s32(hoch, tief)))
@@ -452,7 +500,12 @@ pub(crate) mod neon {
     ///
     /// Wie [`zeile_dot`], fuer jede Eingabe; `aus.len() == eingaben.len()`.
     #[target_feature(enable = "dotprod")]
-    pub unsafe fn zeile_dot_viele(muster: &[u8], betraege: &[i16], eingaben: &[super::Eingabe<'_>], aus: &mut [i64]) {
+    pub unsafe fn zeile_dot_viele(
+        muster: &[u8],
+        betraege: &[i16],
+        eingaben: &[super::Eingabe<'_>],
+        aus: &mut [i64],
+    ) {
         let drei = vdupq_n_u8(3);
         for a in aus.iter_mut() {
             *a = 0;
@@ -530,7 +583,6 @@ pub(crate) mod neon {
     pub fn mit_dot() -> bool {
         std::arch::is_aarch64_feature_detected!("dotprod")
     }
-
 }
 
 /// Ergebnis von [`packen`].
@@ -550,10 +602,15 @@ pub struct Gepackt {
 /// Nullen bekommt den Betrag null.
 pub fn packen<T: Copy + Into<i32>>(werte: &[T], spalten: usize) -> Result<Gepackt, String> {
     if spalten == 0 || !spalten.is_multiple_of(GRUPPE) {
-        return Err(format!("packen: {spalten} Spalten sind kein Vielfaches von {GRUPPE}"));
+        return Err(format!(
+            "packen: {spalten} Spalten sind kein Vielfaches von {GRUPPE}"
+        ));
     }
     if !werte.len().is_multiple_of(spalten) {
-        return Err(format!("packen: {} Werte sind keine ganzen Zeilen zu {spalten}", werte.len()));
+        return Err(format!(
+            "packen: {} Werte sind keine ganzen Zeilen zu {spalten}",
+            werte.len()
+        ));
     }
     let je_zeile = spalten / GRUPPE;
     let gruppen = werte.len() / GRUPPE;
@@ -637,7 +694,10 @@ mod tests {
     }
 
     fn aktivierung(n: usize, saat: u64) -> Vec<i16> {
-        zufall(n, saat).into_iter().map(|v| v as u16 as i16).collect()
+        zufall(n, saat)
+            .into_iter()
+            .map(|v| v as u16 as i16)
+            .collect()
     }
 
     /// **Gepackt ist dieselbe Zahl wie int8, auf jedem Weg.** Mit den
@@ -716,7 +776,9 @@ mod tests {
         let fehler = packen(&w, 256).unwrap_err();
         assert!(fehler.contains("Zeile 1, Gruppe 1"), "{fehler}");
         let breit = vec![i16::MIN; 128];
-        assert!(packen(&breit, 128).unwrap_err().contains("passt nicht in i16"));
+        assert!(packen(&breit, 128)
+            .unwrap_err()
+            .contains("passt nicht in i16"));
         assert!(packen(&[1i8; 100], 100).is_err());
     }
 
@@ -730,7 +792,9 @@ mod tests {
         let w = ternaere_matrix(zeilen, spalten, 17, &[2, 50, 127]);
         let w8: Vec<i8> = w.iter().map(|&v| v as i8).collect();
         let p = packen(&w8, spalten).unwrap();
-        let t: Gewichtsmatrix<'_> = Ternaermatrix::neu(&p.muster, &p.betraege, zeilen, spalten).unwrap().into();
+        let t: Gewichtsmatrix<'_> = Ternaermatrix::neu(&p.muster, &p.betraege, zeilen, spalten)
+            .unwrap()
+            .into();
         let shifts: Vec<u8> = (0..zeilen).map(|z| 6 + (z % 3) as u8).collect();
         let je_kanal: Vec<u8> = (0..zeilen).map(|z| 4 + (z % 5) as u8).collect();
         let eingaben: Vec<Vec<i16>> = (0..11).map(|i| aktivierung(spalten, 40 + i)).collect();
@@ -738,7 +802,11 @@ mod tests {
 
         for x in &eingaben {
             let soll = linear_w8a16(x, &w8, spalten, &shifts, 3, 5);
-            assert!(soll.iter().any(|&v| v != 0 && v != i16::MAX && v != i16::MIN), "nur Nullen oder Saettigung");
+            assert!(
+                soll.iter()
+                    .any(|&v| v != 0 && v != i16::MAX && v != i16::MIN),
+                "nur Nullen oder Saettigung"
+            );
             assert_eq!(linear_matrix(x, t, spalten, &shifts, 3, 5), soll);
             assert_eq!(
                 linear_matrix_pc(x, t, spalten, &shifts, 3, &je_kanal),
@@ -753,19 +821,47 @@ mod tests {
             linear_matrix_pc_stapel(&scheiben, t, spalten, &shifts, 3, &je_kanal),
             linear_w8a16_pc_stapel(&scheiben, &w8, spalten, &shifts, 3, &je_kanal)
         );
-        fn teil<'a>(w: Gewichtsmatrix<'a>, x: &'a [i16], shifts: &'a [u8], aus: Ausgangsskala<'a>) -> Buendelteil<'a> {
-            Buendelteil { w, x, in_features: x.len(), w_shifts: shifts, act_frac_bits: 3, aus, karte: None }
+        fn teil<'a>(
+            w: Gewichtsmatrix<'a>,
+            x: &'a [i16],
+            shifts: &'a [u8],
+            aus: Ausgangsskala<'a>,
+        ) -> Buendelteil<'a> {
+            Buendelteil {
+                w,
+                x,
+                in_features: x.len(),
+                w_shifts: shifts,
+                act_frac_bits: 3,
+                aus,
+                karte: None,
+            }
         }
         let int8 = Gewichtsmatrix::Int8(&w8);
         let gemischt = linear_w8a16_buendel(&[
             teil(t, &eingaben[0], &shifts, Ausgangsskala::Eine(5)),
-            teil(int8, &eingaben[1], &shifts, Ausgangsskala::JeZeile(&je_kanal)),
+            teil(
+                int8,
+                &eingaben[1],
+                &shifts,
+                Ausgangsskala::JeZeile(&je_kanal),
+            ),
             teil(t, &eingaben[2], &shifts, Ausgangsskala::JeZeile(&je_kanal)),
         ]);
         let nur_int8 = linear_w8a16_buendel(&[
             teil(int8, &eingaben[0], &shifts, Ausgangsskala::Eine(5)),
-            teil(int8, &eingaben[1], &shifts, Ausgangsskala::JeZeile(&je_kanal)),
-            teil(int8, &eingaben[2], &shifts, Ausgangsskala::JeZeile(&je_kanal)),
+            teil(
+                int8,
+                &eingaben[1],
+                &shifts,
+                Ausgangsskala::JeZeile(&je_kanal),
+            ),
+            teil(
+                int8,
+                &eingaben[2],
+                &shifts,
+                Ausgangsskala::JeZeile(&je_kanal),
+            ),
         ]);
         assert_eq!(gemischt, nur_int8);
     }
@@ -793,12 +889,23 @@ mod tests {
             let m = &p.muster[z * g * BYTES_JE_GRUPPE..(z + 1) * g * BYTES_JE_GRUPPE];
             let b = &p.betraege[z * g..(z + 1) * g];
             let soll = zeile_skalar(m, b, &x);
-            assert_eq!(unsafe { neon::zeile(m, b, &e.hoch, &e.tief, &e.summen) }, soll, "vmlal, Zeile {z}");
+            assert_eq!(
+                unsafe { neon::zeile(m, b, &e.hoch, &e.tief, &e.summen) },
+                soll,
+                "vmlal, Zeile {z}"
+            );
             if neon::mit_dot() {
-                assert_eq!(unsafe { neon::zeile_dot(m, b, &e.hoch, &e.tief, &e.summen) }, soll, "sdot, Zeile {z}");
+                assert_eq!(
+                    unsafe { neon::zeile_dot(m, b, &e.hoch, &e.tief, &e.summen) },
+                    soll,
+                    "sdot, Zeile {z}"
+                );
             }
         }
-        assert!(neon::mit_dot() || !cfg!(target_os = "macos"), "jeder Apple-Prozessor hat dotprod");
+        assert!(
+            neon::mit_dot() || !cfg!(target_os = "macos"),
+            "jeder Apple-Prozessor hat dotprod"
+        );
     }
 
     /// **Die gemeinsame Fassung ist die einzelne**: eine Zeile mal vielen
@@ -885,7 +992,11 @@ mod tests {
         let p = packen(&w, GRUPPE).unwrap();
         assert_eq!(p.muster[1], 0b0101_1001);
         assert_eq!(p.muster[31], 0b0001_0101);
-        assert!(p.muster.iter().enumerate().all(|(i, &b)| i == 1 || i == 31 || b == 0b0101_0101));
+        assert!(p
+            .muster
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| i == 1 || i == 31 || b == 0b0101_0101));
         assert_eq!(p.betraege, vec![5]);
     }
 

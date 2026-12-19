@@ -14,7 +14,12 @@ use crate::fixed_point::{clamp_i16, rshift_round};
 /// Paar j ist (vec[j], vec[j+half]), half = head_dim/2. `cos_row`/`sin_row`
 /// sind die cos/sin-Werte der aktuellen Position (Länge half), jedes Paar
 /// nutzt seinen eigenen Winkel. cos/sin tragen `frac_bits`.
-pub fn rotate_half_split_i16(vec: &[i16], cos_row: &[i16], sin_row: &[i16], frac_bits: u8) -> Vec<i16> {
+pub fn rotate_half_split_i16(
+    vec: &[i16],
+    cos_row: &[i16],
+    sin_row: &[i16],
+    frac_bits: u8,
+) -> Vec<i16> {
     // ⚑ **Die Tabellenbreite IST die Drehbreite**, und deshalb braucht
     // diese Funktion keinen zusaetzlichen Parameter. Bei voller Drehung
     // ist `cos_row.len() * 2 == vec.len()`, bei einer Teildrehung
@@ -27,7 +32,11 @@ pub fn rotate_half_split_i16(vec: &[i16], cos_row: &[i16], sin_row: &[i16], frac
     // wird deshalb mit `rotary_dim` erzeugt, und diese Funktion
     // uebernimmt ihre Breite, statt eine eigene anzunehmen.
     let half = cos_row.len();
-    assert_eq!(sin_row.len(), half, "rope: cos_row und sin_row verschieden lang");
+    assert_eq!(
+        sin_row.len(),
+        half,
+        "rope: cos_row und sin_row verschieden lang"
+    );
     assert!(
         2 * half <= vec.len(),
         "rope: die Tabelle ist breiter als der Kopfvektor ({} gegen {})",
@@ -179,4 +188,3 @@ mod tests {
         assert_eq!(k_out[0], vec![50, 60, 70, 80]);
     }
 }
-

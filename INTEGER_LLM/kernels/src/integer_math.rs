@@ -37,7 +37,7 @@
 //! `lut_lookup` dagegen ist **nicht** tot: `mlp.rs`, `backward.rs` und
 //! `layer_probe` rufen es, jeweils mit `shift = 0`.
 
-use crate::fixed_point::{clamp_i16, rescale_i64, rshift_round_i64, rshift_round_i128};
+use crate::fixed_point::{clamp_i16, rescale_i64, rshift_round_i128, rshift_round_i64};
 
 /// Integer-Quadratwurzel via binaerer Suche.
 /// Berechnet floor(sqrt(x * 2^frac_bits)) rein integer.
@@ -73,7 +73,9 @@ pub fn sqrt_q(x: i32, frac_bits: u8) -> i32 {
         x,
         frac_bits
     );
-    if x <= 0 { return 0; }
+    if x <= 0 {
+        return 0;
+    }
     let target = (x as i64) << (frac_bits as u32);
 
     let mut lo = 0i64;
@@ -148,7 +150,11 @@ pub fn rsqrt_q(x: i32, frac_bits: u8) -> i32 {
 /// Wertes vom anderen Ende.
 #[inline(always)]
 pub fn lut_lookup(x: i16, lut: &[i16], shift: u8, offset: i16) -> i16 {
-    debug_assert!(shift <= 15, "lut_lookup: shift {} ueber der Grenze 15 (Fund 75)", shift);
+    debug_assert!(
+        shift <= 15,
+        "lut_lookup: shift {} ueber der Grenze 15 (Fund 75)",
+        shift
+    );
     debug_assert!(
         !lut.is_empty() && lut.len() <= i16::MAX as usize,
         "lut_lookup: Tabellenlaenge {} ausserhalb 1..=32767 (Fund 75)",
@@ -395,7 +401,13 @@ pub fn silu_zerlegt(
     // Abschneiden drehte das Vorzeichen und damit die Richtung des Tores.
     let arg = rescale_i64(x, x_frac, sigmoid_ein_frac)
         .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-    let s = sigmoid_nachschlagen(arg, sigmoid_lut, versatz, sigmoid_ein_frac, sigmoid_aus_frac);
+    let s = sigmoid_nachschlagen(
+        arg,
+        sigmoid_lut,
+        versatz,
+        sigmoid_ein_frac,
+        sigmoid_aus_frac,
+    );
     // `x` traegt `x_frac`, `s` traegt `sigmoid_aus_frac`; das Produkt
     // traegt die Summe und muss auf `aus_frac`.
     let schiebung = i32::from(x_frac) + i32::from(sigmoid_aus_frac) - i32::from(aus_frac);
@@ -414,7 +426,11 @@ pub fn softplus_nachschlagen(x: i32, rest: &[i32], in_frac: u8, out_frac: u8) ->
         "softplus: der grobe Teil wird nach links geschoben, out_frac muss reichen"
     );
     let betrag = x.unsigned_abs() as usize;
-    let feiner = if betrag < rest.len() { i64::from(rest[betrag]) } else { 0 };
+    let feiner = if betrag < rest.len() {
+        i64::from(rest[betrag])
+    } else {
+        0
+    };
     let grober = i64::from(x.max(0)) << (out_frac - in_frac);
     grober + feiner
 }
@@ -489,7 +505,14 @@ pub fn tor_anwenden(
 
 /// **Der Faktor `sigmoid(g)` eines Torwertes**, auf `aus_frac`.
 #[inline]
-pub fn torfaktor(g: i16, tor_frac: u8, sigmoid_lut: &[i16], versatz: i16, ein_frac: u8, aus_frac: u8) -> i64 {
+pub fn torfaktor(
+    g: i16,
+    tor_frac: u8,
+    sigmoid_lut: &[i16],
+    versatz: i16,
+    ein_frac: u8,
+    aus_frac: u8,
+) -> i64 {
     let dom = crate::fixed_point::rescale(i32::from(g), tor_frac, ein_frac);
     sigmoid_nachschlagen(dom, sigmoid_lut, versatz, ein_frac, aus_frac)
 }
@@ -518,7 +541,9 @@ mod tests {
             .map(|i| {
                 let x = (i as f64 - versatz as f64) / (1u32 << ein_frac) as f64;
                 let y = 1.0 / (1.0 + (-x).exp());
-                (y * (1u32 << aus_frac) as f64).round().clamp(-32768.0, 32767.0) as i16
+                (y * (1u32 << aus_frac) as f64)
+                    .round()
+                    .clamp(-32768.0, 32767.0) as i16
             })
             .collect()
     }
@@ -542,7 +567,10 @@ mod tests {
         let ist = silu_zerlegt(x, x_frac, &lut, 8192, 9, 14, aus_frac);
         let soll = 0.007_f64 / (1.0 + (-0.007_f64).exp()) * (1u32 << aus_frac) as f64;
 
-        assert!(ist != 0, "die Zerlegung darf einen kleinen Wert nicht ausloeschen");
+        assert!(
+            ist != 0,
+            "die Zerlegung darf einen kleinen Wert nicht ausloeschen"
+        );
         assert!(
             (ist as f64 - soll).abs() <= 1.0,
             "silu_zerlegt({x}) = {ist}, erwartet rund {soll:.2}"
@@ -551,7 +579,10 @@ mod tests {
         // Und die Gegenrichtung: ueber ein Raster von 1/64 nachgeschlagen
         // waere derselbe Eingang exakt null gewesen.
         let auf_raster = rshift_round_i64(x, x_frac - 6);
-        assert_eq!(auf_raster, 0, "die Vorbedingung dieser Probe stimmt nicht mehr");
+        assert_eq!(
+            auf_raster, 0,
+            "die Vorbedingung dieser Probe stimmt nicht mehr"
+        );
     }
 
     /// **Die Zerlegung trifft SiLU auch dort, wo die Werte gross sind.**
@@ -584,8 +615,14 @@ mod tests {
         assert_eq!(sigmoid_nachschlagen(2, &lut, offset, 6, out_frac), 50);
         assert_eq!(sigmoid_nachschlagen(-2, &lut, offset, 6, out_frac), 10);
         // Darueber: eins, also 1 << out_frac.
-        assert_eq!(sigmoid_nachschlagen(3, &lut, offset, 6, out_frac), 1 << out_frac);
-        assert_eq!(sigmoid_nachschlagen(10_000, &lut, offset, 6, out_frac), 1 << out_frac);
+        assert_eq!(
+            sigmoid_nachschlagen(3, &lut, offset, 6, out_frac),
+            1 << out_frac
+        );
+        assert_eq!(
+            sigmoid_nachschlagen(10_000, &lut, offset, 6, out_frac),
+            1 << out_frac
+        );
         // Darunter: null.
         assert_eq!(sigmoid_nachschlagen(-3, &lut, offset, 6, out_frac), 0);
         assert_eq!(sigmoid_nachschlagen(-10_000, &lut, offset, 6, out_frac), 0);
@@ -653,7 +690,11 @@ mod tests {
     fn der_zerfall_ist_multiplikativ() {
         let (df, rf, af) = (30u32, 8u32, 28u32);
         let tab = zerfallstabelle(rf, af, 64);
-        for &(a, b) in &[(1i64 << 20, 1i64 << 22), (1 << 25, 1 << 24), (3 << 26, 1 << 20)] {
+        for &(a, b) in &[
+            (1i64 << 20, 1i64 << 22),
+            (1 << 25, 1 << 24),
+            (3 << 26, 1 << 20),
+        ] {
             let ganz = zerfall_nachschlagen(a + b, &tab, df, rf, af);
             // ⚑ Die Klammern sind nicht kosmetisch: `*` bindet
             //   staerker als `>>`, und wer das beim Lesen andersherum
@@ -788,7 +829,9 @@ mod tests {
                 assert!(
                     (s + 1) * (s + 1) > n,
                     "(s+1)^2 <= n bei x={} frac={} s={}",
-                    x, frac, s
+                    x,
+                    frac,
+                    s
                 );
             }
         }
@@ -912,7 +955,10 @@ mod tests {
         let lut = rampe(512, 256, 6, 8);
         let oben = 511 - 256;
         assert_eq!(silu_nachschlagen(oben, &lut, 256, 6, 8), (oben as i64) << 2);
-        assert_eq!(silu_nachschlagen(oben + 1, &lut, 256, 6, 8), ((oben + 1) as i64) << 2);
+        assert_eq!(
+            silu_nachschlagen(oben + 1, &lut, 256, 6, 8),
+            ((oben + 1) as i64) << 2
+        );
         assert_eq!(
             silu_nachschlagen(oben + 1, &lut, 256, 6, 8) - silu_nachschlagen(oben, &lut, 256, 6, 8),
             1 << 2,
@@ -920,7 +966,10 @@ mod tests {
         );
         // Der Bergauflauf aus Fund 349 und ein Wert weit jenseits von i16.
         assert_eq!(silu_nachschlagen(25_412, &lut, 256, 6, 8), 25_412i64 << 2);
-        assert_eq!(silu_nachschlagen(1 << 20, &lut, 256, 6, 8), (1i64 << 20) << 2);
+        assert_eq!(
+            silu_nachschlagen(1 << 20, &lut, 256, 6, 8),
+            (1i64 << 20) << 2
+        );
     }
 
     #[test]
@@ -939,7 +988,10 @@ mod tests {
         lut[300] = 7;
         assert_eq!(silu_nachschlagen(300 - 256, &lut, 256, 6, 8), 7);
         for x in [-256, -1, 0, 1, 100, 255] {
-            assert_eq!(silu_nachschlagen(x, &lut, 256, 6, 8), i64::from(lut[(x + 256) as usize]));
+            assert_eq!(
+                silu_nachschlagen(x, &lut, 256, 6, 8),
+                i64::from(lut[(x + 256) as usize])
+            );
         }
     }
 
@@ -956,7 +1008,10 @@ mod tests {
     /// letzte Sicherung: unter null der erste, ueber die Laenge der letzte
     /// Eintrag, auch fuer einen Index, der in `i16` ueberliefe (Fund 348).
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "im Pruefprofil meldet sich die Zusicherung vorher")]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "im Pruefprofil meldet sich die Zusicherung vorher"
+    )]
     fn lut_lookup_klemmt_ohne_zusicherung_an_den_rand() {
         let lut: Vec<i16> = (0..16).collect();
         assert_eq!(lut_lookup(-5, &lut, 0, 0), 0);

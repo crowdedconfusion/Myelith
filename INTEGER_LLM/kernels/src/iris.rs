@@ -91,12 +91,35 @@ pub fn layernorm_i16(
 ) -> Vec<i16> {
     let n = x.len();
     assert!(n > 0, "layernorm_i16: leerer Eingang");
-    assert_eq!(n, x_shifts.len(), "layernorm_i16: ein Eingangs-Shift je Kanal");
-    assert_eq!(n, gamma.len(), "layernorm_i16: x und gamma muessen gleich lang sein");
-    assert_eq!(n, gamma_shifts.len(), "layernorm_i16: ein Gamma-Shift je Element");
-    assert_eq!(n, beta.len(), "layernorm_i16: x und beta muessen gleich lang sein");
-    assert_eq!(n, beta_shifts.len(), "layernorm_i16: ein Beta-Shift je Element");
-    assert!(lut_input_shift.is_multiple_of(2), "layernorm_i16: lut_input_shift muss gerade sein");
+    assert_eq!(
+        n,
+        x_shifts.len(),
+        "layernorm_i16: ein Eingangs-Shift je Kanal"
+    );
+    assert_eq!(
+        n,
+        gamma.len(),
+        "layernorm_i16: x und gamma muessen gleich lang sein"
+    );
+    assert_eq!(
+        n,
+        gamma_shifts.len(),
+        "layernorm_i16: ein Gamma-Shift je Element"
+    );
+    assert_eq!(
+        n,
+        beta.len(),
+        "layernorm_i16: x und beta muessen gleich lang sein"
+    );
+    assert_eq!(
+        n,
+        beta_shifts.len(),
+        "layernorm_i16: ein Beta-Shift je Element"
+    );
+    assert!(
+        lut_input_shift.is_multiple_of(2),
+        "layernorm_i16: lut_input_shift muss gerade sein"
+    );
 
     let ref_shift = *x_shifts.iter().max().expect("nicht leer");
     let a: Vec<i64> = x
@@ -121,7 +144,11 @@ pub fn layernorm_i16(
         return beta
             .iter()
             .zip(beta_shifts)
-            .map(|(&b, &bs)| clamp_i16(verschieben(i128::from(b), i32::from(bs) - i32::from(out_frac_bits)) as i32))
+            .map(|(&b, &bs)| {
+                clamp_i16(
+                    verschieben(i128::from(b), i32::from(bs) - i32::from(out_frac_bits)) as i32,
+                )
+            })
             .collect();
     }
 
@@ -169,7 +196,10 @@ pub fn layernorm_i16(
 /// Rand geklemmt und traegt Gewicht null, wie bei der Vorlage. Bei `n = 1`
 /// liegt die Quelle bei null.
 pub fn achsengewichte(i: usize, n: usize, seite: usize) -> [(usize, i32); 2] {
-    assert!(i < n && seite > 0, "achsengewichte: Stelle {i} ausserhalb von {n}");
+    assert!(
+        i < n && seite > 0,
+        "achsengewichte: Stelle {i} ausserhalb von {n}"
+    );
     let d = n.saturating_sub(1).max(1) as u64;
     let p = (i * (seite - 1)) as u64;
     let unten = (p / d) as usize;
@@ -228,9 +258,21 @@ pub fn positions_einbettung(
     out_frac: &[u8],
 ) -> Vec<i16> {
     let stellen = seite * seite;
-    assert_eq!(tabelle.len(), stellen * breite, "positions_einbettung: Tabellenform");
-    assert_eq!(kanal_shifts.len(), breite, "positions_einbettung: eine Skala je Kanal");
-    assert_eq!(out_frac.len(), breite, "positions_einbettung: eine Ausgangsskala je Kanal");
+    assert_eq!(
+        tabelle.len(),
+        stellen * breite,
+        "positions_einbettung: Tabellenform"
+    );
+    assert_eq!(
+        kanal_shifts.len(),
+        breite,
+        "positions_einbettung: eine Skala je Kanal"
+    );
+    assert_eq!(
+        out_frac.len(),
+        breite,
+        "positions_einbettung: eine Ausgangsskala je Kanal"
+    );
     let ah = achsengewichte(zeile, gh, seite);
     let aw = achsengewichte(spalte, gw, seite);
     let mut stuetzen = [(0usize, 0i128); 4];
@@ -242,7 +284,10 @@ pub fn positions_einbettung(
     (0..breite)
         .map(|k| {
             let zeile = &tabelle[k * stellen..(k + 1) * stellen];
-            let summe: i128 = stuetzen.iter().map(|&(z, w)| i128::from(zeile[z]) * w).sum();
+            let summe: i128 = stuetzen
+                .iter()
+                .map(|&(z, w)| i128::from(zeile[z]) * w)
+                .sum();
             let skala = i32::from(kanal_shifts[k]) + 2 * ACHSE_Q as i32;
             let y = verschieben(summe, skala - i32::from(out_frac[k]));
             clamp_i16(y.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32)
@@ -280,14 +325,24 @@ pub fn achtsamkeit_spaet_normiert(
     lut_shift: u8,
 ) -> Vec<i16> {
     let breite = q.len();
-    assert!(breite > 0 && k.len().is_multiple_of(breite), "achtsamkeit_spaet_normiert: k passt nicht zu q");
+    assert!(
+        breite > 0 && k.len().is_multiple_of(breite),
+        "achtsamkeit_spaet_normiert: k passt nicht zu q"
+    );
     let n = k.len() / breite;
-    assert!(n > 0 && v.len().is_multiple_of(n), "achtsamkeit_spaet_normiert: k und v ungleich lang");
+    assert!(
+        n > 0 && v.len().is_multiple_of(n),
+        "achtsamkeit_spaet_normiert: k und v ungleich lang"
+    );
     let v_breite = v.len() / n;
     let scores: Vec<i32> = k
         .chunks_exact(breite)
         .map(|kj| {
-            let d: i64 = q.iter().zip(kj).map(|(&a, &b)| i64::from(a) * i64::from(b)).sum();
+            let d: i64 = q
+                .iter()
+                .zip(kj)
+                .map(|(&a, &b)| i64::from(a) * i64::from(b))
+                .sum();
             crate::fixed_point::rshift_round_i64(d * score_mult, score_shift) as i32
         })
         .collect();
@@ -295,7 +350,14 @@ pub fn achtsamkeit_spaet_normiert(
     let eins = i32::from(exp_lut[0]);
     let e: Vec<i64> = scores
         .iter()
-        .map(|&s| i64::from(crate::softmax::exp_lut_lookup(groesster.saturating_sub(s), exp_lut, lut_shift, eins)))
+        .map(|&s| {
+            i64::from(crate::softmax::exp_lut_lookup(
+                groesster.saturating_sub(s),
+                exp_lut,
+                lut_shift,
+                eins,
+            ))
+        })
         .collect();
     let summe: i64 = e.iter().sum();
     debug_assert!(summe > 0, "der groesste Score traegt immer die volle Eins");
@@ -307,7 +369,9 @@ pub fn achtsamkeit_spaet_normiert(
             }
         }
     }
-    acc.into_iter().map(|a| crate::fixed_point::clamp_i16_from_i64(teilen_gerade(a, summe))).collect()
+    acc.into_iter()
+        .map(|a| crate::fixed_point::clamp_i16_from_i64(teilen_gerade(a, summe)))
+        .collect()
 }
 
 /// `a / b` gerundet zur naechsten geraden Zahl, `b > 0`.
@@ -384,11 +448,17 @@ mod tests {
         let n = x.len() as f64;
         let m = x.iter().sum::<f64>() / n;
         let v = x.iter().map(|a| (a - m) * (a - m)).sum::<f64>() / n;
-        x.iter().zip(g).zip(b).map(|((a, gi), bi)| (a - m) / (v + eps).sqrt() * gi + bi).collect()
+        x.iter()
+            .zip(g)
+            .zip(b)
+            .map(|((a, gi), bi)| (a - m) / (v + eps).sqrt() * gi + bi)
+            .collect()
     }
 
     fn real(v: &[i16], frac: u8) -> Vec<f64> {
-        v.iter().map(|&a| a as f64 / (1u64 << frac) as f64).collect()
+        v.iter()
+            .map(|&a| a as f64 / (1u64 << frac) as f64)
+            .collect()
     }
 
     /// Prueft gegen f64 mit einer Tabelle, deren Eintraege der RMSNorm-Probe
@@ -401,14 +471,34 @@ mod tests {
         let beta: Vec<i16> = zufall(n, 5, 3000).into_iter().map(|v| v as i16).collect();
         let beta_shifts = vec![10u8; n];
         let out = layernorm_i16(
-            x, x_shifts, &gamma, &gamma_shifts, &beta, &beta_shifts, &lut, 8, 8, inv_n_q20(n), 1_099_512, 10,
+            x,
+            x_shifts,
+            &gamma,
+            &gamma_shifts,
+            &beta,
+            &beta_shifts,
+            &lut,
+            8,
+            8,
+            inv_n_q20(n),
+            1_099_512,
+            10,
         );
-        let xr: Vec<f64> = x.iter().zip(x_shifts).map(|(&v, &s)| v as f64 / (1u64 << s) as f64 + verschoben).collect();
+        let xr: Vec<f64> = x
+            .iter()
+            .zip(x_shifts)
+            .map(|(&v, &s)| v as f64 / (1u64 << s) as f64 + verschoben)
+            .collect();
         let gr: Vec<f64> = gamma.iter().map(|&v| v as f64 / 64.0).collect();
         let br: Vec<f64> = beta.iter().map(|&v| v as f64 / 1024.0).collect();
         let soll = layernorm_f64(&xr, &gr, &br, 1e-6);
         let ist = real(&out, 10);
-        let fehler: f64 = soll.iter().zip(&ist).map(|(a, b)| (a - b) * (a - b)).sum::<f64>().sqrt();
+        let fehler: f64 = soll
+            .iter()
+            .zip(&ist)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
         let norm: f64 = soll.iter().map(|a| a * a).sum::<f64>().sqrt();
         eprintln!("layernorm: relativer Fehler {:.5}", fehler / norm);
         fehler / norm
@@ -416,7 +506,10 @@ mod tests {
 
     #[test]
     fn layernorm_trifft_die_gleitkommarechnung() {
-        let x: Vec<i16> = zufall(1152, 11, 4000).into_iter().map(|v| v as i16).collect();
+        let x: Vec<i16> = zufall(1152, 11, 4000)
+            .into_iter()
+            .map(|v| v as i16)
+            .collect();
         let f = messen(&x, &vec![8u8; 1152], 0.0);
         assert!(f < 1.5e-3, "relativer Fehler {f}");
     }
@@ -428,7 +521,10 @@ mod tests {
     fn eine_verschiebung_aendert_nichts() {
         let roh: Vec<i64> = zufall(1152, 13, 3000);
         let x: Vec<i16> = roh.iter().map(|&v| v as i16).collect();
-        let verschoben: Vec<i16> = roh.iter().map(|&v| (v + 20_000).clamp(-32768, 32767) as i16).collect();
+        let verschoben: Vec<i16> = roh
+            .iter()
+            .map(|&v| (v + 20_000).clamp(-32768, 32767) as i16)
+            .collect();
         let f = messen(&verschoben, &vec![8u8; 1152], 0.0);
         assert!(f < 2e-3, "relativer Fehler mit Versatz {f}");
         let shifts = vec![8u8; 1152];
@@ -437,19 +533,57 @@ mod tests {
         let gs = vec![6u8; 1152];
         let b = vec![0i16; 1152];
         let bs = vec![10u8; 1152];
-        let a = layernorm_i16(&x, &shifts, &g, &gs, &b, &bs, &lut, 8, 8, inv_n_q20(1152), 0, 10);
-        let c = layernorm_i16(&verschoben, &shifts, &g, &gs, &b, &bs, &lut, 8, 8, inv_n_q20(1152), 0, 10);
+        let a = layernorm_i16(
+            &x,
+            &shifts,
+            &g,
+            &gs,
+            &b,
+            &bs,
+            &lut,
+            8,
+            8,
+            inv_n_q20(1152),
+            0,
+            10,
+        );
+        let c = layernorm_i16(
+            &verschoben,
+            &shifts,
+            &g,
+            &gs,
+            &b,
+            &bs,
+            &lut,
+            8,
+            8,
+            inv_n_q20(1152),
+            0,
+            10,
+        );
         // Gleich bis auf die Rundung des Mittelwerts und eine Nachbarzeile
         // der Tabelle; eine RMSNorm laege hier um Groessenordnungen daneben.
-        let abstand: f64 = a.iter().zip(&c).map(|(&p, &q)| ((p - q) as f64).powi(2)).sum::<f64>().sqrt();
+        let abstand: f64 = a
+            .iter()
+            .zip(&c)
+            .map(|(&p, &q)| ((p - q) as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
         let norm: f64 = a.iter().map(|&p| (p as f64).powi(2)).sum::<f64>().sqrt();
-        assert!(abstand / norm < 3e-3, "Versatz aenderte die Ausgabe um {}", abstand / norm);
+        assert!(
+            abstand / norm < 3e-3,
+            "Versatz aenderte die Ausgabe um {}",
+            abstand / norm
+        );
     }
 
     /// Kanaele mit verschiedener Skala, wie im Residualstrom.
     #[test]
     fn layernorm_mit_skalen_je_kanal() {
-        let x: Vec<i16> = zufall(1152, 17, 20000).into_iter().map(|v| v as i16).collect();
+        let x: Vec<i16> = zufall(1152, 17, 20000)
+            .into_iter()
+            .map(|v| v as i16)
+            .collect();
         let shifts: Vec<u8> = (0..1152).map(|i| if i % 97 == 0 { 2 } else { 9 }).collect();
         let f = messen(&x, &shifts, 0.0);
         assert!(f < 1.5e-3, "relativer Fehler {f}");
@@ -469,7 +603,20 @@ mod tests {
         let x = vec![500i16; 64];
         let b: Vec<i16> = (0..64).map(|i| i as i16 * 7 - 100).collect();
         let lut = rsqrt_tabelle();
-        let out = layernorm_i16(&x, &[8; 64], &[64; 64], &[6; 64], &b, &[10; 64], &lut, 8, 8, inv_n_q20(64), 0, 10);
+        let out = layernorm_i16(
+            &x,
+            &[8; 64],
+            &[64; 64],
+            &[6; 64],
+            &b,
+            &[10; 64],
+            &lut,
+            8,
+            8,
+            inv_n_q20(64),
+            0,
+            10,
+        );
         assert_eq!(out, b);
     }
 
@@ -480,12 +627,20 @@ mod tests {
             for i in 0..n {
                 let g = achsengewichte(i, n, 48);
                 assert_eq!(g[0].1 + g[1].1, 1 << ACHSE_Q, "n {n}, i {i}");
-                let src = if n == 1 { 0.0 } else { i as f64 * 47.0 / (n - 1) as f64 };
+                let src = if n == 1 {
+                    0.0
+                } else {
+                    i as f64 * 47.0 / (n - 1) as f64
+                };
                 let unten = src.floor();
                 assert_eq!(g[0].0, unten as usize);
                 assert_eq!(g[1].0, ((unten as usize) + 1).min(47));
                 let w1 = (src - unten) * 32768.0;
-                assert!((g[1].1 as f64 - w1).abs() <= 0.5 + 1e-9, "n {n}, i {i}: {} gegen {w1}", g[1].1);
+                assert!(
+                    (g[1].1 as f64 - w1).abs() <= 0.5 + 1e-9,
+                    "n {n}, i {i}: {} gegen {w1}",
+                    g[1].1
+                );
             }
         }
         // Die Raender treffen das Gitter genau.
@@ -497,7 +652,19 @@ mod tests {
     #[test]
     fn flickenfolge_in_bloecken() {
         let f = flickenfolge(4, 6);
-        assert_eq!(&f[..8], &[(0, 0), (0, 1), (1, 0), (1, 1), (0, 2), (0, 3), (1, 2), (1, 3)]);
+        assert_eq!(
+            &f[..8],
+            &[
+                (0, 0),
+                (0, 1),
+                (1, 0),
+                (1, 1),
+                (0, 2),
+                (0, 3),
+                (1, 2),
+                (1, 3)
+            ]
+        );
         assert_eq!(f[12], (2, 0));
         assert_eq!(f.len(), 24);
         let mut sortiert = f.clone();
@@ -522,12 +689,24 @@ mod tests {
         let breite = 3;
         let stellen = seite * seite;
         // Transponiert: Kanal k, Stelle z an k * stellen + z.
-        let tabelle: Vec<i8> = (0..stellen * breite).map(|v| (v as i8).wrapping_mul(3)).collect();
+        let tabelle: Vec<i8> = (0..stellen * breite)
+            .map(|v| (v as i8).wrapping_mul(3))
+            .collect();
         let shifts = vec![5u8; breite];
         for z in 0..4 {
             for s in 0..4 {
-                let e = positions_einbettung(&tabelle, &shifts, breite, seite, (z, s), (4, 4), &[5, 5, 5]);
-                let soll: Vec<i16> = (0..breite).map(|k| tabelle[k * stellen + z * seite + s] as i16).collect();
+                let e = positions_einbettung(
+                    &tabelle,
+                    &shifts,
+                    breite,
+                    seite,
+                    (z, s),
+                    (4, 4),
+                    &[5, 5, 5],
+                );
+                let soll: Vec<i16> = (0..breite)
+                    .map(|k| tabelle[k * stellen + z * seite + s] as i16)
+                    .collect();
                 assert_eq!(e, soll);
             }
         }
@@ -542,26 +721,54 @@ mod tests {
     fn spaet_normierte_achtsamkeit_trifft_f64() {
         let breite = 72;
         let n = 500;
-        let q: Vec<i16> = zufall(breite, 23, 2000).into_iter().map(|v| v as i16).collect();
-        let k: Vec<i16> = zufall(breite * n, 29, 2000).into_iter().map(|v| v as i16).collect();
-        let v: Vec<i16> = zufall(breite * n, 31, 8000).into_iter().map(|v| v as i16).collect();
+        let q: Vec<i16> = zufall(breite, 23, 2000)
+            .into_iter()
+            .map(|v| v as i16)
+            .collect();
+        let k: Vec<i16> = zufall(breite * n, 29, 2000)
+            .into_iter()
+            .map(|v| v as i16)
+            .collect();
+        let v: Vec<i16> = zufall(breite * n, 31, 8000)
+            .into_iter()
+            .map(|v| v as i16)
+            .collect();
         // exp-Tabelle wie die Spezifikation: Eingang 2^-8, Ausgang 2^14.
-        let lut: Vec<i16> = (0..16384).map(|i| ((-(i as f64) / 256.0).exp() * 16384.0).round() as i16).collect();
+        let lut: Vec<i16> = (0..16384)
+            .map(|i| ((-(i as f64) / 256.0).exp() * 16384.0).round() as i16)
+            .collect();
         let mult = crate::fixed_point::inv_sqrt_q15(breite);
         // q und k mit 10 Bruchstellen, Scores auf 14: 10 + 10 + 15 - 14.
         let aus = achtsamkeit_spaet_normiert(&q, &k, &v, mult, 21, &lut, 6);
         let qr: Vec<f64> = q.iter().map(|&a| a as f64 / 1024.0).collect();
         let s: Vec<f64> = k
             .chunks(breite)
-            .map(|kj| kj.iter().zip(&qr).map(|(&b, a)| a * b as f64 / 1024.0).sum::<f64>() / (breite as f64).sqrt())
+            .map(|kj| {
+                kj.iter()
+                    .zip(&qr)
+                    .map(|(&b, a)| a * b as f64 / 1024.0)
+                    .sum::<f64>()
+                    / (breite as f64).sqrt()
+            })
             .collect();
         let m = s.iter().cloned().fold(f64::MIN, f64::max);
         let e: Vec<f64> = s.iter().map(|x| (x - m).exp()).collect();
         let z: f64 = e.iter().sum();
         let soll: Vec<f64> = (0..breite)
-            .map(|d| e.iter().zip(v.chunks(breite)).map(|(w, vj)| w * vj[d] as f64).sum::<f64>() / z)
+            .map(|d| {
+                e.iter()
+                    .zip(v.chunks(breite))
+                    .map(|(w, vj)| w * vj[d] as f64)
+                    .sum::<f64>()
+                    / z
+            })
             .collect();
-        let fehler: f64 = soll.iter().zip(&aus).map(|(a, &b)| (a - b as f64).powi(2)).sum::<f64>().sqrt();
+        let fehler: f64 = soll
+            .iter()
+            .zip(&aus)
+            .map(|(a, &b)| (a - b as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
         let norm: f64 = soll.iter().map(|a| a * a).sum::<f64>().sqrt();
         assert!(fehler / norm < 5e-3, "relativer Fehler {}", fehler / norm);
     }

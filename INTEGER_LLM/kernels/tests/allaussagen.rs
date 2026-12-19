@@ -142,7 +142,11 @@ fn rshift_round_trifft_die_regel_ueber_den_ganzen_bereich() {
     // Und die Ränder ausdrücklich, die ein Generator selten trifft.
     for shift in 0u8..=30 {
         for v in [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX] {
-            assert_eq!(rshift_round(v, shift) as i128, regel(v, shift), "{v} >> {shift}");
+            assert_eq!(
+                rshift_round(v, shift) as i128,
+                regel(v, shift),
+                "{v} >> {shift}"
+            );
         }
     }
 }
@@ -231,7 +235,10 @@ fn sqrt_q_ist_die_floor_wurzel_ueber_den_ganzen_bereich() {
         }
         for x in faelle {
             let r = sqrt_q(x, frac_bits);
-            assert!(ist_floor_wurzel(r, x, frac_bits), "sqrt_q({x}, {frac_bits}) = {r}");
+            assert!(
+                ist_floor_wurzel(r, x, frac_bits),
+                "sqrt_q({x}, {frac_bits}) = {r}"
+            );
         }
     }
 }
@@ -265,13 +272,16 @@ fn sqrt_q_sagt_bescheid_wenn_das_ergebnis_nicht_mehr_passt() {
 }
 
 #[test]
-fn sqrt_q_faellt_nie(){
+fn sqrt_q_faellt_nie() {
     for frac_bits in [0u8, 1, 7, 8, 15, 16, 31, 32] {
         let mut vorher = sqrt_q(0, frac_bits);
         let obergrenze = 20_000i32.min(hoechstes_x(frac_bits).max(1) as i32);
         for x in 1i32..=obergrenze {
             let jetzt = sqrt_q(x, frac_bits);
-            assert!(jetzt >= vorher, "sqrt_q fiel bei x={x}, frac_bits={frac_bits}");
+            assert!(
+                jetzt >= vorher,
+                "sqrt_q fiel bei x={x}, frac_bits={frac_bits}"
+            );
             vorher = jetzt;
         }
     }

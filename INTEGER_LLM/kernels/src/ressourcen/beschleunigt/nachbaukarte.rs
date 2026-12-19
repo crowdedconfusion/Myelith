@@ -38,7 +38,10 @@ pub(super) fn belegen(bytes: usize) -> Result<Zeiger, String> {
     let worte = bytes.div_ceil(8).max(1);
     let block: Box<[u64]> = vec![0u64; worte].into_boxed_slice();
     let p = Box::into_raw(block) as *mut u64 as u64;
-    BLOECKE.lock().map_err(|_| "Speicherbuch vergiftet")?.insert(p, (bytes, worte));
+    BLOECKE
+        .lock()
+        .map_err(|_| "Speicherbuch vergiftet")?
+        .insert(p, (bytes, worte));
     Ok(p)
 }
 
@@ -47,7 +50,12 @@ pub(super) fn freigeben(p: Zeiger) {
     if let Some((_, worte)) = b.remove(&p) {
         // SAFETY: `p` kam aus `belegen` mit genau dieser Wortzahl und ist
         // eben aus dem Buch genommen, wird also nicht mehr benutzt.
-        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(p as *mut u64, worte))) };
+        unsafe {
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                p as *mut u64,
+                worte,
+            )))
+        };
     }
 }
 
@@ -56,7 +64,9 @@ fn bereich(p: Zeiger, n: usize, wozu: &str) -> Result<(), String> {
     let b = BLOECKE.lock().map_err(|_| "Speicherbuch vergiftet")?;
     match b.range(..=p).next_back() {
         Some((&anfang, &(laenge, _))) if p + n as u64 <= anfang + laenge as u64 => Ok(()),
-        _ => Err(format!("{wozu}: {n} Byte ab {p:#x} liegen ausserhalb des belegten Speichers")),
+        _ => Err(format!(
+            "{wozu}: {n} Byte ab {p:#x} liegen ausserhalb des belegten Speichers"
+        )),
     }
 }
 
@@ -88,16 +98,28 @@ type Zeilenrechnung<'a> = dyn Fn(usize, &[i16]) -> i64 + Sync + 'a;
 
 /// Umskalieren und klemmen, wie `rescale_i64` mit einem Abstand.
 fn ausgabe(summe: i64, abstand: i8) -> i16 {
-    let y = if abstand >= 0 { rshift_round_i64(summe, abstand as u8) } else { summe << (-abstand) };
+    let y = if abstand >= 0 {
+        rshift_round_i64(summe, abstand as u8)
+    } else {
+        summe << (-abstand)
+    };
     clamp_i16_from_i64(y)
 }
 
 /// **Startet einen Kern**: prueft jeden Bereich, den der echte Kern lesen
 /// oder schreiben wuerde, und rechnet dann dasselbe auf der CPU, verteilt
 /// auf einige Faeden.
-pub(super) fn starten(kern: Kern, zeiger: &[Zeiger], zeilen: usize, spalten: usize, stapel: usize) -> Result<(), String> {
+pub(super) fn starten(
+    kern: Kern,
+    zeiger: &[Zeiger],
+    zeilen: usize,
+    spalten: usize,
+    stapel: usize,
+) -> Result<(), String> {
     if kern.vektor() && stapel != 1 {
-        return Err(format!("ein Vektorkern rechnet genau eine Eingabe, nicht {stapel}"));
+        return Err(format!(
+            "ein Vektorkern rechnet genau eine Eingabe, nicht {stapel}"
+        ));
     }
     // Ein Vektorkern rechnet dieselbe Zeilenformel wie sein Kachelkern.
     let kern = kern.grund();
@@ -114,7 +136,11 @@ pub(super) fn starten(kern: Kern, zeiger: &[Zeiger], zeilen: usize, spalten: usi
                 return Err(format!("{spalten} Spalten sind kein Vielfaches der Gruppe"));
             }
             bereich(m, zeilen * spalten / 4, "Muster")?;
-            bereich(be, zeilen * (spalten / crate::ternaer::GRUPPE) * 2, "Betraege")?;
+            bereich(
+                be,
+                zeilen * (spalten / crate::ternaer::GRUPPE) * 2,
+                "Betraege",
+            )?;
             (m, be, x, a, o)
         }
         (Kern::Vierbit, &[c, g, x, a, o]) => {
@@ -122,7 +148,11 @@ pub(super) fn starten(kern: Kern, zeiger: &[Zeiger], zeilen: usize, spalten: usi
                 return Err(format!("{spalten} Spalten sind kein Vielfaches der Gruppe"));
             }
             bereich(c, zeilen * spalten / 2, "Codes")?;
-            bereich(g, zeilen * (spalten / crate::vierbit::GRUPPE) * crate::vierbit::GITTER_JE_GRUPPE, "Gitter")?;
+            bereich(
+                g,
+                zeilen * (spalten / crate::vierbit::GRUPPE) * crate::vierbit::GITTER_JE_GRUPPE,
+                "Gitter",
+            )?;
             (c, g, x, a, o)
         }
         _ => return Err(format!("{} Argumente passen nicht zum Kern", zeiger.len())),
@@ -147,12 +177,17 @@ pub(super) fn starten(kern: Kern, zeiger: &[Zeiger], zeilen: usize, spalten: usi
         Kern::W8a16 => {
             // SAFETY: wie oben.
             let gewichte = unsafe { ausschnitt::<i8>(w, zeilen * spalten) };
-            Box::new(move |z, x| crate::dot::dot_i8_i16(&gewichte[z * spalten..(z + 1) * spalten], x))
+            Box::new(move |z, x| {
+                crate::dot::dot_i8_i16(&gewichte[z * spalten..(z + 1) * spalten], x)
+            })
         }
         Kern::Ternaer => {
             // SAFETY: wie oben.
             let (muster, betraege) = unsafe {
-                (ausschnitt::<u8>(w, zeilen * spalten / 4), ausschnitt::<i16>(m, zeilen * (spalten / crate::ternaer::GRUPPE)))
+                (
+                    ausschnitt::<u8>(w, zeilen * spalten / 4),
+                    ausschnitt::<i16>(m, zeilen * (spalten / crate::ternaer::GRUPPE)),
+                )
             };
             let t = crate::ternaer::Ternaermatrix::neu(muster, betraege, zeilen, spalten)?;
             Box::new(move |z, x| t.zeile_mal(z, x))
@@ -171,7 +206,10 @@ pub(super) fn starten(kern: Kern, zeiger: &[Zeiger], zeilen: usize, spalten: usi
         }
         Kern::Mv8 | Kern::Mv3 | Kern::Mv4 => return Err("ein Vektorkern ohne Grundkern".into()),
     };
-    let faeden = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 4);
+    let faeden = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 4);
     let je = stapel.div_ceil(faeden);
     std::thread::scope(|s| {
         for (k, stueck) in aus.chunks_mut(je * zeilen).enumerate() {
@@ -201,10 +239,16 @@ pub(super) fn allgemein_starten(
 ) -> Result<(), String> {
     match kern {
         super::treiber::Allgemein::Zustandsschritt => {
-            let (&[werte, q, k, v, g, beta, aus, fracs], &[sd, wd, faecher, ..]) = (zeiger, zahlen) else {
+            let (&[werte, q, k, v, g, beta, aus, fracs], &[sd, wd, faecher, ..]) = (zeiger, zahlen)
+            else {
                 return Err("Zustandsschritt: Argumente passen nicht".into());
             };
-            let (koepfe, sd, wd, faecher) = (gitter.0 as usize, sd as usize, wd as usize, faecher as usize);
+            let (koepfe, sd, wd, faecher) = (
+                gitter.0 as usize,
+                sd as usize,
+                wd as usize,
+                faecher as usize,
+            );
             if gruppe.0 as usize != wd || faecher == 0 || koepfe % faecher != 0 {
                 return Err("Zustandsschritt: Masse passen nicht".into());
             }
@@ -217,7 +261,10 @@ pub(super) fn allgemein_starten(
             bereich(beta, koepfe * 2, "beta")?;
             bereich(aus, koepfe * wd * 2, "Ausgaben")?;
             bereich(fracs, koepfe * 4, "Skalen")?;
-            if [werte, g].iter().any(|p| p % 8 != 0) || [q, k, v, beta, aus].iter().any(|p| p % 2 != 0) || fracs % 4 != 0 {
+            if [werte, g].iter().any(|p| p % 8 != 0)
+                || [q, k, v, beta, aus].iter().any(|p| p % 2 != 0)
+                || fracs % 4 != 0
+            {
                 return Err("Zustandsschritt: eine Adresse ist nicht ausgerichtet".into());
             }
             // SAFETY: Jeder Bereich ist oben gegen den belegten Speicher und
@@ -248,7 +295,13 @@ pub(super) fn allgemein_starten(
                 1,
                 |h, _| {
                     let s = h / faecher;
-                    (&qs[s * sd..(s + 1) * sd], &ks[s * sd..(s + 1) * sd], &vs[h * wd..(h + 1) * wd], gs[h], bs[h])
+                    (
+                        &qs[s * sd..(s + 1) * sd],
+                        &ks[s * sd..(s + 1) * sd],
+                        &vs[h * wd..(h + 1) * wd],
+                        gs[h],
+                        bs[h],
+                    )
                 },
                 1,
             );
@@ -261,7 +314,9 @@ pub(super) fn allgemein_starten(
             }
             Ok(())
         }
-        andere => Err(format!("{andere:?} hat keine Nachbildung auf der CPU (Proben: echte Karten, C++-Nachbau)")),
+        andere => Err(format!(
+            "{andere:?} hat keine Nachbildung auf der CPU (Proben: echte Karten, C++-Nachbau)"
+        )),
     }
 }
 
@@ -277,9 +332,14 @@ pub(super) fn sammel_starten(tabelle: Zeiger, anzahl: usize) -> Result<(), Strin
     for stueck in roh.as_chunks::<{ super::Sammelauftrag::BYTES }>().0 {
         let a = super::Sammelauftrag::lesen(stueck);
         if a.block0 != naechster {
-            return Err(format!("Auftrag beginnt bei Gruppe {}, erwartet {naechster}", a.block0));
+            return Err(format!(
+                "Auftrag beginnt bei Gruppe {}, erwartet {naechster}",
+                a.block0
+            ));
         }
-        naechster += (a.zeilen as usize).div_ceil(super::treiber::sammel_zeilen(a.art, a.spalten as usize)) as i32;
+        naechster += (a.zeilen as usize)
+            .div_ceil(super::treiber::sammel_zeilen(a.art, a.spalten as usize))
+            as i32;
         let (kern, zeiger) = match a.art {
             0 => (Kern::Mv8, vec![a.w, a.x, a.abstaende, a.aus]),
             1 => (Kern::Mv3, vec![a.w, a.hilf, a.x, a.abstaende, a.aus]),
@@ -296,15 +356,28 @@ pub(super) fn sammel_starten(tabelle: Zeiger, anzahl: usize) -> Result<(), Strin
 /// `logits_stapel_aus_normierten` im Laufzeitkern; die Selbstpruefung und der
 /// Nachbau messen die Karte daran.
 pub(super) fn kopf_zeile(zeile: &[i16], x: &[i16], abstand: u8, zusatz: i32) -> i32 {
-    let summe: i64 = zeile.iter().zip(x).map(|(&w, &v)| w as i64 * v as i64).sum();
+    let summe: i64 = zeile
+        .iter()
+        .zip(x)
+        .map(|(&w, &v)| w as i64 * v as i64)
+        .sum();
     let s = abstand as i32 + zusatz;
-    let y = if s >= 0 { rshift_round_i64(summe, s as u8) } else { summe << (-s) };
+    let y = if s >= 0 {
+        rshift_round_i64(summe, s as u8)
+    } else {
+        summe << (-s)
+    };
     y.clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
 /// **Startet den Kopf** auf der nachgebildeten Karte: prueft jeden Bereich,
 /// den `myl_kopf` liest oder schreibt, und rechnet ihn auf der CPU.
-pub(super) fn kopf_starten(zeiger: [Zeiger; 4], zeilen: usize, spalten: usize, zusatz: i32) -> Result<(), String> {
+pub(super) fn kopf_starten(
+    zeiger: [Zeiger; 4],
+    zeilen: usize,
+    spalten: usize,
+    zusatz: i32,
+) -> Result<(), String> {
     let [w, x, a, o] = zeiger;
     bereich(w, zeilen * spalten * 2, "Kopf")?;
     bereich(x, spalten * 2, "Eingabe des Kopfs")?;
@@ -324,7 +397,12 @@ pub(super) fn kopf_starten(zeiger: [Zeiger; 4], zeilen: usize, spalten: usize, z
         )
     };
     for (z, ziel) in aus.iter_mut().enumerate() {
-        *ziel = kopf_zeile(&gewichte[z * spalten..(z + 1) * spalten], eingabe, abst[z], zusatz);
+        *ziel = kopf_zeile(
+            &gewichte[z * spalten..(z + 1) * spalten],
+            eingabe,
+            abst[z],
+            zusatz,
+        );
     }
     Ok(())
 }
@@ -349,7 +427,10 @@ mod proben {
         assert_eq!(z, [1, 1, 1, 1]);
         assert!(runter(&mut z, p + 97).is_err());
         freigeben(p);
-        assert!(hoch(p, &[1u8; 1]).is_err(), "nach dem Freigeben ist der Block weg");
+        assert!(
+            hoch(p, &[1u8; 1]).is_err(),
+            "nach dem Freigeben ist der Block weg"
+        );
     }
 
     /// ⚑ **Sechs nachgebildete Karten bestehen die Selbstpruefung**, jede

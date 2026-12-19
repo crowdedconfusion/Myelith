@@ -10,13 +10,13 @@
 //! Miner mit abweichendem Kernel slashen, ohne dass er etwas falsch
 //! gemacht hat.
 //!
-//! ⚑ **Seit dem 2026-10-14 rechnen echte Kerne in `crate::ressourcen::karten`**:
+//! ⚑ **Seit dem 2026-10-14 rechnen echte Kerne in `crate::ressourcen::beschleunigt`**:
 //! die gebuendelten Matrizen auf NVIDIA-Karten ueber den Treiber und
 //! NVRTC, mit Selbstpruefung je Karte und auf mehreren Karten zugleich.
 //! Dieses Trait bleibt Stub; ein Konformitaetslauf mit `--features cuda`
 //! besteht nur, wenn dort eine Karte die Selbstpruefung bestanden hat
 //! (`kernels/src/rechenpfad.rs`). Der Vertrag unten gilt fuer jene Kerne
-//! (`ressourcen/karten/kerne.cu`) genauso.
+//! (`ressourcen/beschleunigt/kerne.cu`) genauso.
 //!
 //! ## Determinismus-Vertrag fuer echte Kernel
 //!
@@ -74,13 +74,13 @@
 // Die Signaturen tragen den vollstaendigen Fixed-Point-Vertrag.
 #![allow(clippy::too_many_arguments)]
 
-use crate::ressourcen::backend::Backend;
-use crate::linear::linear_w8a16;
-use crate::rmsnorm::rmsnorm_i16;
-use crate::softmax::softmax_int;
 use crate::attention::attention_int;
-use crate::rope::apply_rope_i16;
+use crate::linear::linear_w8a16;
 use crate::mlp::mlp_int;
+use crate::ressourcen::backend::Backend;
+use crate::rmsnorm::rmsnorm_i16;
+use crate::rope::apply_rope_i16;
+use crate::softmax::softmax_int;
 
 pub struct CudaBackend {
     device_id: usize,
@@ -161,7 +161,17 @@ impl Backend for CudaBackend {
         // Delegiert an Referenz-Kernel.
         // TODO: Echter CUDA-Kernel — Shared-Memory-Reduktion fuer sum(x^2),
         // dann elementweise Anwendung von rsqrt-LUT und Gamma.
-        let result = rmsnorm_i16(x, x_shifts, gamma, gamma_shifts, rsqrt_lut, lut_input_shift, lut_output_frac, inv_n_q20, out_frac);
+        let result = rmsnorm_i16(
+            x,
+            x_shifts,
+            gamma,
+            gamma_shifts,
+            rsqrt_lut,
+            lut_input_shift,
+            lut_output_frac,
+            inv_n_q20,
+            out_frac,
+        );
         out.copy_from_slice(&result);
     }
 
@@ -197,7 +207,17 @@ impl Backend for CudaBackend {
         // TODO: Echter CUDA-Kernel — Flash-Attention-aehnlich mit tiled
         // Q*K^T, Online-Softmax, und V-Gewichtung. Block-uebergreifende
         // Synchronisation erforderlich.
-        let result = attention_int(q, k, v, mask, score_mult, score_shift, exp_lut, lut_shift, prob_frac);
+        let result = attention_int(
+            q,
+            k,
+            v,
+            mask,
+            score_mult,
+            score_shift,
+            exp_lut,
+            lut_shift,
+            prob_frac,
+        );
         for (i, row) in result.iter().enumerate() {
             out[i].copy_from_slice(row);
         }
@@ -252,13 +272,22 @@ impl Backend for CudaBackend {
 
         let result = mlp_int(
             x,
-            W_gate, W_up, W_down,
-            hidden_size, intermediate_size,
-            gate_w_shifts, up_w_shifts, down_w_shifts,
+            W_gate,
+            W_up,
+            W_down,
+            hidden_size,
+            intermediate_size,
+            gate_w_shifts,
+            up_w_shifts,
+            down_w_shifts,
             silu_lut,
             in_frac,
-            gate_out_frac, up_out_frac, down_in_frac,
-            silu_in_frac, silu_lut_offset, silu_out_frac,
+            gate_out_frac,
+            up_out_frac,
+            down_in_frac,
+            silu_in_frac,
+            silu_lut_offset,
+            silu_out_frac,
             out_frac,
         );
         out.copy_from_slice(&result);

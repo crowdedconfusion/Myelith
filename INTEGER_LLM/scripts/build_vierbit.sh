@@ -28,10 +28,25 @@
 # Packen unter einer Minute. Die letzte Zeile ist "Fertig" oder beginnt
 # mit "FEHLER".
 #
+# `VIERBIT_TOKEN` (Vorgabe 16384): wie viele Token der Mitschnitt rechnet. Auf
+# der CPU kostet ein Modell mit vier Stroemen rund 1,8 s je Token; ein
+# Probelauf darf weniger nehmen, das gemessene Artefakt entsteht nur mit der
+# Vorgabe (sonst weicht der Hash ab).
+#
 # ⚑ **Probelauf vor dem langen Lauf:** `VIERBIT_PROBE=1` baut nur die
 # letzte Ebene in vier Bit, packt und prueft die Struktur, aber nicht den
 # Hash, legt das Ergebnis als <ziel>-probe ab und laesst den Arbeitsordner
 # samt Mitschnitt stehen; der lange Lauf nutzt den Mitschnitt weiter.
+#
+# ⚑ **Nur einige Ebenen neu rastern** (2026-12-19): `VIERBIT_EBENEN=A-B` baut
+# nur die Ebenen A bis B (verteilt auf die Teile), die uebrigen bleiben im
+# gepackten Ergebnis int8. Mit `VIERBIT_BASIS=<vierbitartefakt>` setzt das
+# Skript die Ebenen A bis B danach in diese Basis ein
+# (`ebenen_einsetzen.py`, Hardlinks), sonst liegt das Ergebnis als
+# <ziel>-teil da. Gedacht fuer die Kette in zwei Stufen, wenn ein Training nur
+# die oberen Ebenen veraendert hat: Die Kalibrierung einer Ebene haengt nur an
+# ihren Eingaben, und die kommen aus den unveraenderten Ebenen darunter. Der
+# Hash wird dann nicht gegen das Register geprueft.
 set -euo pipefail
 
 INTEGER_LLM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -114,7 +129,7 @@ echo "[vierbit] Kalibriertext"
 if [ ! -f "${ARBEIT}/mitschnitt.fertig" ]; then
     echo "[vierbit] Mitschnitt der Expertenaufrufe (16 384 Token)"
     rm -rf "${ARBEIT}/mitschnitt"
-    "${BIN}/expertenmitschnitt" "${QUELLE}" "${ARBEIT}/kalibriertext.txt" "${ARBEIT}/mitschnitt" --token 16384
+    "${BIN}/expertenmitschnitt" "${QUELLE}" "${ARBEIT}/kalibriertext.txt" "${ARBEIT}/mitschnitt" --token "${VIERBIT_TOKEN:-16384}"
     touch "${ARBEIT}/mitschnitt.fertig"
 else
     echo "[vierbit] Mitschnitt liegt schon da (abgebrochener Lauf), er wird weiter benutzt"
@@ -128,10 +143,21 @@ EBENEN=$("${PY}" -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.ge
 # Teilen: 0-13, 14-26, 27-39, wie beim gemessenen Bau). Jede Ebene wird fuer
 # sich gebaut.
 PROBE="${VIERBIT_PROBE:-}"
+WAHL="${VIERBIT_EBENEN:-}"
+BASIS="${VIERBIT_BASIS:-}"
 if [ -n "${PROBE}" ]; then
     echo "[vierbit] PROBELAUF: nur Ebene $((EBENEN - 1))"
+    WAHL="$((EBENEN - 1))-$((EBENEN - 1))"
 fi
-echo "[vierbit] Gitterbau: ${EBENEN} Ebenen in ${TEILE} Teilen zu ${FAEDEN} Faeden"
+if [ -n "${WAHL}" ]; then
+    [[ "${WAHL}" =~ ^([0-9]+)-([0-9]+)$ ]] || fehler "VIERBIT_EBENEN=${WAHL}: erwartet A-B"
+    W_VON=${BASH_REMATCH[1]}; W_BIS=${BASH_REMATCH[2]}
+    [ "${W_VON}" -le "${W_BIS}" ] && [ "${W_BIS}" -lt "${EBENEN}" ] || fehler "VIERBIT_EBENEN=${WAHL} passt nicht zu ${EBENEN} Ebenen"
+    [ -z "${BASIS}" ] || [ -f "${BASIS}/weights_manifest.json" ] || fehler "VIERBIT_BASIS=${BASIS} ist kein Artefakt"
+    echo "[vierbit] Gitterbau: nur die Ebenen ${W_VON} bis ${W_BIS}"
+else
+    echo "[vierbit] Gitterbau: ${EBENEN} Ebenen in ${TEILE} Teilen zu ${FAEDEN} Faeden"
+fi
 # ⚑ Mit Marken fertiger Ebenen (abgebrochener Lauf) bleibt der Behaelter, und
 #   nur die Ebenen ohne Marke rechnen neu (`gittervergleich.py bauen`).
 if [ -d "${BEHAELTER}.unfertig.ebenen" ] && [ -n "$(ls "${BEHAELTER}.unfertig.ebenen")" ]; then
@@ -139,21 +165,22 @@ if [ -d "${BEHAELTER}.unfertig.ebenen" ] && [ -n "$(ls "${BEHAELTER}.unfertig.eb
 else
     rm -rf "${BEHAELTER}.unfertig" "${BEHAELTER}.unfertig.ebenen"
 fi
-GRUND=$((EBENEN / TEILE))
-REST=$((EBENEN % TEILE))
+ANFANG=0
+ANZAHL=${EBENEN}
+if [ -n "${WAHL}" ]; then
+    ANFANG=${W_VON}
+    ANZAHL=$((W_BIS - W_VON + 1))
+    [ "${TEILE}" -le "${ANZAHL}" ] || TEILE=${ANZAHL}
+fi
+GRUND=$((ANZAHL / TEILE))
+REST=$((ANZAHL % TEILE))
 PIDS=()
-VON=0
+VON=${ANFANG}
 TEIL=0
 while [ "${TEIL}" -lt "${TEILE}" ]; do
     GROESSE=${GRUND}
     [ "${TEIL}" -lt "${REST}" ] && GROESSE=$((GRUND + 1))
     BIS=$((VON + GROESSE - 1))
-    if [ -n "${PROBE}" ]; then
-        # Im Probelauf ein Teil mit der letzten Ebene, sonst nichts.
-        [ "${TEIL}" -gt 0 ] && break
-        VON=$((EBENEN - 1))
-        BIS=${VON}
-    fi
     TEIL=$((TEIL + 1))
     if [ "${GROESSE}" -eq 0 ]; then
         continue
@@ -184,6 +211,25 @@ echo "[vierbit] Packen"
 rm -rf "${ZIEL}.unfertig"
 "${BIN}/vierbit_packen" "${BEHAELTER}" "${ZIEL}.unfertig"
 
+if [ -n "${WAHL}" ] && [ -z "${PROBE}" ]; then
+    rm -rf "${BEHAELTER}"
+    if [ -n "${BASIS}" ]; then
+        rm -rf "${ZIEL}"
+        "${PY}" "${INTEGER_LLM_DIR}/scripts/ebenen_einsetzen.py" "${BASIS}" "${ZIEL}.unfertig" "${ZIEL}" --ebenen "${WAHL}" \
+            | sed 's/^/[vierbit] /'
+        # Die eingesetzten Dateien sind Hardlinks; der gepackte Rest wird nicht gebraucht.
+        rm -rf "${ZIEL}.unfertig" "${ARBEIT}"
+        echo "[vierbit] Ebenen ${WAHL} neu, die uebrigen aus ${BASIS} (Hash nicht gegen das Register geprueft)"
+        echo "[vierbit] ${ZIEL}"
+    else
+        rm -rf "${ZIEL}-teil"
+        mv "${ZIEL}.unfertig" "${ZIEL}-teil"
+        rm -rf "${ARBEIT}"
+        echo "[vierbit] Ebenen ${WAHL} in vier Bit, die uebrigen int8: ${ZIEL}-teil"
+    fi
+    echo "Fertig"
+    exit 0
+fi
 if [ -n "${PROBE}" ]; then
     rm -rf "${ZIEL}-probe"
     mv "${ZIEL}.unfertig" "${ZIEL}-probe"

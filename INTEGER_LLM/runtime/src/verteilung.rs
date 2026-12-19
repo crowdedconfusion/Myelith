@@ -149,8 +149,8 @@ pub fn an() -> bool {
 /// Gebrauch; ohne Karte oder abgeschaltet geschieht nichts.
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 pub fn verteilen(m: &crate::model::IntegerModel) {
-    use integer_llm_kernels::ressourcen::karten::Wegkarte;
-    if !an() || integer_llm_kernels::ressourcen::karten::schwelle() == 0
+    use integer_llm_kernels::ressourcen::beschleunigt::Wegkarte;
+    if !an() || integer_llm_kernels::ressourcen::beschleunigt::schwelle() == 0
         || std::env::var("MYL_GPU_DAUER").is_ok_and(|v| v.trim() == "0")
     {
         return;

@@ -61,7 +61,10 @@ impl Faltungsfenster {
             kern, KERN,
             "dieses Modul rechnet einen Kern von {KERN} Stellen, nicht {kern}"
         );
-        Self { kanaele, werte: vec![0; kanaele * (KERN - 1)] }
+        Self {
+            kanaele,
+            werte: vec![0; kanaele * (KERN - 1)],
+        }
     }
 
     /// Ein einzelner gemerkter Eingang, `alter = 0` ist der aelteste.
@@ -130,11 +133,20 @@ pub fn schritt(
     let c = fenster.kanaele;
     assert_eq!(ein.len(), c, "der Eingang passt nicht zur Kanalzahl");
     assert_eq!(aus.len(), c, "die Ausgabe passt nicht zur Kanalzahl");
-    assert_eq!(gewicht.len(), c * KERN, "ein Kern von {KERN} Stellen je Kanal");
+    assert_eq!(
+        gewicht.len(),
+        c * KERN,
+        "ein Kern von {KERN} Stellen je Kanal"
+    );
     assert_eq!(w_schiebungen.len(), c, "eine Schiebung je Kanal");
     assert_eq!(aus_fracs.len(), c, "eine Ausgangsskala je Kanal (Fund 421)");
 
-    let sig = Sigmoid { lut: sigmoid_lut, versatz: sigmoid_versatz, ein_frac: sigmoid_ein_frac, aus_frac: sigmoid_aus_frac };
+    let sig = Sigmoid {
+        lut: sigmoid_lut,
+        versatz: sigmoid_versatz,
+        ein_frac: sigmoid_ein_frac,
+        aus_frac: sigmoid_aus_frac,
+    };
     for kanal in 0..c {
         let basis = kanal * (KERN - 1);
         aus[kanal] = kanal_schritt(
@@ -186,7 +198,13 @@ fn kanal_schritt(
     // die Tabelle loeschte sie damit aus. Die Begruendung steht bei
     // [`silu_zerlegt`].
     let aus = clamp_i16_from_i64(silu_zerlegt(
-        akku, x_frac, sig.lut, sig.versatz, sig.ein_frac, sig.aus_frac, aus_frac,
+        akku,
+        x_frac,
+        sig.lut,
+        sig.versatz,
+        sig.ein_frac,
+        sig.aus_frac,
+        aus_frac,
     ));
 
     // --- 3. Das Fenster nachziehen.
@@ -231,11 +249,23 @@ pub fn schritte_fenster(
 ) -> Vec<Vec<i16>> {
     let c = fenster.kanaele;
     let n = ein.len();
-    assert!(ein.iter().all(|x| x.len() == c), "ein Eingang passt nicht zur Kanalzahl");
-    assert_eq!(gewicht.len(), c * KERN, "ein Kern von {KERN} Stellen je Kanal");
+    assert!(
+        ein.iter().all(|x| x.len() == c),
+        "ein Eingang passt nicht zur Kanalzahl"
+    );
+    assert_eq!(
+        gewicht.len(),
+        c * KERN,
+        "ein Kern von {KERN} Stellen je Kanal"
+    );
     assert_eq!(w_schiebungen.len(), c, "eine Schiebung je Kanal");
     assert_eq!(aus_fracs.len(), c, "eine Ausgangsskala je Kanal (Fund 421)");
-    let sig = Sigmoid { lut: sigmoid_lut, versatz: sigmoid_versatz, ein_frac: sigmoid_ein_frac, aus_frac: sigmoid_aus_frac };
+    let sig = Sigmoid {
+        lut: sigmoid_lut,
+        versatz: sigmoid_versatz,
+        ein_frac: sigmoid_ein_frac,
+        aus_frac: sigmoid_aus_frac,
+    };
 
     // ⚑ **Je Einheit ein Block von Kanaelen, nicht ein einzelner**
     //   (2026-09-25). Mit einem Kanal je Einheit las jede ein Token nach
@@ -326,45 +356,96 @@ pub fn rueckwaerts(
     use crate::integer_math::sigmoid_nachschlagen;
     let n = ein.len();
     let c = w_schiebungen.len();
-    assert_eq!(gewicht.len(), c * KERN, "ein Kern von {KERN} Stellen je Kanal");
-    assert!(ein.iter().all(|x| x.len() == c), "ein Eingang passt nicht zur Kanalzahl");
+    assert_eq!(
+        gewicht.len(),
+        c * KERN,
+        "ein Kern von {KERN} Stellen je Kanal"
+    );
+    assert!(
+        ein.iter().all(|x| x.len() == c),
+        "ein Eingang passt nicht zur Kanalzahl"
+    );
     assert_eq!(d_aus.len(), n, "ein Ausgangsgradient je Token");
-    assert!(d_aus.iter().all(|d| d.len() == c), "ein Ausgangsgradient passt nicht zur Kanalzahl");
+    assert!(
+        d_aus.iter().all(|d| d.len() == c),
+        "ein Ausgangsgradient passt nicht zur Kanalzahl"
+    );
     let fs = sigmoid_aus_frac;
     let eins = 1i64 << fs;
 
-    let mut dx = vec![vec![0i64; c]; n];
-    let mut dw = vec![0i128; c * KERN];
-    for kanal in 0..c {
-        let w = &gewicht[kanal * KERN..(kanal + 1) * KERN];
-        let xf = w_schiebungen[kanal] + ein_frac;
-        let wert = |t: isize| -> i16 { if t < 0 { 0 } else { ein[t as usize][kanal] } };
-        for t in 0..n {
-            let fenster: [i16; KERN - 1] = std::array::from_fn(|j| wert(t as isize - (KERN - 1) as isize + j as isize));
-            let u = kanal_summe(w, &fenster, ein[t][kanal]);
-            let arg = rescale_i64(u, xf, sigmoid_ein_frac).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-            let s = sigmoid_nachschlagen(arg, sigmoid_lut, sigmoid_versatz, sigmoid_ein_frac, fs);
-            // silu'(u) = s + u * s * (1 - s), auf `fs`
-            let us = rshift_round_i128(i128::from(u) * i128::from(s), u32::from(xf));
-            let ableitung = s + rshift_round_i128(us * i128::from(eins - s), u32::from(fs)) as i64;
-            let du = rshift_round_i128(i128::from(d_aus[t][kanal]) * i128::from(ableitung), u32::from(fs)) as i64;
-            if du == 0 {
-                continue;
-            }
-            for (j, &w_j) in w.iter().enumerate() {
-                let quelle = t as isize - (KERN - 1) as isize + j as isize;
-                if quelle < 0 {
+    // ⚑ Die Kanaele sind unabhaengig: je Block von Kanaelen eine Aufgabe, die
+    // nur ihre eigenen Spalten von `dx` und ihre eigenen Stellen von `dw`
+    // schreibt (2026-12-19); dieselben Zahlen wie der Reihe nach.
+    const BLOCK: usize = 64;
+    let bloecke = c.div_ceil(BLOCK);
+    let teile = crate::fadenpool::verteilen(bloecke, crate::fadenpool::faeden(), |b| {
+        let (von, bis) = (b * BLOCK, ((b + 1) * BLOCK).min(c));
+        let breite = bis - von;
+        let mut dx = vec![vec![0i64; breite]; n];
+        let mut dw = vec![0i128; breite * KERN];
+        for kanal in von..bis {
+            let k = kanal - von;
+            let w = &gewicht[kanal * KERN..(kanal + 1) * KERN];
+            let xf = w_schiebungen[kanal] + ein_frac;
+            let wert = |t: isize| -> i16 {
+                if t < 0 {
+                    0
+                } else {
+                    ein[t as usize][kanal]
+                }
+            };
+            for t in 0..n {
+                let fenster: [i16; KERN - 1] =
+                    std::array::from_fn(|j| wert(t as isize - (KERN - 1) as isize + j as isize));
+                let u = kanal_summe(w, &fenster, ein[t][kanal]);
+                let arg = rescale_i64(u, xf, sigmoid_ein_frac)
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                let s = sigmoid_nachschlagen(arg, sigmoid_lut, sigmoid_versatz, sigmoid_ein_frac, fs);
+                // silu'(u) = s + u * s * (1 - s), auf `fs`
+                let us = rshift_round_i128(i128::from(u) * i128::from(s), u32::from(xf));
+                let ableitung = s + rshift_round_i128(us * i128::from(eins - s), u32::from(fs)) as i64;
+                let du = rshift_round_i128(
+                    i128::from(d_aus[t][kanal]) * i128::from(ableitung),
+                    u32::from(fs),
+                ) as i64;
+                if du == 0 {
                     continue;
                 }
-                let quelle = quelle as usize;
-                dx[quelle][kanal] += rshift_round_i64(du * i64::from(w_j), w_schiebungen[kanal]);
-                dw[kanal * KERN + j] += i128::from(du) * i128::from(ein[quelle][kanal]);
+                for (j, &w_j) in w.iter().enumerate() {
+                    let quelle = t as isize - (KERN - 1) as isize + j as isize;
+                    if quelle < 0 {
+                        continue;
+                    }
+                    let quelle = quelle as usize;
+                    dx[quelle][k] += rshift_round_i64(du * i64::from(w_j), w_schiebungen[kanal]);
+                    dw[k * KERN + j] += i128::from(du) * i128::from(ein[quelle][kanal]);
+                }
             }
         }
+        (dx, dw)
+    });
+    let mut dx = vec![vec![0i64; c]; n];
+    let mut dw = vec![0i128; c * KERN];
+    for (b, (tdx, tdw)) in teile.into_iter().enumerate() {
+        let von = b * BLOCK;
+        for (zeile, teil) in dx.iter_mut().zip(tdx) {
+            zeile[von..von + teil.len()].copy_from_slice(&teil);
+        }
+        dw[von * KERN..von * KERN + tdw.len()].copy_from_slice(&tdw);
     }
     Faltungsgradienten {
-        ein: dx.into_iter().map(|z| z.into_iter().map(crate::trainingsschritt::begrenze).collect()).collect(),
-        gewicht: dw.into_iter().map(|s| s.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64).collect(),
+        ein: dx
+            .into_iter()
+            .map(|z| {
+                z.into_iter()
+                    .map(crate::trainingsschritt::begrenze)
+                    .collect()
+            })
+            .collect(),
+        gewicht: dw
+            .into_iter()
+            .map(|s| s.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
+            .collect(),
     }
 }
 
@@ -405,7 +486,9 @@ mod proben {
             .map(|i| {
                 let x = (i as f64 - versatz as f64) / (1u32 << ein_frac) as f64;
                 let y = 1.0 / (1.0 + (-x).exp());
-                (y * (1u32 << aus_frac) as f64).round().clamp(-32768.0, 32767.0) as i16
+                (y * (1u32 << aus_frac) as f64)
+                    .round()
+                    .clamp(-32768.0, 32767.0) as i16
             })
             .collect()
     }
@@ -429,45 +512,90 @@ mod proben {
         // Betraegen ist sie dort die Identitaet oder null, und ein fehlender
         // Summand ihrer Ableitung fiele nicht auf (so geschehen beim ersten
         // Entwurf dieser Probe).
-        let ein: Vec<Vec<i16>> = (0..N).map(|_| (0..C).map(|_| zahl(-700, 700) as i16).collect()).collect();
+        let ein: Vec<Vec<i16>> = (0..N)
+            .map(|_| (0..C).map(|_| zahl(-700, 700) as i16).collect())
+            .collect();
         let gewicht: Vec<i8> = (0..C * KERN).map(|_| zahl(-60, 60) as i8).collect();
         let schieb = vec![6u8; C];
         let aus_fracs = vec![10u8; C];
-        let w_l: Vec<Vec<i64>> = (0..N).map(|_| (0..C).map(|_| zahl(-(1 << 20), 1 << 20)).collect()).collect();
+        let w_l: Vec<Vec<i64>> = (0..N)
+            .map(|_| (0..C).map(|_| zahl(-(1 << 20), 1 << 20)).collect())
+            .collect();
         let verlust = |ein: &[Vec<i16>], gewicht: &[i8]| -> f64 {
             let zeilen: Vec<&[i16]> = ein.iter().map(Vec::as_slice).collect();
             let mut f = Faltungsfenster::leer(C, KERN);
-            let aus = schritte_fenster(&mut f, &zeilen, gewicht, &schieb, 10, &lut, 4096, 8, 14, &aus_fracs, 1);
-            aus.iter().zip(&w_l).flat_map(|(y, w)| y.iter().zip(w).map(|(a, b)| (i64::from(*a) * b) as f64)).sum::<f64>()
+            let aus = schritte_fenster(
+                &mut f, &zeilen, gewicht, &schieb, 10, &lut, 4096, 8, 14, &aus_fracs, 1,
+            );
+            aus.iter()
+                .zip(&w_l)
+                .flat_map(|(y, w)| y.iter().zip(w).map(|(a, b)| (i64::from(*a) * b) as f64))
+                .sum::<f64>()
                 / 1024.0
         };
         let zeilen: Vec<&[i16]> = ein.iter().map(Vec::as_slice).collect();
-        let d_aus: Vec<Vec<crate::backward::Grad>> =
-            w_l.iter().map(|w| w.iter().map(|&x| x as crate::backward::Grad).collect()).collect();
+        let d_aus: Vec<Vec<crate::backward::Grad>> = w_l
+            .iter()
+            .map(|w| w.iter().map(|&x| x as crate::backward::Grad).collect())
+            .collect();
         let gr = rueckwaerts(&zeilen, &gewicht, &schieb, 10, &lut, 4096, 8, 14, &d_aus);
 
         // Eingang: je Wert +-16 Einheiten von 2^-10.
-        let r_ein: Vec<Vec<i64>> = (0..N).map(|_| (0..C).map(|_| zahl(-1, 1) * 16).collect()).collect();
+        let r_ein: Vec<Vec<i64>> = (0..N)
+            .map(|_| (0..C).map(|_| zahl(-1, 1) * 16).collect())
+            .collect();
         let um = |vz: i64| -> Vec<Vec<i16>> {
-            ein.iter().zip(&r_ein).map(|(x, d)| x.iter().zip(d).map(|(a, b)| (i64::from(*a) + vz * b) as i16).collect()).collect()
+            ein.iter()
+                .zip(&r_ein)
+                .map(|(x, d)| {
+                    x.iter()
+                        .zip(d)
+                        .map(|(a, b)| (i64::from(*a) + vz * b) as i16)
+                        .collect()
+                })
+                .collect()
         };
-        let vorher: f64 = gr.ein.iter().zip(&r_ein).flat_map(|(g, d)| g.iter().zip(d).map(|(a, b)| f64::from(*a) * *b as f64)).sum::<f64>()
+        let vorher: f64 = gr
+            .ein
+            .iter()
+            .zip(&r_ein)
+            .flat_map(|(g, d)| g.iter().zip(d).map(|(a, b)| f64::from(*a) * *b as f64))
+            .sum::<f64>()
             / 1024.0;
         let gemessen = (verlust(&um(1), &gewicht) - verlust(&um(-1), &gewicht)) / 2.0;
         let r = gemessen / vorher;
         eprintln!("[faltung] Eingang: gemessen / vorhergesagt = {r:.3}");
-        assert!((0.97..=1.03).contains(&r), "Eingang: das {r:.3}-fache der Vorhersage");
+        assert!(
+            (0.97..=1.03).contains(&r),
+            "Eingang: das {r:.3}-fache der Vorhersage"
+        );
 
         // Gewichte: je Wert +-2 Einheiten von 2^-6.
         let r_w: Vec<i64> = (0..C * KERN).map(|_| zahl(-1, 1) * 2).collect();
-        let um_w = |vz: i64| -> Vec<i8> { gewicht.iter().zip(&r_w).map(|(a, b)| (i64::from(*a) + vz * b) as i8).collect() };
+        let um_w = |vz: i64| -> Vec<i8> {
+            gewicht
+                .iter()
+                .zip(&r_w)
+                .map(|(a, b)| (i64::from(*a) + vz * b) as i8)
+                .collect()
+        };
         // `gewicht` traegt die Darstellung von `x` (2^10) und die Schiebung
         // des Gewichts (2^6).
-        let vorher: f64 = gr.gewicht.iter().zip(&r_w).map(|(a, b)| *a as f64 * *b as f64).sum::<f64>() / 64.0 / 1024.0;
+        let vorher: f64 = gr
+            .gewicht
+            .iter()
+            .zip(&r_w)
+            .map(|(a, b)| *a as f64 * *b as f64)
+            .sum::<f64>()
+            / 64.0
+            / 1024.0;
         let gemessen = (verlust(&ein, &um_w(1)) - verlust(&ein, &um_w(-1))) / 2.0;
         let r = gemessen / vorher;
         eprintln!("[faltung] Gewichte: gemessen / vorhergesagt = {r:.3}");
-        assert!((0.97..=1.03).contains(&r), "Gewichte: das {r:.3}-fache der Vorhersage");
+        assert!(
+            (0.97..=1.03).contains(&r),
+            "Gewichte: das {r:.3}-fache der Vorhersage"
+        );
     }
 
     /// Was die Faltung fuer einen einzelnen Wert liefern muss.
@@ -492,7 +620,19 @@ mod proben {
         }
         let lut = sigmoid_tabelle(8, 8, 4096);
         let ein = vec![256i16, -256, 0];
-        schritt(&mut f, &ein, &w, &vec![0u8; c], 8, &lut, 4096, 8, 8, &vec![8u8; c], &mut aus);
+        schritt(
+            &mut f,
+            &ein,
+            &w,
+            &vec![0u8; c],
+            8,
+            &lut,
+            4096,
+            8,
+            8,
+            &vec![8u8; c],
+            &mut aus,
+        );
 
         for (i, &x) in ein.iter().enumerate() {
             let erwartet = erwartet_aus(i64::from(x), 8, &lut);
@@ -520,16 +660,35 @@ mod proben {
         let mut gesehen = Vec::new();
         for t in 0..6 {
             let ein = vec![if t == 0 { 512i16 } else { 0 }];
-            schritt(&mut f, &ein, &w, &schiebungen, 8, &lut, 4096, 8, 8, &vec![8u8; c], &mut aus);
+            schritt(
+                &mut f,
+                &ein,
+                &w,
+                &schiebungen,
+                8,
+                &lut,
+                4096,
+                8,
+                8,
+                &vec![8u8; c],
+                &mut aus,
+            );
             gesehen.push(aus[0]);
         }
         let silu_512 = erwartet_aus(512, 8, &lut);
         let silu_0 = erwartet_aus(0, 8, &lut);
         // Der Ausschlag erscheint bei t = KERN - 1 = 3.
-        assert_eq!(gesehen[KERN - 1], silu_512, "der Ausschlag kommt zu frueh oder gar nicht");
+        assert_eq!(
+            gesehen[KERN - 1],
+            silu_512,
+            "der Ausschlag kommt zu frueh oder gar nicht"
+        );
         for (t, &g) in gesehen.iter().enumerate() {
             if t != KERN - 1 {
-                assert_eq!(g, silu_0, "Schritt {t} traegt etwas, das dort nicht hingehoert");
+                assert_eq!(
+                    g, silu_0,
+                    "Schritt {t} traegt etwas, das dort nicht hingehoert"
+                );
             }
         }
     }
@@ -557,20 +716,52 @@ mod proben {
         let mut einzeln = Faltungsfenster::leer(c, KERN);
         let mut gesamt = Faltungsfenster::leer(c, KERN);
         for (runde, n) in [5usize, 1, 3].into_iter().enumerate() {
-            let eingaben: Vec<Vec<i16>> = (0..n).map(|_| (0..c).map(|_| zufall(3000) as i16).collect()).collect();
+            let eingaben: Vec<Vec<i16>> = (0..n)
+                .map(|_| (0..c).map(|_| zufall(3000) as i16).collect())
+                .collect();
             let erwartet: Vec<Vec<i16>> = eingaben
                 .iter()
                 .map(|x| {
                     let mut aus = vec![0i16; c];
-                    schritt(&mut einzeln, x, &w, &schiebungen, 8, &lut, 4096, 8, 8, &fracs, &mut aus);
+                    schritt(
+                        &mut einzeln,
+                        x,
+                        &w,
+                        &schiebungen,
+                        8,
+                        &lut,
+                        4096,
+                        8,
+                        8,
+                        &fracs,
+                        &mut aus,
+                    );
                     aus
                 })
                 .collect();
             let refs: Vec<&[i16]> = eingaben.iter().map(Vec::as_slice).collect();
-            let aus = schritte_fenster(&mut gesamt, &refs, &w, &schiebungen, 8, &lut, 4096, 8, 8, &fracs, 4);
-            assert!(erwartet.iter().flatten().any(|&x| x != 0), "die Probe rechnet mit lauter Nullen");
+            let aus = schritte_fenster(
+                &mut gesamt,
+                &refs,
+                &w,
+                &schiebungen,
+                8,
+                &lut,
+                4096,
+                8,
+                8,
+                &fracs,
+                4,
+            );
+            assert!(
+                erwartet.iter().flatten().any(|&x| x != 0),
+                "die Probe rechnet mit lauter Nullen"
+            );
             assert_eq!(aus, erwartet, "Runde {runde}: die Ausgaben weichen ab");
-            assert_eq!(gesamt, einzeln, "Runde {runde}: das Fenster danach weicht ab");
+            assert_eq!(
+                gesamt, einzeln,
+                "Runde {runde}: das Fenster danach weicht ab"
+            );
         }
     }
 
@@ -591,11 +782,27 @@ mod proben {
             let c = 4;
             let mut f = Faltungsfenster::leer(c, KERN);
             let mut aus = vec![0i16; c];
-            let w: Vec<i8> = (0..c * KERN).map(|i| ((i as i32 * 37) % 61 - 30) as i8).collect();
+            let w: Vec<i8> = (0..c * KERN)
+                .map(|i| ((i as i32 * 37) % 61 - 30) as i8)
+                .collect();
             let lut = sigmoid_tabelle(8, 8, 4096);
             for t in 0..32i16 {
-                let ein: Vec<i16> = (0..c).map(|i| (t * 13 + i as i16 * 7) % 401 - 200).collect();
-                schritt(&mut f, &ein, &w, &vec![3u8; c], 8, &lut, 4096, 8, 8, &vec![8u8; c], &mut aus);
+                let ein: Vec<i16> = (0..c)
+                    .map(|i| (t * 13 + i as i16 * 7) % 401 - 200)
+                    .collect();
+                schritt(
+                    &mut f,
+                    &ein,
+                    &w,
+                    &vec![3u8; c],
+                    8,
+                    &lut,
+                    4096,
+                    8,
+                    8,
+                    &vec![8u8; c],
+                    &mut aus,
+                );
             }
             f
         };
@@ -621,7 +828,19 @@ mod proben {
         for t in 0..KERN {
             // Alle Kanaele bekommen denselben Ausschlag.
             let ein = vec![if t == 0 { 512i16 } else { 0 }; c];
-            schritt(&mut f, &ein, &w, &vec![0u8; c], 8, &lut, 4096, 8, 8, &vec![8u8; c], &mut aus);
+            schritt(
+                &mut f,
+                &ein,
+                &w,
+                &vec![0u8; c],
+                8,
+                &lut,
+                4096,
+                8,
+                8,
+                &vec![8u8; c],
+                &mut aus,
+            );
         }
         // Nach KERN Schritten traegt nur Kanal 1 etwas.
         for (kanal, &wert) in aus.iter().enumerate().take(c) {

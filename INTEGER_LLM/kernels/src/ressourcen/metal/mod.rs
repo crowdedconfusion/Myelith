@@ -128,7 +128,12 @@ pub fn schwelle() -> usize {
         .unwrap_or(VORGABE_AB);
     // Wer zuerst setzt, gewinnt; ein gleichzeitiges `schwelle_setzen` geht
     // dem Umgebungswert vor.
-    let _ = AB.compare_exchange(UNGELESEN, aus_umgebung, Ordering::Relaxed, Ordering::Relaxed);
+    let _ = AB.compare_exchange(
+        UNGELESEN,
+        aus_umgebung,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
     AB.load(Ordering::Relaxed)
 }
 
@@ -160,7 +165,12 @@ pub fn stapel(
     if ab == 0 || xs.len() < ab || in_features == 0 || in_features > HOECHSTE_SPALTENZAHL {
         return None;
     }
-    rechnen(xs, w, in_features, &abstaende_fuer(w_shifts, act_frac_bits, ziel))
+    rechnen(
+        xs,
+        w,
+        in_features,
+        &abstaende_fuer(w_shifts, act_frac_bits, ziel),
+    )
 }
 
 /// **Wie [`stapel`], fuer ternaer gepackte Gewichte** (`crate::ternaer`):
@@ -186,15 +196,38 @@ pub fn stapel_ternaer(
     ziel: &dyn Fn(usize) -> u8,
 ) -> Option<Vec<Vec<i16>>> {
     let ab = schwelle();
-    if ab == 0 || xs.len() < ab || in_features == 0 || !in_features.is_multiple_of(128) || in_features > HOECHSTE_SPALTENZAHL {
+    if ab == 0
+        || xs.len() < ab
+        || in_features == 0
+        || !in_features.is_multiple_of(128)
+        || in_features > HOECHSTE_SPALTENZAHL
+    {
         return None;
     }
-    rechnen_ternaer(xs, muster, betraege, in_features, &abstaende_fuer(w_shifts, act_frac_bits, ziel))
+    rechnen_ternaer(
+        xs,
+        muster,
+        betraege,
+        in_features,
+        &abstaende_fuer(w_shifts, act_frac_bits, ziel),
+    )
 }
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
-fn rechnen_ternaer(xs: &[&[i16]], muster: &[u8], betraege: &[i16], in_features: usize, abstaende: &[i8]) -> Option<Vec<Vec<i16>>> {
-    geraet::stapel_ternaer(&geraet::Ternaerjob { xs, muster, betraege, spalten: in_features, abstaende })
+fn rechnen_ternaer(
+    xs: &[&[i16]],
+    muster: &[u8],
+    betraege: &[i16],
+    in_features: usize,
+    abstaende: &[i8],
+) -> Option<Vec<Vec<i16>>> {
+    geraet::stapel_ternaer(&geraet::Ternaerjob {
+        xs,
+        muster,
+        betraege,
+        spalten: in_features,
+        abstaende,
+    })
 }
 
 #[cfg(not(all(feature = "metal", target_os = "macos")))]
@@ -233,21 +266,34 @@ pub fn stapel_vierbit(auftraege: &[Vierbitauftrag<'_>]) -> Option<Vec<Vec<Vec<i1
     if ab == 0
         || eingaben < ab
         || auftraege.is_empty()
-        || auftraege.iter().any(|a| a.in_features == 0 || a.in_features % 128 != 0 || a.in_features > HOECHSTE_SPALTENZAHL)
+        || auftraege.iter().any(|a| {
+            a.in_features == 0 || a.in_features % 128 != 0 || a.in_features > HOECHSTE_SPALTENZAHL
+        })
     {
         return None;
     }
-    let abstaende: Vec<Vec<i8>> =
-        auftraege.iter().map(|a| abstaende_fuer(a.w_shifts, a.act_frac_bits, a.ziel)).collect();
+    let abstaende: Vec<Vec<i8>> = auftraege
+        .iter()
+        .map(|a| abstaende_fuer(a.w_shifts, a.act_frac_bits, a.ziel))
+        .collect();
     rechnen_vierbit(auftraege, &abstaende)
 }
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
-fn rechnen_vierbit(auftraege: &[Vierbitauftrag<'_>], abstaende: &[Vec<i8>]) -> Option<Vec<Vec<Vec<i16>>>> {
+fn rechnen_vierbit(
+    auftraege: &[Vierbitauftrag<'_>],
+    abstaende: &[Vec<i8>],
+) -> Option<Vec<Vec<Vec<i16>>>> {
     let jobs: Vec<geraet::Vierbitjob<'_>> = auftraege
         .iter()
         .zip(abstaende)
-        .map(|(a, ab)| geraet::Vierbitjob { xs: a.xs, codes: a.codes, gitter: a.gitter, spalten: a.in_features, abstaende: ab })
+        .map(|(a, ab)| geraet::Vierbitjob {
+            xs: a.xs,
+            codes: a.codes,
+            gitter: a.gitter,
+            spalten: a.in_features,
+            abstaende: ab,
+        })
         .collect();
     geraet::stapel_vierbit(&jobs)
 }
@@ -277,7 +323,9 @@ pub fn stapel_viele(auftraege: &[Auftrag<'_>]) -> Option<Vec<Vec<Vec<i16>>>> {
     let eingaben: usize = auftraege.iter().map(|a| a.xs.len()).sum();
     if ab == 0
         || eingaben < ab
-        || auftraege.iter().any(|a| a.in_features == 0 || a.in_features > HOECHSTE_SPALTENZAHL)
+        || auftraege
+            .iter()
+            .any(|a| a.in_features == 0 || a.in_features > HOECHSTE_SPALTENZAHL)
     {
         return None;
     }
@@ -293,7 +341,12 @@ fn rechnen_viele(auftraege: &[Auftrag<'_>], abstaende: &[Vec<i8>]) -> Option<Vec
     let jobs: Vec<geraet::Job<'_>> = auftraege
         .iter()
         .zip(abstaende)
-        .map(|(a, ab)| geraet::Job { xs: a.xs, w: a.w, spalten: a.in_features, abstaende: ab })
+        .map(|(a, ab)| geraet::Job {
+            xs: a.xs,
+            w: a.w,
+            spalten: a.in_features,
+            abstaende: ab,
+        })
         .collect();
     geraet::stapel_viele(&jobs)
 }
@@ -308,9 +361,13 @@ fn rechnen_viele(_: &[Auftrag<'_>], _: &[Vec<i8>]) -> Option<Vec<Vec<Vec<i16>>>>
 /// Differenz. Die Zusicherungen aus `fixed_point.rs` gelten hier genauso,
 /// damit ein Fehler auf beiden Wegen gleich auffaellt.
 ///
-/// ⚑ **Auch fuer `crate::ressourcen::karten`**: eine Stelle fuer beide Wege zur
+/// ⚑ **Auch fuer `crate::ressourcen::beschleunigt`**: eine Stelle fuer beide Wege zur
 /// Grafikkarte, nicht zwei, die auseinanderlaufen koennten.
-pub(crate) fn abstaende_fuer(w_shifts: &[u8], act_frac_bits: u8, ziel: &dyn Fn(usize) -> u8) -> Vec<i8> {
+pub(crate) fn abstaende_fuer(
+    w_shifts: &[u8],
+    act_frac_bits: u8,
+    ziel: &dyn Fn(usize) -> u8,
+) -> Vec<i8> {
     (0..w_shifts.len())
         .map(|z| {
             let ein = w_shifts[z] + act_frac_bits;
@@ -347,11 +404,21 @@ pub fn stapel_a8(
     if ab == 0 || xs.len() < ab || in_features == 0 || in_features > HOECHSTE_SPALTENZAHL {
         return None;
     }
-    rechnen_a8(xs, w, in_features, &abstaende_fuer(w_shifts, act_frac_bits, ziel))
+    rechnen_a8(
+        xs,
+        w,
+        in_features,
+        &abstaende_fuer(w_shifts, act_frac_bits, ziel),
+    )
 }
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
-fn rechnen_a8(xs: &[&[i8]], w: &[i8], in_features: usize, abstaende: &[i8]) -> Option<Vec<Vec<i16>>> {
+fn rechnen_a8(
+    xs: &[&[i8]],
+    w: &[i8],
+    in_features: usize,
+    abstaende: &[i8],
+) -> Option<Vec<Vec<i16>>> {
     geraet::stapel_a8(xs, w, in_features, abstaende)
 }
 
@@ -459,10 +526,15 @@ mod tests {
         if !gpu_bereit() {
             return;
         }
-        use crate::linear::{linear_matrix_pc_stapel, linear_matrix_pc_stapel_cpu, linear_matrix_stapel, Gewichtsmatrix};
+        use crate::linear::{
+            linear_matrix_pc_stapel, linear_matrix_pc_stapel_cpu, linear_matrix_stapel,
+            Gewichtsmatrix,
+        };
         use crate::ternaer::Ternaermatrix;
         let mut zufall = xorshift(0xABCD_EF01_2345_6789);
-        for (zeilen, spalten, stapel) in [(200usize, 640usize, 40usize), (65, 128, 17), (1, 256, 16)] {
+        for (zeilen, spalten, stapel) in
+            [(200usize, 640usize, 40usize), (65, 128, 17), (1, 256, 16)]
+        {
             let gruppen = spalten / 128;
             let muster: Vec<u8> = (0..zeilen * spalten / 4)
                 .map(|_| {
@@ -470,29 +542,60 @@ mod tests {
                     (0..4).fold(0u8, |b, s| b | ((((r >> (8 * s)) % 3) as u8) << (2 * s)))
                 })
                 .collect();
-            let betraege: Vec<i16> = (0..zeilen * gruppen).map(|_| (zufall() % 20_000) as i16).collect();
-            let eingaben: Vec<Vec<i16>> = (0..stapel).map(|_| (0..spalten).map(|_| zufall() as i16).collect()).collect();
+            let betraege: Vec<i16> = (0..zeilen * gruppen)
+                .map(|_| (zufall() % 20_000) as i16)
+                .collect();
+            let eingaben: Vec<Vec<i16>> = (0..stapel)
+                .map(|_| (0..spalten).map(|_| zufall() as i16).collect())
+                .collect();
             let xs: Vec<&[i16]> = eingaben.iter().map(|e| e.as_slice()).collect();
             let w_shifts: Vec<u8> = (0..zeilen).map(|z| 18 + (z % 5) as u8).collect();
             let ziele: Vec<u8> = (0..zeilen).map(|z| 2 + (z % 3) as u8).collect();
-            let t: Gewichtsmatrix<'_> = Ternaermatrix::neu(&muster, &betraege, zeilen, spalten).unwrap().into();
+            let t: Gewichtsmatrix<'_> = Ternaermatrix::neu(&muster, &betraege, zeilen, spalten)
+                .unwrap()
+                .into();
             let cpu = linear_matrix_pc_stapel_cpu(&xs, t, spalten, &w_shifts, 9, &ziele);
-            assert!(cpu.iter().flatten().any(|&v| v != 0 && v != i16::MAX && v != i16::MIN), "nur Nullen oder Saettigung");
+            assert!(
+                cpu.iter()
+                    .flatten()
+                    .any(|&v| v != 0 && v != i16::MAX && v != i16::MIN),
+                "nur Nullen oder Saettigung"
+            );
 
             let abstaende = abstaende_fuer(&w_shifts, 9, &|z| ziele[z]);
-            let job = geraet::Ternaerjob { xs: &xs, muster: &muster, betraege: &betraege, spalten, abstaende: &abstaende };
-            let direkt = geraet::direkt_ternaer(&job).expect("GPU bereit").expect("Befehlspuffer");
-            assert_eq!(direkt, cpu, "{zeilen} x {spalten}, {stapel} Eingaben, direkt");
+            let job = geraet::Ternaerjob {
+                xs: &xs,
+                muster: &muster,
+                betraege: &betraege,
+                spalten,
+                abstaende: &abstaende,
+            };
+            let direkt = geraet::direkt_ternaer(&job)
+                .expect("GPU bereit")
+                .expect("Befehlspuffer");
+            assert_eq!(
+                direkt, cpu,
+                "{zeilen} x {spalten}, {stapel} Eingaben, direkt"
+            );
 
             // Ueber die Weiche: ab der Schwelle rechnet die GPU, und der
             // Zaehler belegt es.
             let vorher = gerechnet();
-            assert_eq!(linear_matrix_pc_stapel(&xs, t, spalten, &w_shifts, 9, &ziele), cpu);
+            assert_eq!(
+                linear_matrix_pc_stapel(&xs, t, spalten, &w_shifts, 9, &ziele),
+                cpu
+            );
             let eine = linear_matrix_stapel(&xs, t, spalten, &w_shifts, 9, 4);
             let ziel4 = vec![4u8; zeilen];
-            assert_eq!(eine, linear_matrix_pc_stapel_cpu(&xs, t, spalten, &w_shifts, 9, &ziel4));
+            assert_eq!(
+                eine,
+                linear_matrix_pc_stapel_cpu(&xs, t, spalten, &w_shifts, 9, &ziel4)
+            );
             if stapel >= schwelle() && schwelle() != 0 {
-                assert!(gerechnet() >= vorher + 2, "die Weiche hat die GPU nicht genommen");
+                assert!(
+                    gerechnet() >= vorher + 2,
+                    "die Weiche hat die GPU nicht genommen"
+                );
             }
         }
     }
@@ -505,19 +608,30 @@ mod tests {
     #[test]
     fn vierbit_rechnet_wie_die_cpu() {
         use crate::linear::{
-            linear_matrix_pc_stapel, linear_matrix_pc_stapel_cpu, linear_w8a16_stapel_viele, linear_w8a16_stapel_viele_cpu,
-            Ausgangsskala, Gewichtsmatrix, Stapelauftrag,
+            linear_matrix_pc_stapel, linear_matrix_pc_stapel_cpu, linear_w8a16_stapel_viele,
+            linear_w8a16_stapel_viele_cpu, Ausgangsskala, Gewichtsmatrix, Stapelauftrag,
         };
         use crate::vierbit::Vierbitmatrix;
-        let _allein = SCHWELLE_IN_BENUTZUNG.lock().unwrap_or_else(|e| e.into_inner());
+        let _allein = SCHWELLE_IN_BENUTZUNG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !gpu_bereit() {
             return;
         }
         let mut zufall = xorshift(0x4b17_5eed_0001);
-        let formen = [(200usize, 640usize, 40usize), (65, 128, 17), (1, 256, 16), (512, 2048, 3)];
+        let formen = [
+            (200usize, 640usize, 40usize),
+            (65, 128, 17),
+            (1, 256, 16),
+            (512, 2048, 3),
+        ];
         let codes: Vec<Vec<u8>> = formen
             .iter()
-            .map(|&(z, s, _)| (0..z * s / 2).map(|i| if i % 53 == 0 { 0xFF } else { zufall() as u8 }).collect())
+            .map(|&(z, s, _)| {
+                (0..z * s / 2)
+                    .map(|i| if i % 53 == 0 { 0xFF } else { zufall() as u8 })
+                    .collect()
+            })
             .collect();
         let gitter: Vec<Vec<u8>> = formen
             .iter()
@@ -534,38 +648,90 @@ mod tests {
                     .collect::<Vec<u8>>()
             })
             .collect();
-        let eingaben: Vec<Vec<Vec<i16>>> =
-            formen.iter().map(|&(_, s, b)| (0..b).map(|_| (0..s).map(|_| zufall() as i16).collect()).collect()).collect();
-        let xs: Vec<Vec<&[i16]>> = eingaben.iter().map(|e| e.iter().map(|v| v.as_slice()).collect()).collect();
-        let shifts: Vec<Vec<u8>> = formen.iter().map(|&(z, _, _)| (0..z).map(|r| 18 + (r % 5) as u8).collect()).collect();
-        let ziele: Vec<Vec<u8>> = formen.iter().map(|&(z, _, _)| (0..z).map(|r| 2 + (r % 3) as u8).collect()).collect();
+        let eingaben: Vec<Vec<Vec<i16>>> = formen
+            .iter()
+            .map(|&(_, s, b)| {
+                (0..b)
+                    .map(|_| (0..s).map(|_| zufall() as i16).collect())
+                    .collect()
+            })
+            .collect();
+        let xs: Vec<Vec<&[i16]>> = eingaben
+            .iter()
+            .map(|e| e.iter().map(|v| v.as_slice()).collect())
+            .collect();
+        let shifts: Vec<Vec<u8>> = formen
+            .iter()
+            .map(|&(z, _, _)| (0..z).map(|r| 18 + (r % 5) as u8).collect())
+            .collect();
+        let ziele: Vec<Vec<u8>> = formen
+            .iter()
+            .map(|&(z, _, _)| (0..z).map(|r| 2 + (r % 3) as u8).collect())
+            .collect();
         let matrizen: Vec<Gewichtsmatrix<'_>> = formen
             .iter()
             .enumerate()
-            .map(|(i, &(z, s, _))| Vierbitmatrix::neu(&codes[i], &gitter[i], z, s).expect("Form").into())
+            .map(|(i, &(z, s, _))| {
+                Vierbitmatrix::neu(&codes[i], &gitter[i], z, s)
+                    .expect("Form")
+                    .into()
+            })
             .collect();
         let cpu: Vec<Vec<Vec<i16>>> = (0..formen.len())
-            .map(|i| linear_matrix_pc_stapel_cpu(&xs[i], matrizen[i], formen[i].1, &shifts[i], 9, &ziele[i]))
+            .map(|i| {
+                linear_matrix_pc_stapel_cpu(
+                    &xs[i],
+                    matrizen[i],
+                    formen[i].1,
+                    &shifts[i],
+                    9,
+                    &ziele[i],
+                )
+            })
             .collect();
-        assert!(cpu[0].iter().flatten().any(|&v| v != 0 && v != i16::MAX && v != i16::MIN), "nur Nullen oder Saettigung");
+        assert!(
+            cpu[0]
+                .iter()
+                .flatten()
+                .any(|&v| v != 0 && v != i16::MAX && v != i16::MIN),
+            "nur Nullen oder Saettigung"
+        );
 
         // Direkt, je Matrix fuer sich und alle in einem Befehlspuffer.
-        let abstaende: Vec<Vec<i8>> = (0..formen.len()).map(|i| abstaende_fuer(&shifts[i], 9, &|z| ziele[i][z])).collect();
+        let abstaende: Vec<Vec<i8>> = (0..formen.len())
+            .map(|i| abstaende_fuer(&shifts[i], 9, &|z| ziele[i][z]))
+            .collect();
         let jobs: Vec<geraet::Vierbitjob<'_>> = (0..formen.len())
-            .map(|i| geraet::Vierbitjob { xs: &xs[i], codes: &codes[i], gitter: &gitter[i], spalten: formen[i].1, abstaende: &abstaende[i] })
+            .map(|i| geraet::Vierbitjob {
+                xs: &xs[i],
+                codes: &codes[i],
+                gitter: &gitter[i],
+                spalten: formen[i].1,
+                abstaende: &abstaende[i],
+            })
             .collect();
         for (i, job) in jobs.iter().enumerate() {
-            let einzeln = geraet::direkt_vierbit(std::slice::from_ref(job)).expect("GPU bereit").expect("Befehlspuffer");
+            let einzeln = geraet::direkt_vierbit(std::slice::from_ref(job))
+                .expect("GPU bereit")
+                .expect("Befehlspuffer");
             assert_eq!(einzeln[0], cpu[i], "{:?}, direkt", formen[i]);
         }
-        assert_eq!(geraet::direkt_vierbit(&jobs).expect("GPU bereit").expect("Befehlspuffer"), cpu, "alle zusammen");
+        assert_eq!(
+            geraet::direkt_vierbit(&jobs)
+                .expect("GPU bereit")
+                .expect("Befehlspuffer"),
+            cpu,
+            "alle zusammen"
+        );
 
         // Ueber die Weiche, mit erzwungener GPU; der Zaehler belegt es.
         let vorher_schwelle = schwelle();
         schwelle_setzen(1);
         let gezaehlt = gerechnet();
         let einzeln: Vec<Vec<Vec<i16>>> = (0..formen.len())
-            .map(|i| linear_matrix_pc_stapel(&xs[i], matrizen[i], formen[i].1, &shifts[i], 9, &ziele[i]))
+            .map(|i| {
+                linear_matrix_pc_stapel(&xs[i], matrizen[i], formen[i].1, &shifts[i], 9, &ziele[i])
+            })
             .collect();
         let nach_einzeln = gerechnet();
         let auftraege: Vec<Stapelauftrag<'_>> = (0..formen.len())
@@ -582,10 +748,20 @@ mod tests {
         let nach_vielen = gerechnet();
         schwelle_setzen(vorher_schwelle);
         assert_eq!(einzeln, cpu, "ueber die Weiche, einzeln");
-        assert_eq!(viele, linear_w8a16_stapel_viele_cpu(&auftraege), "ueber die Weiche, viele");
+        assert_eq!(
+            viele,
+            linear_w8a16_stapel_viele_cpu(&auftraege),
+            "ueber die Weiche, viele"
+        );
         assert_eq!(viele, cpu);
-        assert!(nach_einzeln >= gezaehlt + formen.len(), "die Weiche hat die GPU fuer einzelne Stapel nicht genommen");
-        assert!(nach_vielen >= nach_einzeln + formen.len(), "die Weiche hat die GPU fuer viele Stapel nicht genommen");
+        assert!(
+            nach_einzeln >= gezaehlt + formen.len(),
+            "die Weiche hat die GPU fuer einzelne Stapel nicht genommen"
+        );
+        assert!(
+            nach_vielen >= nach_einzeln + formen.len(),
+            "die Weiche hat die GPU fuer viele Stapel nicht genommen"
+        );
     }
 
     /// **Die GPU rechnet Bit fuer Bit wie die CPU**, ueber Formen, die das
@@ -614,19 +790,22 @@ mod tests {
         ];
         for (zeilen, spalten, stapel) in formen {
             let w: Vec<i8> = (0..zeilen * spalten).map(|_| zufall() as i8).collect();
-            let eingaben: Vec<Vec<i16>> =
-                (0..stapel).map(|_| (0..spalten).map(|_| zufall() as i16).collect()).collect();
+            let eingaben: Vec<Vec<i16>> = (0..stapel)
+                .map(|_| (0..spalten).map(|_| zufall() as i16).collect())
+                .collect();
             let xs: Vec<&[i16]> = eingaben.iter().map(|e| e.as_slice()).collect();
             let w_shifts: Vec<u8> = (0..zeilen).map(|_| (zufall() % 8) as u8).collect();
             let ziele: Vec<u8> = (0..zeilen).map(|_| (zufall() % 24) as u8).collect();
             let act = 9u8;
-            let abstaende: Vec<i8> =
-                (0..zeilen).map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8).collect();
+            let abstaende: Vec<i8> = (0..zeilen)
+                .map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8)
+                .collect();
 
             let gpu = geraet::direkt(&xs, &w, spalten, &abstaende)
                 .expect("verfuegbar, also ein Kontext")
                 .expect("die GPU hat gerechnet");
-            let cpu = crate::linear::linear_w8a16_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
+            let cpu =
+                crate::linear::linear_w8a16_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
             assert_eq!(gpu, cpu, "{zeilen} x {spalten} bei {stapel} Eingaben");
         }
     }
@@ -641,19 +820,31 @@ mod tests {
             return;
         }
         let mut zufall = xorshift(0xa8a8);
-        let formen = [(1usize, 1usize, 1usize), (1, 7, 3), (63, 64, 15), (65, 33, 17), (129, 250, 40), (2560, 1280, 300)];
+        let formen = [
+            (1usize, 1usize, 1usize),
+            (1, 7, 3),
+            (63, 64, 15),
+            (65, 33, 17),
+            (129, 250, 40),
+            (2560, 1280, 300),
+        ];
         for (zeilen, spalten, stapel) in formen {
             let w: Vec<i8> = (0..zeilen * spalten).map(|_| zufall() as i8).collect();
-            let eingaben: Vec<Vec<i8>> = (0..stapel).map(|_| (0..spalten).map(|_| zufall() as i8).collect()).collect();
+            let eingaben: Vec<Vec<i8>> = (0..stapel)
+                .map(|_| (0..spalten).map(|_| zufall() as i8).collect())
+                .collect();
             let xs: Vec<&[i8]> = eingaben.iter().map(|e| e.as_slice()).collect();
             let w_shifts: Vec<u8> = (0..zeilen).map(|_| (zufall() % 8) as u8).collect();
             let ziele: Vec<u8> = (0..zeilen).map(|_| (zufall() % 24) as u8).collect();
             let act = 9u8;
-            let abstaende: Vec<i8> = (0..zeilen).map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8).collect();
+            let abstaende: Vec<i8> = (0..zeilen)
+                .map(|z| (w_shifts[z] + act) as i8 - ziele[z] as i8)
+                .collect();
             let gpu = geraet::direkt_a8(&xs, &w, spalten, &abstaende)
                 .expect("verfuegbar, also ein Kontext")
                 .expect("die GPU hat gerechnet");
-            let cpu = crate::linear::linear_w8a8_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
+            let cpu =
+                crate::linear::linear_w8a8_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
             assert_eq!(gpu, cpu, "{zeilen} x {spalten} bei {stapel} Eingaben");
         }
     }
@@ -670,7 +861,9 @@ mod tests {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     #[test]
     fn die_schwelle_laesst_sich_zur_laufzeit_setzen() {
-        let _allein = SCHWELLE_IN_BENUTZUNG.lock().unwrap_or_else(|e| e.into_inner());
+        let _allein = SCHWELLE_IN_BENUTZUNG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !gpu_bereit() {
             return;
         }
@@ -681,7 +874,10 @@ mod tests {
         let shifts = vec![2u8; 16];
 
         schwelle_setzen(0);
-        assert!(stapel(&xs, &w, 40, &shifts, 6, &|_| 5).is_none(), "abgeschaltet und doch gerechnet");
+        assert!(
+            stapel(&xs, &w, 40, &shifts, 6, &|_| 5).is_none(),
+            "abgeschaltet und doch gerechnet"
+        );
 
         schwelle_setzen(1);
         let gezaehlt = gerechnet();
@@ -699,21 +895,47 @@ mod tests {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     #[test]
     fn viele_auftraege_rechnen_wie_die_cpu() {
-        use crate::linear::{linear_w8a16_stapel_viele, linear_w8a16_stapel_viele_cpu, Ausgangsskala, Stapelauftrag};
-        let _allein = SCHWELLE_IN_BENUTZUNG.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::linear::{
+            linear_w8a16_stapel_viele, linear_w8a16_stapel_viele_cpu, Ausgangsskala, Stapelauftrag,
+        };
+        let _allein = SCHWELLE_IN_BENUTZUNG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !gpu_bereit() {
             return;
         }
         let mut zufall = xorshift(0x5eed_0371);
-        let formen = [(768usize, 2048usize, 23usize), (2048, 768, 5), (65, 17, 1), (130, 1003, 40), (9, 9, 0)];
-        let w: Vec<Vec<i8>> = formen.iter().map(|(z, s, _)| (0..z * s).map(|_| zufall() as i8).collect()).collect();
+        let formen = [
+            (768usize, 2048usize, 23usize),
+            (2048, 768, 5),
+            (65, 17, 1),
+            (130, 1003, 40),
+            (9, 9, 0),
+        ];
+        let w: Vec<Vec<i8>> = formen
+            .iter()
+            .map(|(z, s, _)| (0..z * s).map(|_| zufall() as i8).collect())
+            .collect();
         let e: Vec<Vec<Vec<i16>>> = formen
             .iter()
-            .map(|(_, s, b)| (0..*b).map(|_| (0..*s).map(|_| zufall() as i16).collect()).collect())
+            .map(|(_, s, b)| {
+                (0..*b)
+                    .map(|_| (0..*s).map(|_| zufall() as i16).collect())
+                    .collect()
+            })
             .collect();
-        let xs: Vec<Vec<&[i16]>> = e.iter().map(|v| v.iter().map(|x| x.as_slice()).collect()).collect();
-        let shifts: Vec<Vec<u8>> = formen.iter().map(|(z, _, _)| (0..*z).map(|_| (zufall() % 8) as u8).collect()).collect();
-        let ziele: Vec<Vec<u8>> = formen.iter().map(|(z, _, _)| (0..*z).map(|_| (zufall() % 20) as u8).collect()).collect();
+        let xs: Vec<Vec<&[i16]>> = e
+            .iter()
+            .map(|v| v.iter().map(|x| x.as_slice()).collect())
+            .collect();
+        let shifts: Vec<Vec<u8>> = formen
+            .iter()
+            .map(|(z, _, _)| (0..*z).map(|_| (zufall() % 8) as u8).collect())
+            .collect();
+        let ziele: Vec<Vec<u8>> = formen
+            .iter()
+            .map(|(z, _, _)| (0..*z).map(|_| (zufall() % 20) as u8).collect())
+            .collect();
         let auftraege: Vec<Stapelauftrag<'_>> = (0..formen.len())
             .map(|i| Stapelauftrag {
                 xs: &xs[i],
@@ -721,7 +943,11 @@ mod tests {
                 in_features: formen[i].1,
                 w_shifts: &shifts[i],
                 act_frac_bits: 9,
-                aus: if i % 2 == 0 { Ausgangsskala::JeZeile(&ziele[i]) } else { Ausgangsskala::Eine(12) },
+                aus: if i % 2 == 0 {
+                    Ausgangsskala::JeZeile(&ziele[i])
+                } else {
+                    Ausgangsskala::Eine(12)
+                },
             })
             .collect();
         let vorher_schwelle = schwelle();
@@ -737,26 +963,41 @@ mod tests {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     #[test]
     fn die_weiche_in_linear_nimmt_die_gpu() {
-        let _allein = SCHWELLE_IN_BENUTZUNG.lock().unwrap_or_else(|e| e.into_inner());
+        let _allein = SCHWELLE_IN_BENUTZUNG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !gpu_bereit() || schwelle() == 0 {
             return;
         }
         let mut zufall = xorshift(0xabcd);
         let (zeilen, spalten, stapel) = (96usize, 200usize, schwelle().max(1) + 3);
         let w: Vec<i8> = (0..zeilen * spalten).map(|_| zufall() as i8).collect();
-        let eingaben: Vec<Vec<i16>> =
-            (0..stapel).map(|_| (0..spalten).map(|_| zufall() as i16).collect()).collect();
+        let eingaben: Vec<Vec<i16>> = (0..stapel)
+            .map(|_| (0..spalten).map(|_| zufall() as i16).collect())
+            .collect();
         let xs: Vec<&[i16]> = eingaben.iter().map(|e| e.as_slice()).collect();
         let w_shifts = vec![6u8; zeilen];
         let ziele: Vec<u8> = (0..zeilen).map(|z| 4 + (z % 5) as u8).collect();
 
         let vorher = gerechnet();
         let skalar = crate::linear::linear_w8a16_stapel(&xs, &w, spalten, &w_shifts, 8, 5);
-        let je_kanal = crate::linear::linear_w8a16_pc_stapel(&xs, &w, spalten, &w_shifts, 8, &ziele);
-        assert!(gerechnet() >= vorher + 2, "die Weiche hat die GPU nicht genommen");
+        let je_kanal =
+            crate::linear::linear_w8a16_pc_stapel(&xs, &w, spalten, &w_shifts, 8, &ziele);
+        assert!(
+            gerechnet() >= vorher + 2,
+            "die Weiche hat die GPU nicht genommen"
+        );
 
-        let cpu_skalar = crate::linear::linear_w8a16_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, 8, &vec![5u8; zeilen]);
-        let cpu_je_kanal = crate::linear::linear_w8a16_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, 8, &ziele);
+        let cpu_skalar = crate::linear::linear_w8a16_pc_stapel_cpu(
+            &xs,
+            &w,
+            spalten,
+            &w_shifts,
+            8,
+            &vec![5u8; zeilen],
+        );
+        let cpu_je_kanal =
+            crate::linear::linear_w8a16_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, 8, &ziele);
         assert_eq!(skalar, cpu_skalar);
         assert_eq!(je_kanal, cpu_je_kanal);
     }

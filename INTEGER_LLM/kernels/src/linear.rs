@@ -18,7 +18,6 @@
 // Referenzformel ist beim Nachrechnen mehr wert als die Namenskonvention.
 #![allow(non_snake_case)]
 
-
 use crate::fixed_point::{clamp_i16_from_i64, rescale, rescale_i64};
 use crate::ternaer::{Eingabe, Ternaermatrix};
 use crate::vierbit::Vierbitmatrix;
@@ -63,7 +62,9 @@ impl<'a> Gewichtsmatrix<'a> {
     #[inline]
     pub fn zeile_mal(&self, z: usize, in_features: usize, e: &Eingabe<'_>) -> i64 {
         match self {
-            Gewichtsmatrix::Int8(w) => crate::dot::int8_zeile(&w[z * in_features..(z + 1) * in_features], e),
+            Gewichtsmatrix::Int8(w) => {
+                crate::dot::int8_zeile(&w[z * in_features..(z + 1) * in_features], e)
+            }
             Gewichtsmatrix::Ternaer(t) => t.zeile_mal_mit(z, e),
             Gewichtsmatrix::Vierbit(v) => v.zeile_mal_mit(z, e),
         }
@@ -77,7 +78,13 @@ impl<'a> Gewichtsmatrix<'a> {
     /// mit dem zerlegten Kern je 16 Werte einmal fuer bis zu vier Eingaben
     /// geladen ([`crate::dot::int8_zeile_viele`]), sonst Eingabe fuer Eingabe.
     #[inline]
-    pub fn zeile_mal_viele(&self, z: usize, in_features: usize, e: &[Eingabe<'_>], aus: &mut [i64]) {
+    pub fn zeile_mal_viele(
+        &self,
+        z: usize,
+        in_features: usize,
+        e: &[Eingabe<'_>],
+        aus: &mut [i64],
+    ) {
         match self {
             Gewichtsmatrix::Int8(w) => {
                 let zeile = &w[z * in_features..(z + 1) * in_features];
@@ -351,7 +358,15 @@ pub fn linear_w8a16(
     act_frac_bits: u8,
     out_frac_bits: u8,
 ) -> Vec<i16> {
-    linear_matrix_als(x, Gewichtsmatrix::Int8(W), in_features, w_shifts, act_frac_bits, out_frac_bits, "linear_w8a16")
+    linear_matrix_als(
+        x,
+        Gewichtsmatrix::Int8(W),
+        in_features,
+        w_shifts,
+        act_frac_bits,
+        out_frac_bits,
+        "linear_w8a16",
+    )
 }
 
 /// [`linear_w8a16`] fuer jede Gewichtsart ([`Gewichtsmatrix`]).
@@ -363,7 +378,15 @@ pub fn linear_matrix(
     act_frac_bits: u8,
     out_frac_bits: u8,
 ) -> Vec<i16> {
-    linear_matrix_als(x, W, in_features, w_shifts, act_frac_bits, out_frac_bits, "linear_matrix")
+    linear_matrix_als(
+        x,
+        W,
+        in_features,
+        w_shifts,
+        act_frac_bits,
+        out_frac_bits,
+        "linear_matrix",
+    )
 }
 
 fn linear_matrix_als(
@@ -412,7 +435,15 @@ pub fn linear_w8a16_pc(
     act_frac_bits: u8,
     out_frac_bits: &[u8],
 ) -> Vec<i16> {
-    linear_matrix_pc_als(x, Gewichtsmatrix::Int8(W), in_features, w_shifts, act_frac_bits, out_frac_bits, "linear_w8a16_pc")
+    linear_matrix_pc_als(
+        x,
+        Gewichtsmatrix::Int8(W),
+        in_features,
+        w_shifts,
+        act_frac_bits,
+        out_frac_bits,
+        "linear_w8a16_pc",
+    )
 }
 
 /// [`linear_w8a16_pc`] fuer jede Gewichtsart ([`Gewichtsmatrix`]).
@@ -424,7 +455,15 @@ pub fn linear_matrix_pc(
     act_frac_bits: u8,
     out_frac_bits: &[u8],
 ) -> Vec<i16> {
-    linear_matrix_pc_als(x, W, in_features, w_shifts, act_frac_bits, out_frac_bits, "linear_matrix_pc")
+    linear_matrix_pc_als(
+        x,
+        W,
+        in_features,
+        w_shifts,
+        act_frac_bits,
+        out_frac_bits,
+        "linear_matrix_pc",
+    )
 }
 
 fn linear_matrix_pc_als(
@@ -469,7 +508,11 @@ pub fn add_bias_i16(out: &mut [i16], bias: &[i16], bias_shifts: &[u8], out_frac_
         out.len(),
         bias.len()
     );
-    assert_eq!(bias.len(), bias_shifts.len(), "add_bias_i16: eine Skala je Bias-Element");
+    assert_eq!(
+        bias.len(),
+        bias_shifts.len(),
+        "add_bias_i16: eine Skala je Bias-Element"
+    );
     for ((o, b), &b_shift) in out.iter_mut().zip(bias.iter()).zip(bias_shifts.iter()) {
         let bias_rescaled = rescale(*b as i32, b_shift, out_frac_bits);
         *o = clamp_i16_from_i64((*o as i64) + (bias_rescaled as i64));
@@ -542,7 +585,10 @@ mod stapeltests {
             .iter()
             .enumerate()
             .map(|(i, (z, sp))| {
-                zufall(z * sp, 7 + i as u64).into_iter().map(|v| (v % 127) as i8).collect()
+                zufall(z * sp, 7 + i as u64)
+                    .into_iter()
+                    .map(|v| (v % 127) as i8)
+                    .collect()
             })
             .collect();
         let eingaben: Vec<Vec<i16>> = formen
@@ -594,7 +640,11 @@ mod stapeltests {
             );
             anfang += z;
         }
-        assert_eq!(anfang, gebuendelt.len(), "das Buendel ist laenger als seine Teile");
+        assert_eq!(
+            anfang,
+            gebuendelt.len(),
+            "das Buendel ist laenger als seine Teile"
+        );
     }
 
     /// **Viele Stapel sind dasselbe wie jeder Stapel einzeln**, mit
@@ -604,21 +654,46 @@ mod stapeltests {
     fn viele_stapel_sind_dasselbe_wie_einzeln() {
         // Auch mehr Eingaben als eine Kachel und mehr Zeilen als ein Block
         // der CPU-Fassung (32).
-        let formen = [(3usize, 8usize, 5usize), (17, 33, 0), (64, 128, 2), (2, 2049, 7), (1, 4, 1), (70, 130, 40), (33, 64, 9)];
+        let formen = [
+            (3usize, 8usize, 5usize),
+            (17, 33, 0),
+            (64, 128, 2),
+            (2, 2049, 7),
+            (1, 4, 1),
+            (70, 130, 40),
+            (33, 64, 9),
+        ];
         let gewichte: Vec<Vec<i8>> = formen
             .iter()
             .enumerate()
-            .map(|(i, (z, sp, _))| zufall(z * sp, 3 + i as u64).into_iter().map(|v| (v % 127) as i8).collect())
+            .map(|(i, (z, sp, _))| {
+                zufall(z * sp, 3 + i as u64)
+                    .into_iter()
+                    .map(|v| (v % 127) as i8)
+                    .collect()
+            })
             .collect();
         let eingaben: Vec<Vec<Vec<i16>>> = formen
             .iter()
             .enumerate()
-            .map(|(i, (_, sp, b))| (0..*b).map(|j| zufall(*sp, 50 + (i * 10 + j) as u64)).collect())
+            .map(|(i, (_, sp, b))| {
+                (0..*b)
+                    .map(|j| zufall(*sp, 50 + (i * 10 + j) as u64))
+                    .collect()
+            })
             .collect();
-        let scheiben: Vec<Vec<&[i16]>> =
-            eingaben.iter().map(|e| e.iter().map(|v| v.as_slice()).collect()).collect();
-        let shifts: Vec<Vec<u8>> = formen.iter().map(|(z, _, _)| (0..*z).map(|r| 3 + (r % 4) as u8).collect()).collect();
-        let je_zeile: Vec<Vec<u8>> = formen.iter().map(|(z, _, _)| (0..*z).map(|r| 4 + (r % 3) as u8).collect()).collect();
+        let scheiben: Vec<Vec<&[i16]>> = eingaben
+            .iter()
+            .map(|e| e.iter().map(|v| v.as_slice()).collect())
+            .collect();
+        let shifts: Vec<Vec<u8>> = formen
+            .iter()
+            .map(|(z, _, _)| (0..*z).map(|r| 3 + (r % 4) as u8).collect())
+            .collect();
+        let je_zeile: Vec<Vec<u8>> = formen
+            .iter()
+            .map(|(z, _, _)| (0..*z).map(|r| 4 + (r % 3) as u8).collect())
+            .collect();
         let auftraege: Vec<Stapelauftrag<'_>> = formen
             .iter()
             .enumerate()
@@ -628,7 +703,11 @@ mod stapeltests {
                 in_features: *sp,
                 w_shifts: &shifts[i],
                 act_frac_bits: 7,
-                aus: if i % 2 == 0 { Ausgangsskala::Eine(6) } else { Ausgangsskala::JeZeile(&je_zeile[i]) },
+                aus: if i % 2 == 0 {
+                    Ausgangsskala::Eine(6)
+                } else {
+                    Ausgangsskala::JeZeile(&je_zeile[i])
+                },
             })
             .collect();
         let viele = linear_w8a16_stapel_viele(&auftraege);
@@ -676,9 +755,23 @@ mod tests {
             s ^= s << 17;
             s
         };
-        let w: Vec<i8> = (0..zeilen * spalten).map(|i| if i % 11 == 0 { -128 } else { zufall() as i8 }).collect();
+        let w: Vec<i8> = (0..zeilen * spalten)
+            .map(|i| if i % 11 == 0 { -128 } else { zufall() as i8 })
+            .collect();
         let eingaben: Vec<Vec<i8>> = (0..stapel)
-            .map(|b| (0..spalten).map(|i| if b == 0 { -128 } else if i % 7 == 0 { 127 } else { zufall() as i8 }).collect())
+            .map(|b| {
+                (0..spalten)
+                    .map(|i| {
+                        if b == 0 {
+                            -128
+                        } else if i % 7 == 0 {
+                            127
+                        } else {
+                            zufall() as i8
+                        }
+                    })
+                    .collect()
+            })
             .collect();
         let xs: Vec<&[i8]> = eingaben.iter().map(|e| e.as_slice()).collect();
         let w_shifts: Vec<u8> = (0..zeilen).map(|z| (z % 9) as u8).collect();
@@ -687,16 +780,24 @@ mod tests {
         let aus = linear_w8a8_pc_stapel_cpu(&xs, &w, spalten, &w_shifts, act, &ziele);
         for (b, x) in eingaben.iter().enumerate() {
             for z in 0..zeilen {
-                let acc: i64 = (0..spalten).map(|i| i64::from(w[z * spalten + i]) * i64::from(x[i])).sum();
+                let acc: i64 = (0..spalten)
+                    .map(|i| i64::from(w[z * spalten + i]) * i64::from(x[i]))
+                    .sum();
                 let erwartet = clamp_i16_from_i64(rescale_i64(acc, w_shifts[z] + act, ziele[z]));
                 assert_eq!(aus[b][z], erwartet, "Eingabe {b}, Zeile {z}");
             }
         }
         // Gegenprobe: dieselbe Rechnung mit int16-Eingaben (W8A16) liefert
         // fuer dieselben Werte dieselbe Zahl.
-        let breit: Vec<Vec<i16>> = eingaben.iter().map(|e| e.iter().map(|v| i16::from(*v)).collect()).collect();
+        let breit: Vec<Vec<i16>> = eingaben
+            .iter()
+            .map(|e| e.iter().map(|v| i16::from(*v)).collect())
+            .collect();
         let xs16: Vec<&[i16]> = breit.iter().map(|e| e.as_slice()).collect();
-        assert_eq!(linear_w8a16_pc_stapel(&xs16, &w, spalten, &w_shifts, act, &ziele), aus);
+        assert_eq!(
+            linear_w8a16_pc_stapel(&xs16, &w, spalten, &w_shifts, act, &ziele),
+            aus
+        );
     }
 
     #[test]
@@ -838,7 +939,10 @@ mod kerngrenze_probe {
         // und die Pruefung vergliche viermal dasselbe.
         let zeilen = 2048;
         let ein = 1024;
-        assert!(zeilen * ein > PARALLEL_AB, "die Matrix loest den verteilten Zweig nicht aus");
+        assert!(
+            zeilen * ein > PARALLEL_AB,
+            "die Matrix loest den verteilten Zweig nicht aus"
+        );
 
         let x: Vec<i16> = (0..ein).map(|i| ((i * 37) % 401) as i16 - 200).collect();
         let w: Vec<i8> = (0..zeilen * ein).map(|i| ((i * 31) % 255) as i8).collect();
@@ -852,7 +956,11 @@ mod kerngrenze_probe {
 
         for n in [2usize, 3, 8, 64] {
             kerngrenze_setzen(n);
-            assert_eq!(rechnen(), einkernig, "bei {n} Kernen kam etwas anderes heraus");
+            assert_eq!(
+                rechnen(),
+                einkernig,
+                "bei {n} Kernen kam etwas anderes heraus"
+            );
         }
 
         kerngrenze_setzen(0);
@@ -863,7 +971,9 @@ mod kerngrenze_probe {
     /// eine Grenze von null gibt sie wieder frei.
     #[test]
     fn die_grenze_bleibt_zwischen_eins_und_der_maschine() {
-        let vorhanden = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let vorhanden = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
         kerngrenze_setzen(100_000);
         assert_eq!(max_threads(), vorhanden, "die Grenze hat Kerne erfunden");
         kerngrenze_setzen(0);
@@ -900,7 +1010,7 @@ pub struct Buendelteil<'a> {
     /// ⚑ **Dieselbe Matrix dauerhaft auf einer Karte**, falls der Besitzer
     /// sie dort angelegt hat (12.99i, Stufe 2a). Dann rechnet die Karte
     /// diesen Teil, mit derselben Zeilenformel; `None` heisst CPU.
-    pub karte: Option<&'a crate::ressourcen::karten::Dauermatrix>,
+    pub karte: Option<&'a crate::ressourcen::beschleunigt::Dauermatrix>,
 }
 
 impl Buendelteil<'_> {
@@ -955,8 +1065,10 @@ pub fn linear_w8a16_buendel(teile: &[Buendelteil<'_>]) -> Vec<i16> {
     // ⚑ **Die Teile mit Dauermatrix auf den Karten** (12.99i, Stufe 2a), je
     //   Karte gesammelt mit einem Abgleich; der Abstand je Zeile ist derselbe
     //   wie unten in `rescale_i64`. Scheitert eine Karte, rechnet die CPU.
-    let mit_karte: Vec<usize> = (0..teile.len()).filter(|&i| teile[i].karte.is_some()).collect();
-    let auftraege: Option<Vec<crate::ressourcen::karten::Dauerauftrag<'_>>> = mit_karte
+    let mit_karte: Vec<usize> = (0..teile.len())
+        .filter(|&i| teile[i].karte.is_some())
+        .collect();
+    let auftraege: Option<Vec<crate::ressourcen::beschleunigt::Dauerauftrag<'_>>> = mit_karte
         .iter()
         .map(|&i| {
             let t = &teile[i];
@@ -969,13 +1081,25 @@ pub fn linear_w8a16_buendel(teile: &[Buendelteil<'_>]) -> Vec<i16> {
                     i8::try_from(t.w_shifts[z] as i16 + t.act_frac_bits as i16 - ziel as i16).ok()
                 })
                 .collect();
-            Some(crate::ressourcen::karten::Dauerauftrag { matrix: t.karte?, x: t.x, abstaende: abstaende? })
+            Some(crate::ressourcen::beschleunigt::Dauerauftrag {
+                matrix: t.karte?,
+                x: t.x,
+                abstaende: abstaende?,
+            })
         })
         .collect();
     let rest: Vec<Buendelteil<'_>> = teile
         .iter()
         .filter(|t| t.karte.is_none())
-        .map(|t| Buendelteil { w: t.w, x: t.x, in_features: t.in_features, w_shifts: t.w_shifts, act_frac_bits: t.act_frac_bits, aus: t.aus, karte: None })
+        .map(|t| Buendelteil {
+            w: t.w,
+            x: t.x,
+            in_features: t.in_features,
+            w_shifts: t.w_shifts,
+            act_frac_bits: t.act_frac_bits,
+            aus: t.aus,
+            karte: None,
+        })
         .collect();
     // ⚑ **Karte und CPU zugleich** (Ressourcenverteiler, 2026-12-14): Liegen
     //   nicht alle Teile auf einer Karte, rechnet die Karte in einem eigenen
@@ -984,10 +1108,13 @@ pub fn linear_w8a16_buendel(teile: &[Buendelteil<'_>]) -> Vec<i16> {
     //   bisher in der Reihenfolge der Teile; jede Zeile bleibt ihr eigenes
     //   Skalarprodukt, also dieselben Zahlen.
     let (von_karte, cpu) = if rest.is_empty() {
-        (auftraege.map(|a| crate::ressourcen::karten::dauer_rechnen(&a)), Vec::new())
+        (
+            auftraege.map(|a| crate::ressourcen::beschleunigt::dauer_rechnen(&a)),
+            Vec::new(),
+        )
     } else {
         std::thread::scope(|s| {
-            let karte = s.spawn(|| auftraege.map(|a| crate::ressourcen::karten::dauer_rechnen(&a)));
+            let karte = s.spawn(|| auftraege.map(|a| crate::ressourcen::beschleunigt::dauer_rechnen(&a)));
             let cpu = buendel_auf_der_cpu(&rest);
             (karte.join().unwrap_or(None), cpu)
         })
@@ -1093,7 +1220,11 @@ pub fn linear_w8a16_stapel_viele(auftraege: &[Stapelauftrag<'_>]) -> Vec<Vec<Vec
     for a in auftraege {
         a.w.form_pruefen("linear_stapel_viele", a.in_features, a.w_shifts.len());
         if let Ausgangsskala::JeZeile(f) = a.aus {
-            assert_eq!(f.len(), a.w_shifts.len(), "linear_stapel_viele: eine Ausgangsskala je Kanal (Fund 20)");
+            assert_eq!(
+                f.len(),
+                a.w_shifts.len(),
+                "linear_stapel_viele: eine Ausgangsskala je Kanal (Fund 20)"
+            );
         }
     }
     if auftraege.iter().all(|a| a.xs.is_empty()) {
@@ -1141,8 +1272,7 @@ pub fn linear_w8a16_stapel_viele_cpu(auftraege: &[Stapelauftrag<'_>]) -> Vec<Vec
         .iter()
         .map(|a| {
             let zeilen = a.w_shifts.len();
-            a.xs
-                .iter()
+            a.xs.iter()
                 .map(|_| {
                     let teil = flach[anfang..anfang + zeilen].to_vec();
                     anfang += zeilen;
@@ -1180,7 +1310,14 @@ pub fn linear_w8a16_stapel(
     act_frac_bits: u8,
     out_frac_bits: u8,
 ) -> Vec<Vec<i16>> {
-    linear_matrix_stapel(xs, Gewichtsmatrix::Int8(W), in_features, w_shifts, act_frac_bits, out_frac_bits)
+    linear_matrix_stapel(
+        xs,
+        Gewichtsmatrix::Int8(W),
+        in_features,
+        w_shifts,
+        act_frac_bits,
+        out_frac_bits,
+    )
 }
 
 /// [`linear_w8a16_stapel`] fuer jede Gewichtsart ([`Gewichtsmatrix`]).
@@ -1192,10 +1329,17 @@ pub fn linear_matrix_stapel(
     act_frac_bits: u8,
     out_frac_bits: u8,
 ) -> Vec<Vec<i16>> {
-    stapel_intern(xs, W, in_features, w_shifts, |z| {
-        let _ = z;
-        out_frac_bits
-    }, act_frac_bits)
+    stapel_intern(
+        xs,
+        W,
+        in_features,
+        w_shifts,
+        |z| {
+            let _ = z;
+            out_frac_bits
+        },
+        act_frac_bits,
+    )
 }
 
 /// **W8A8 fuer viele Eingaben**: Gewichte und Aktivierungen in int8, eine
@@ -1219,11 +1363,19 @@ pub fn linear_w8a8_pc_stapel(
     out_frac_bits: &[u8],
 ) -> Vec<Vec<i16>> {
     Gewichtsmatrix::Int8(W).form_pruefen("linear_w8a8_pc_stapel", in_features, w_shifts.len());
-    assert_eq!(out_frac_bits.len(), w_shifts.len(), "linear_w8a8_pc_stapel: eine Ausgangsskala je Kanal");
+    assert_eq!(
+        out_frac_bits.len(),
+        w_shifts.len(),
+        "linear_w8a8_pc_stapel: eine Ausgangsskala je Kanal"
+    );
     if xs.is_empty() {
         return Vec::new();
     }
-    if let Some(aus) = crate::ressourcen::stapel_a8(xs, W, in_features, w_shifts, act_frac_bits, &|z| out_frac_bits[z]) {
+    if let Some(aus) =
+        crate::ressourcen::stapel_a8(xs, W, in_features, w_shifts, act_frac_bits, &|z| {
+            out_frac_bits[z]
+        })
+    {
         return aus;
     }
     linear_w8a8_pc_stapel_cpu(xs, W, in_features, w_shifts, act_frac_bits, out_frac_bits)
@@ -1243,14 +1395,25 @@ pub fn linear_w8a8_pc_stapel_cpu(
     if b == 0 {
         return Vec::new();
     }
-    let flach = crate::fadenpool::rechnen_breit(zeilen, b, stapelfaeden(zeilen, in_features, b), |z, ziel| {
-        let zeile = &W[z * in_features..(z + 1) * in_features];
-        for (wert, x) in ziel.iter_mut().zip(xs) {
-            let acc = crate::dot::dot_i8_i8(zeile, x);
-            *wert = clamp_i16_from_i64(rescale_i64(acc, w_shifts[z] + act_frac_bits, out_frac_bits[z]));
-        }
-    });
-    (0..b).map(|i| (0..zeilen).map(|z| flach[z * b + i]).collect()).collect()
+    let flach = crate::fadenpool::rechnen_breit(
+        zeilen,
+        b,
+        stapelfaeden(zeilen, in_features, b),
+        |z, ziel| {
+            let zeile = &W[z * in_features..(z + 1) * in_features];
+            for (wert, x) in ziel.iter_mut().zip(xs) {
+                let acc = crate::dot::dot_i8_i8(zeile, x);
+                *wert = clamp_i16_from_i64(rescale_i64(
+                    acc,
+                    w_shifts[z] + act_frac_bits,
+                    out_frac_bits[z],
+                ));
+            }
+        },
+    );
+    (0..b)
+        .map(|i| (0..zeilen).map(|z| flach[z * b + i]).collect())
+        .collect()
 }
 
 /// Wie [`linear_w8a16_stapel`], mit einer Ausgangsskala je Kanal.
@@ -1262,7 +1425,14 @@ pub fn linear_w8a16_pc_stapel(
     act_frac_bits: u8,
     out_frac_bits: &[u8],
 ) -> Vec<Vec<i16>> {
-    linear_matrix_pc_stapel(xs, Gewichtsmatrix::Int8(W), in_features, w_shifts, act_frac_bits, out_frac_bits)
+    linear_matrix_pc_stapel(
+        xs,
+        Gewichtsmatrix::Int8(W),
+        in_features,
+        w_shifts,
+        act_frac_bits,
+        out_frac_bits,
+    )
 }
 
 /// [`linear_w8a16_pc_stapel`] fuer jede Gewichtsart ([`Gewichtsmatrix`]).
@@ -1279,7 +1449,14 @@ pub fn linear_matrix_pc_stapel(
         out_frac_bits.len(),
         "linear_w8a16_pc_stapel: eine Ausgangsskala je Kanal (Fund 20)"
     );
-    stapel_intern(xs, W, in_features, w_shifts, |z| out_frac_bits[z], act_frac_bits)
+    stapel_intern(
+        xs,
+        W,
+        in_features,
+        w_shifts,
+        |z| out_frac_bits[z],
+        act_frac_bits,
+    )
 }
 
 /// Der gemeinsame Rumpf beider Stapelwege.
@@ -1305,7 +1482,9 @@ where
     }
     // ⚑ **Wo gerechnet wird, entscheidet `crate::ressourcen`**, fuer beide
     //   Gewichtsarten; `None` heisst, die CPU rechnet dieselbe Zahl.
-    if let Some(aus) = crate::ressourcen::stapel(xs, W, in_features, w_shifts, act_frac_bits, &out_frac) {
+    if let Some(aus) =
+        crate::ressourcen::stapel(xs, W, in_features, w_shifts, act_frac_bits, &out_frac)
+    {
         return aus;
     }
     stapel_cpu(xs, W, in_features, w_shifts, out_frac, act_frac_bits)
@@ -1313,7 +1492,11 @@ where
 
 /// Wie [`linear_matrix_pc_stapel`], **immer auf der CPU**, fuer jede
 /// Gewichtsart; aus demselben Grund wie [`linear_w8a16_pc_stapel_cpu`].
-#[cfg(any(all(feature = "metal", target_os = "macos"), feature = "cuda", feature = "rocm"))]
+#[cfg(any(
+    all(feature = "metal", target_os = "macos"),
+    feature = "cuda",
+    feature = "rocm"
+))]
 pub(crate) fn linear_matrix_pc_stapel_cpu(
     xs: &[&[i16]],
     W: Gewichtsmatrix<'_>,
@@ -1322,7 +1505,14 @@ pub(crate) fn linear_matrix_pc_stapel_cpu(
     act_frac_bits: u8,
     out_frac_bits: &[u8],
 ) -> Vec<Vec<i16>> {
-    stapel_cpu(xs, W, in_features, w_shifts, |z| out_frac_bits[z], act_frac_bits)
+    stapel_cpu(
+        xs,
+        W,
+        in_features,
+        w_shifts,
+        |z| out_frac_bits[z],
+        act_frac_bits,
+    )
 }
 
 /// Wie [`linear_w8a16_pc_stapel`], **immer auf der CPU**.
@@ -1338,7 +1528,14 @@ pub(crate) fn linear_w8a16_pc_stapel_cpu(
     act_frac_bits: u8,
     out_frac_bits: &[u8],
 ) -> Vec<Vec<i16>> {
-    stapel_cpu(xs, Gewichtsmatrix::Int8(W), in_features, w_shifts, |z| out_frac_bits[z], act_frac_bits)
+    stapel_cpu(
+        xs,
+        Gewichtsmatrix::Int8(W),
+        in_features,
+        w_shifts,
+        |z| out_frac_bits[z],
+        act_frac_bits,
+    )
 }
 
 /// Der Stapelweg auf der CPU.
@@ -1417,9 +1614,14 @@ pub(crate) fn kachelbreite(gepackt: bool) -> usize {
     use std::sync::OnceLock;
     static K: OnceLock<Option<usize>> = OnceLock::new();
     let gesetzt = *K.get_or_init(|| {
-        std::env::var("MYL_KACHEL").ok().and_then(|v| v.parse().ok()).filter(|&k: &usize| k > 0)
+        std::env::var("MYL_KACHEL")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&k: &usize| k > 0)
     });
-    gesetzt.unwrap_or(if gepackt { KACHEL_TERNAER } else { KACHEL }).min(KACHEL_HOECHSTENS)
+    gesetzt
+        .unwrap_or(if gepackt { KACHEL_TERNAER } else { KACHEL })
+        .min(KACHEL_HOECHSTENS)
 }
 
 /// Vorgabe der Kachelbreite fuer ternaere Gewichte.
@@ -1446,7 +1648,9 @@ pub(crate) const KACHEL_HOECHSTENS: usize = 64;
 /// Wie viele Faeden ein Stapel bekommt: wie eine einzelne Eingabe, nur
 /// dass jede Zeile `eingaben` Mal gerechnet wird.
 pub(crate) fn stapelfaeden(zeilen: usize, arbeit_je_zeile: usize, eingaben: usize) -> usize {
-    let arbeit = zeilen.saturating_mul(arbeit_je_zeile).saturating_mul(eingaben);
+    let arbeit = zeilen
+        .saturating_mul(arbeit_je_zeile)
+        .saturating_mul(eingaben);
     let kerne = max_threads();
     if arbeit < PARALLEL_AB || kerne < 2 || zeilen < 2 {
         1

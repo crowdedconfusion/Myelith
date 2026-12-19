@@ -296,11 +296,11 @@ pub fn selected_backend() -> String {
     //
     // ⚑ **Ebenso die Steckkarten** (2026-10-14), je Hersteller, wenn eine
     // Karte die Selbstpruefung bestanden hat und rechnen darf.
-    use integer_llm_kernels::ressourcen::karten;
+    use integer_llm_kernels::ressourcen::beschleunigt;
     let mut teile: Vec<&str> = Vec::new();
-    if karten::schwelle() > 0 {
-        for h in [karten::Hersteller::Nvidia, karten::Hersteller::Amd] {
-            if karten::hersteller_an(h) && karten::verfuegbar_fuer(h) {
+    if beschleunigt::schwelle() > 0 {
+        for h in [beschleunigt::Hersteller::Nvidia, beschleunigt::Hersteller::Amd] {
+            if beschleunigt::hersteller_an(h) && beschleunigt::verfuegbar_fuer(h) {
                 teile.push(h.rechenweg());
             }
         }
@@ -676,7 +676,7 @@ mod tests {
     /// bitgleiches Ergebnis, weil auf beiden Seiten die CPU rechnet, und
     /// hielte es für den GPU-Nachweis.
     ///
-    /// 📌 Seit dem 2026-10-14 gibt es echte Kerne (`kernels::ressourcen::karten`).
+    /// 📌 Seit dem 2026-10-14 gibt es echte Kerne (`kernels::ressourcen::beschleunigt`).
     /// Hat eine Karte die Selbstprüfung bestanden, rechnet der Weg, und es
     /// gibt für ihn nichts abzulehnen; sonst wird abgelehnt wie bei Metal.
     #[test]

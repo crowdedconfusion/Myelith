@@ -51,16 +51,28 @@ impl Attrappe {
 fn zeile(job: &Job<'_>, z: usize, x: &[i16]) -> i16 {
     let s = job.spalten;
     let summe: i64 = match job.w {
-        Gewichte::Int8(w) => w[z * s..(z + 1) * s].iter().zip(x).map(|(&w, &x)| w as i64 * x as i64).sum(),
-        Gewichte::Ternaer { muster, betraege } => crate::ternaer::Ternaermatrix::neu(muster, betraege, job.zeilen(), s)
-            .expect("ternaere Form")
-            .zeile_mal(z, x),
-        Gewichte::Vierbit { codes, gitter } => crate::vierbit::Vierbitmatrix::neu(codes, gitter, job.zeilen(), s)
-            .expect("Vierbitform")
-            .zeile_mal(z, x),
+        Gewichte::Int8(w) => w[z * s..(z + 1) * s]
+            .iter()
+            .zip(x)
+            .map(|(&w, &x)| w as i64 * x as i64)
+            .sum(),
+        Gewichte::Ternaer { muster, betraege } => {
+            crate::ternaer::Ternaermatrix::neu(muster, betraege, job.zeilen(), s)
+                .expect("ternaere Form")
+                .zeile_mal(z, x)
+        }
+        Gewichte::Vierbit { codes, gitter } => {
+            crate::vierbit::Vierbitmatrix::neu(codes, gitter, job.zeilen(), s)
+                .expect("Vierbitform")
+                .zeile_mal(z, x)
+        }
     };
     let a = job.abstaende[z];
-    let y = if a >= 0 { rshift_round_i64(summe, a as u8) } else { summe << (-a) };
+    let y = if a >= 0 {
+        rshift_round_i64(summe, a as u8)
+    } else {
+        summe << (-a)
+    };
     clamp_i16_from_i64(y)
 }
 
@@ -77,11 +89,16 @@ impl Rechner for Attrappe {
             .iter()
             .map(|t| {
                 let j = &jobs[t.auftrag];
-                j.xs.iter().flat_map(|x| (t.von..t.bis).map(move |z| zeile(j, z, x))).collect()
+                j.xs.iter()
+                    .flat_map(|x| (t.von..t.bis).map(move |z| zeile(j, z, x)))
+                    .collect()
             })
             .collect();
         self.teile.fetch_add(teile.len(), Ordering::Relaxed);
-        self.zeilen.fetch_add(teile.iter().map(|t| t.bis - t.von).sum::<usize>(), Ordering::Relaxed);
+        self.zeilen.fetch_add(
+            teile.iter().map(|t| t.bis - t.von).sum::<usize>(),
+            Ordering::Relaxed,
+        );
         Ok(aus)
     }
 }
@@ -116,12 +133,22 @@ fn daten(z: &mut Zufall, zeilen: usize, spalten: usize, stapel: usize, ternaer: 
         spalten,
         int8: (!ternaer).then(|| (0..zeilen * spalten).map(|_| z.naechste() as i8).collect()),
         muster: if ternaer {
-            (0..zeilen * spalten / 4).map(|_| (z.naechste() % 256) as u8).collect()
+            (0..zeilen * spalten / 4)
+                .map(|_| (z.naechste() % 256) as u8)
+                .collect()
         } else {
             Vec::new()
         },
-        betraege: if ternaer { (0..zeilen * gruppen).map(|_| (z.naechste() % 4_096) as i16).collect() } else { Vec::new() },
-        eingaben: (0..stapel).map(|_| (0..spalten).map(|_| z.naechste() as i16).collect()).collect(),
+        betraege: if ternaer {
+            (0..zeilen * gruppen)
+                .map(|_| (z.naechste() % 4_096) as i16)
+                .collect()
+        } else {
+            Vec::new()
+        },
+        eingaben: (0..stapel)
+            .map(|_| (0..spalten).map(|_| z.naechste() as i16).collect())
+            .collect(),
         w_shifts: (0..zeilen).map(|r| [9u8, 3, 0, 0][r % 4]).collect(),
         ziele: (0..zeilen).map(|r| [0u8, 0, 11, 12][r % 4]).collect(),
     }
@@ -129,9 +156,14 @@ fn daten(z: &mut Zufall, zeilen: usize, spalten: usize, stapel: usize, ternaer: 
 
 /// Rechnet die Daten ueber die Attrappen und ueber die CPU und vergleicht.
 fn vergleichen(alle: &[Daten], karten: &[&dyn Rechner]) -> Vec<Vec<Vec<i16>>> {
-    let scheiben: Vec<Vec<&[i16]>> = alle.iter().map(|d| d.eingaben.iter().map(|e| e.as_slice()).collect()).collect();
-    let ziele: Vec<Box<dyn Fn(usize) -> u8 + Sync + '_>> =
-        alle.iter().map(|d| Box::new(move |r: usize| d.ziele[r]) as Box<dyn Fn(usize) -> u8 + Sync>).collect();
+    let scheiben: Vec<Vec<&[i16]>> = alle
+        .iter()
+        .map(|d| d.eingaben.iter().map(|e| e.as_slice()).collect())
+        .collect();
+    let ziele: Vec<Box<dyn Fn(usize) -> u8 + Sync + '_>> = alle
+        .iter()
+        .map(|d| Box::new(move |r: usize| d.ziele[r]) as Box<dyn Fn(usize) -> u8 + Sync>)
+        .collect();
     let auftraege: Vec<Auftrag<'_>> = alle
         .iter()
         .zip(&scheiben)
@@ -140,7 +172,10 @@ fn vergleichen(alle: &[Daten], karten: &[&dyn Rechner]) -> Vec<Vec<Vec<i16>>> {
             xs,
             w: match &d.int8 {
                 Some(w) => Gewichte::Int8(w),
-                None => Gewichte::Ternaer { muster: &d.muster, betraege: &d.betraege },
+                None => Gewichte::Ternaer {
+                    muster: &d.muster,
+                    betraege: &d.betraege,
+                },
             },
             in_features: d.spalten,
             w_shifts: &d.w_shifts,
@@ -148,14 +183,20 @@ fn vergleichen(alle: &[Daten], karten: &[&dyn Rechner]) -> Vec<Vec<Vec<i16>>> {
             ziel: ziel.as_ref(),
         })
         .collect();
-    let jobs: Vec<Job<'_>> = auftraege.iter().map(|a| Job::aus(a).expect("Form")).collect();
-    let karten_ergebnis = auf_karten(karten, &jobs).unwrap_or_else(|(k, g)| panic!("Karte {k:?}: {g}"));
+    let jobs: Vec<Job<'_>> = auftraege
+        .iter()
+        .map(|a| Job::aus(a).expect("Form"))
+        .collect();
+    let karten_ergebnis =
+        auf_karten(karten, &jobs).unwrap_or_else(|(k, g)| panic!("Karte {k:?}: {g}"));
 
     let matrizen: Vec<Gewichtsmatrix<'_>> = alle
         .iter()
         .map(|d| match &d.int8 {
             Some(w) => Gewichtsmatrix::Int8(w),
-            None => crate::ternaer::Ternaermatrix::neu(&d.muster, &d.betraege, d.zeilen, d.spalten).expect("Form").into(),
+            None => crate::ternaer::Ternaermatrix::neu(&d.muster, &d.betraege, d.zeilen, d.spalten)
+                .expect("Form")
+                .into(),
         })
         .collect();
     let cpu_auftraege: Vec<Stapelauftrag<'_>> = alle
@@ -192,9 +233,15 @@ fn eine_matrix_auf_sechs_karten() {
     let karten: Vec<Attrappe> = (0..6).map(|_| Attrappe::neu(1)).collect();
     vergleichen(&alle, &als_rechner(&karten));
     for (i, k) in karten.iter().enumerate() {
-        assert!(k.zeilen.load(Ordering::Relaxed) > 0, "Karte {i} hat nichts gerechnet");
+        assert!(
+            k.zeilen.load(Ordering::Relaxed) > 0,
+            "Karte {i} hat nichts gerechnet"
+        );
     }
-    let summe: usize = karten.iter().map(|k| k.zeilen.load(Ordering::Relaxed)).sum();
+    let summe: usize = karten
+        .iter()
+        .map(|k| k.zeilen.load(Ordering::Relaxed))
+        .sum();
     assert_eq!(summe, 1_000, "jede Zeile genau einmal");
 }
 
@@ -203,13 +250,25 @@ fn eine_matrix_auf_sechs_karten() {
 #[test]
 fn viele_experten_auf_sechs_karten() {
     let mut z = Zufall(0x2545_f491_4f6c_dd1d);
-    let alle: Vec<Daten> = (0..40).map(|i| daten(&mut z, 64 + (i % 3) * 32, 256, 1 + i % 5, i % 4 == 3)).collect();
+    let alle: Vec<Daten> = (0..40)
+        .map(|i| daten(&mut z, 64 + (i % 3) * 32, 256, 1 + i % 5, i % 4 == 3))
+        .collect();
     let karten: Vec<Attrappe> = (0..6).map(|_| Attrappe::neu(1)).collect();
     vergleichen(&alle, &als_rechner(&karten));
     for (i, k) in karten.iter().enumerate() {
-        assert!(k.teile.load(Ordering::Relaxed) >= 4, "Karte {i}: nur {} Auftraege", k.teile.load(Ordering::Relaxed));
+        assert!(
+            k.teile.load(Ordering::Relaxed) >= 4,
+            "Karte {i}: nur {} Auftraege",
+            k.teile.load(Ordering::Relaxed)
+        );
     }
-    assert_eq!(karten.iter().map(|k| k.teile.load(Ordering::Relaxed)).sum::<usize>(), 40);
+    assert_eq!(
+        karten
+            .iter()
+            .map(|k| k.teile.load(Ordering::Relaxed))
+            .sum::<usize>(),
+        40
+    );
 }
 
 /// ⚑ **Ungleiche Gewichte**: Die Karte mit Gewicht 3 rechnet drei Achtel.

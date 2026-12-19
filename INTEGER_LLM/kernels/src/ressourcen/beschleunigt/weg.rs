@@ -26,15 +26,18 @@ use super::treiber;
 /// durch das Tor: Er wartet, solange ein anderer Faden dort aufnimmt, und eine
 /// Aufnahme beginnt erst, wenn kein anderer Faden einen Aufruf laufen hat.
 /// Im Client gibt es je Prozess ein Modell; dort ist das Tor immer offen.
-static AUFNAHMEN: (std::sync::Mutex<Vec<(i32, std::thread::ThreadId)>>, std::sync::Condvar) =
-    (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
+static AUFNAHMEN: (
+    std::sync::Mutex<Vec<(i32, std::thread::ThreadId)>>,
+    std::sync::Condvar,
+) = (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
 
 /// ⚑ **Der schnelle Weg**: wie viele Aufnahmen gerade laufen (alle Karten),
 /// und je Karte wie viele Aufrufe. Ohne Aufnahme kostet ein Aufruf zwei
 /// atomare Schritte; die erste Fassung nahm je Kern eine Sperre und weckte
 /// alle Wartenden (der grosse Stromweg verlor so 47 auf 36 Token/s).
 static AUFNAHME_ZAHL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static LAUFEND: [std::sync::atomic::AtomicUsize; 16] = [const { std::sync::atomic::AtomicUsize::new(0) }; 16];
+static LAUFEND: [std::sync::atomic::AtomicUsize; 16] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 16];
 
 fn laufend(nummer: i32) -> &'static std::sync::atomic::AtomicUsize {
     &LAUFEND[(nummer.max(0) as usize).min(LAUFEND.len() - 1)]
@@ -171,6 +174,18 @@ pub enum Wegkern {
     IndexWaehlen,
     IndexSammeln,
     AufmerksamkeitWahl,
+    /// Dieselbe Aufmerksamkeit ueber die Positionen geteilt (`myl_achtung_*_w`).
+    AchtungPunkteW,
+    AchtungExpW,
+    AchtungPvW,
+    AchtungSummeW,
+    /// Die N-Gramm-Ebene (`myl_ngramm_tor`, `myl_ngramm_faltung`).
+    NgrammTor,
+    NgrammFaltung,
+    /// Blockauswahl im Stueck (gebuendelter Vorlauf): Vorbereiten und Ring.
+    IndexVorbereitenStueck,
+    IndexRingStueck,
+    IndexWertungTc,
 }
 
 impl Wegkern {
@@ -229,6 +244,15 @@ impl Wegkern {
             Wegkern::IndexWaehlen => A::IndexWaehlen,
             Wegkern::IndexSammeln => A::IndexSammeln,
             Wegkern::AufmerksamkeitWahl => A::AufmerksamkeitWahl,
+            Wegkern::AchtungPunkteW => A::AchtungPunkteW,
+            Wegkern::AchtungExpW => A::AchtungExpW,
+            Wegkern::AchtungPvW => A::AchtungPvW,
+            Wegkern::AchtungSummeW => A::AchtungSummeW,
+            Wegkern::NgrammTor => A::NgrammTor,
+            Wegkern::NgrammFaltung => A::NgrammFaltung,
+            Wegkern::IndexVorbereitenStueck => A::IndexVorbereitenStueck,
+            Wegkern::IndexRingStueck => A::IndexRingStueck,
+            Wegkern::IndexWertungTc => A::IndexWertungTc,
         }
     }
 }
@@ -272,8 +296,12 @@ impl Wegkarte {
         self.karte.aktivieren()?;
         let n = bytes.max(8);
         let zeiger = self.karte.belegen(n)?;
-        let p = Wegpuffer { karte: self.karte, zeiger, bytes: n };
-        self.karte.hoch(zeiger, &vec![0u8; n])?;
+        let p = Wegpuffer {
+            karte: self.karte,
+            zeiger,
+            bytes: n,
+        };
+        self.karte.nullen(zeiger, n)?;
         // ⛔️ **Erst wenn die Nullen auf der Karte sind** (2026-12-16): Das
         //   Hinauf aus nicht festgehaltenem Speicher kehrt zurueck, bevor es
         //   fertig ist, und laeuft im alten Standardstrom weiter; die Stroeme
@@ -315,7 +343,8 @@ impl Wegkarte {
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
-        self.karte.starten_allgemein(kern.allgemein(), adressen, zahlen, gitter, gruppe)
+        self.karte
+            .starten_allgemein(kern.allgemein(), adressen, zahlen, gitter, gruppe)
     }
 
     /// **Reiht den Sammelkern ein** ueber `anzahl` Auftraege bei `tabelle`
@@ -412,7 +441,8 @@ impl Wegkarte {
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
-        self.karte.starten_allgemein_in(strom, kern.allgemein(), adressen, zahlen, gitter, gruppe)
+        self.karte
+            .starten_allgemein_in(strom, kern.allgemein(), adressen, zahlen, gitter, gruppe)
     }
 
     /// Wie [`Wegkarte::sammel`], im Strom `strom`.
@@ -420,11 +450,18 @@ impl Wegkarte {
     /// # Safety
     ///
     /// Wie [`Wegkarte::sammel`].
-    pub unsafe fn sammel_in(&self, strom: usize, tabelle: u64, anzahl: usize, bloecke: usize) -> Result<(), String> {
+    pub unsafe fn sammel_in(
+        &self,
+        strom: usize,
+        tabelle: u64,
+        anzahl: usize,
+        bloecke: usize,
+    ) -> Result<(), String> {
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
-        self.karte.starten_sammel_in(strom, tabelle, anzahl, bloecke)
+        self.karte
+            .starten_sammel_in(strom, tabelle, anzahl, bloecke)
     }
 
     /// **Startet einen Stapelkern**: `kern` ist [`Wegkern::Stapel`]
@@ -452,13 +489,29 @@ impl Wegkarte {
         let ganz = |v: usize| i32::try_from(v).map_err(|_| format!("{v} passt nicht in int32"));
         let y = u32::try_from(gruppen_y).map_err(|_| "zu viele Gruppen in y".to_string())?;
         let (zahlen, gruppe) = match kern {
-            Wegkern::Stapel => (vec![ganz(anzahl)?, ganz(bloecke)?, ganz(je_gruppe)?], (32, treiber::SAMMEL_Y)),
-            Wegkern::StapelMm | Wegkern::StapelMm8 | Wegkern::StapelMm4 | Wegkern::StapelMm4p => (vec![ganz(anzahl)?, ganz(bloecke)?], (128, 1)),
-            Wegkern::TcMm8 | Wegkern::TcMm4 | Wegkern::TcMm4p => (vec![ganz(anzahl)?, ganz(bloecke)?], (256, 1)),
+            Wegkern::Stapel => (
+                vec![ganz(anzahl)?, ganz(bloecke)?, ganz(je_gruppe)?],
+                (32, treiber::SAMMEL_Y),
+            ),
+            Wegkern::StapelMm | Wegkern::StapelMm8 | Wegkern::StapelMm4 | Wegkern::StapelMm4p => {
+                (vec![ganz(anzahl)?, ganz(bloecke)?], (128, 1))
+            }
+            Wegkern::TcMm8 | Wegkern::TcMm4 | Wegkern::TcMm4p => {
+                (vec![ganz(anzahl)?, ganz(bloecke)?], (256, 1))
+            }
             _ => return Err("kein Stapelkern".into()),
         };
         // SAFETY: vom Aufrufer verbuergt (siehe oben).
-        unsafe { self.starten_in(strom, kern, &[tabelle, listen, xs, auss], &zahlen, (ganz(bloecke)? as u32, y), gruppe) }
+        unsafe {
+            self.starten_in(
+                strom,
+                kern,
+                &[tabelle, listen, xs, auss],
+                &zahlen,
+                (ganz(bloecke)? as u32, y),
+                gruppe,
+            )
+        }
     }
 
     /// Wie [`Wegkarte::starten_in`], mit einem Gitter in drei Dimensionen.
@@ -478,7 +531,8 @@ impl Wegkarte {
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
-        self.karte.starten_allgemein_z_in(strom, kern.allgemein(), adressen, zahlen, gitter, gruppe)
+        self.karte
+            .starten_allgemein_z_in(strom, kern.allgemein(), adressen, zahlen, gitter, gruppe)
     }
 
     /// **Startet die Huelle `<kern>_z`** fuer `token` Token: `tafel` haelt je
@@ -498,13 +552,23 @@ impl Wegkarte {
         token: usize,
         gruppe: (u32, u32),
     ) -> Result<(), String> {
-        let z = kern.allgemein().z().ok_or_else(|| format!("{kern:?} hat keine Huelle in z"))?;
+        let z = kern
+            .allgemein()
+            .z()
+            .ok_or_else(|| format!("{kern:?} hat keine Huelle in z"))?;
         let zeile = i32::try_from(zeile).map_err(|_| "zu lange Zeile".to_string())?;
         let token = u32::try_from(token).map_err(|_| "zu viele Token".to_string())?;
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
-        self.karte.starten_allgemein_z_in(strom, z, &[tafel], &[zeile], (gitter.0, gitter.1, token), gruppe)
+        self.karte.starten_allgemein_z_in(
+            strom,
+            z,
+            &[tafel],
+            &[zeile],
+            (gitter.0, gitter.1, token),
+            gruppe,
+        )
     }
 
     /// **Startet den Kern fuer eine Folge** (`<kern>_folge`) ueber `token`
@@ -523,14 +587,18 @@ impl Wegkarte {
         token: usize,
         gruppe: (u32, u32),
     ) -> Result<(), String> {
-        let f = kern.allgemein().folge().ok_or_else(|| format!("{kern:?} hat keinen Kern fuer eine Folge"))?;
+        let f = kern
+            .allgemein()
+            .folge()
+            .ok_or_else(|| format!("{kern:?} hat keinen Kern fuer eine Folge"))?;
         let zeile = i32::try_from(zeile).map_err(|_| "zu lange Zeile".to_string())?;
         let token = i32::try_from(token).map_err(|_| "zu viele Token".to_string())?;
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         for (k, gitter, gruppe) in f.folge_starts(gitter, gruppe, token as u32) {
-            self.karte.starten_allgemein_in(strom, k, &[tafel], &[zeile, token], gitter, gruppe)?;
+            self.karte
+                .starten_allgemein_in(strom, k, &[tafel], &[zeile, token], gitter, gruppe)?;
         }
         Ok(())
     }
@@ -547,7 +615,11 @@ impl Wegkarte {
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren().ok()?;
         let zeiger = self.karte.wirt_neu(bytes)?;
-        Some(Wirtspuffer { karte: self.karte, zeiger, bytes })
+        Some(Wirtspuffer {
+            karte: self.karte,
+            zeiger,
+            bytes,
+        })
     }
 
     /// **Beginnt die Aufnahme** des Stroms `strom` (CUDA Graph); `false`,
@@ -559,8 +631,10 @@ impl Wegkarte {
         tor_zu(self.karte.nummer);
         let r = {
             let _tor = tor(self.karte.nummer);
-        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
-            self.karte.aktivieren().and_then(|()| self.karte.aufnahme_beginnen(strom))
+            let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            self.karte
+                .aktivieren()
+                .and_then(|()| self.karte.aufnahme_beginnen(strom))
         };
         if !matches!(r, Ok(true)) {
             tor_auf(self.karte.nummer);
@@ -571,12 +645,18 @@ impl Wegkarte {
     pub fn aufnahme_beenden(&self, strom: usize) -> Result<Weggraph, String> {
         let r = {
             let _tor = tor(self.karte.nummer);
-        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
-            self.karte.aktivieren().and_then(|()| self.karte.aufnahme_beenden(strom))
+            let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            self.karte
+                .aktivieren()
+                .and_then(|()| self.karte.aufnahme_beenden(strom))
         };
         tor_auf(self.karte.nummer);
         let (graph, instanz) = r?;
-        Ok(Weggraph { karte: self.karte, graph, instanz })
+        Ok(Weggraph {
+            karte: self.karte,
+            graph,
+            instanz,
+        })
     }
 
     /// Hat `kern` eine Huelle in z?
@@ -599,7 +679,12 @@ impl Wegkarte {
 
     /// Alle Karten, die rechnen duerfen.
     pub fn alle() -> Vec<Wegkarte> {
-        super::verbund().karten.iter().filter(|k| k.darf_rechnen()).map(|karte| Wegkarte { karte }).collect()
+        super::verbund()
+            .karten
+            .iter()
+            .filter(|k| k.darf_rechnen())
+            .map(|karte| Wegkarte { karte })
+            .collect()
     }
 
     /// Fadengruppen eines Auftrags im Sammelkern.
@@ -705,11 +790,21 @@ impl Wirtspuffer {
     /// etwa weil die Karte seitdem gewartet hat).
     pub unsafe fn schreiben(&mut self, versatz: usize, daten: &[u8]) -> Result<(), String> {
         if versatz + daten.len() > self.bytes {
-            return Err(format!("{} Byte ab {versatz} passen nicht in {}", daten.len(), self.bytes));
+            return Err(format!(
+                "{} Byte ab {versatz} passen nicht in {}",
+                daten.len(),
+                self.bytes
+            ));
         }
         // SAFETY: Der Bereich liegt im belegten Puffer (oben geprueft), und
         // laut Aufrufer liest ihn gerade keine Kopie.
-        unsafe { std::ptr::copy_nonoverlapping(daten.as_ptr(), (self.zeiger + versatz) as *mut u8, daten.len()) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                daten.as_ptr(),
+                (self.zeiger + versatz) as *mut u8,
+                daten.len(),
+            )
+        };
         Ok(())
     }
 
@@ -737,7 +832,11 @@ impl Wegpuffer {
     ///
     /// Wenn der Versatz hinter dem Puffer liegt.
     pub fn adresse(&self, versatz: usize) -> u64 {
-        assert!(versatz <= self.bytes, "Versatz {versatz} hinter {} Byte", self.bytes);
+        assert!(
+            versatz <= self.bytes,
+            "Versatz {versatz} hinter {} Byte",
+            self.bytes
+        );
         self.zeiger + versatz as u64
     }
 
@@ -748,7 +847,11 @@ impl Wegpuffer {
     /// Kopiert `daten` ab `versatz` hinauf (wartet, bis die Karte davor fertig ist).
     pub fn hoch(&self, versatz: usize, daten: &[u8]) -> Result<(), String> {
         if versatz + daten.len() > self.bytes {
-            return Err(format!("{} Byte ab {versatz} passen nicht in {}", daten.len(), self.bytes));
+            return Err(format!(
+                "{} Byte ab {versatz} passen nicht in {}",
+                daten.len(),
+                self.bytes
+            ));
         }
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
@@ -764,21 +867,42 @@ impl Wegpuffer {
     ///
     /// Der Bereich des Wirtspuffers bleibt unveraendert, bis der Strom die
     /// Kopie ausgefuehrt hat, und `w` lebt so lange.
-    pub unsafe fn hoch_im_strom(&self, strom: usize, versatz: usize, w: &Wirtspuffer, w_versatz: usize, n: usize) -> Result<(), String> {
+    pub unsafe fn hoch_im_strom(
+        &self,
+        strom: usize,
+        versatz: usize,
+        w: &Wirtspuffer,
+        w_versatz: usize,
+        n: usize,
+    ) -> Result<(), String> {
         if versatz + n > self.bytes || w_versatz + n > w.bytes {
-            return Err(format!("{n} Byte passen nicht ({versatz} in {}, {w_versatz} in {})", self.bytes, w.bytes));
+            return Err(format!(
+                "{n} Byte passen nicht ({versatz} in {}, {w_versatz} in {})",
+                self.bytes, w.bytes
+            ));
         }
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
         self.karte.aktivieren()?;
         // SAFETY: Bereiche oben geprueft; das Uebrige verbuergt der Aufrufer.
-        unsafe { self.karte.hoch_im_strom(strom, self.zeiger + versatz as u64, (w.zeiger + w_versatz) as *const u8, n) }
+        unsafe {
+            self.karte.hoch_im_strom(
+                strom,
+                self.zeiger + versatz as u64,
+                (w.zeiger + w_versatz) as *const u8,
+                n,
+            )
+        }
     }
 
     /// Kopiert ab `versatz` herunter (wartet, bis die Karte davor fertig ist).
     pub fn runter(&self, versatz: usize, ziel: &mut [u8]) -> Result<(), String> {
         if versatz + ziel.len() > self.bytes {
-            return Err(format!("{} Byte ab {versatz} liegen nicht in {}", ziel.len(), self.bytes));
+            return Err(format!(
+                "{} Byte ab {versatz} liegen nicht in {}",
+                ziel.len(),
+                self.bytes
+            ));
         }
         let _tor = tor(self.karte.nummer);
         let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
@@ -831,13 +955,29 @@ impl super::Dauermatrix {
     /// ist.
     ///
     /// ⚠️ Der Aufrufer verbuergt, dass gerade kein Kern diesen Platz liest.
-    pub fn ueberschreiben(&self, w: super::Gewichte<'_>, zeilen: usize, spalten: usize) -> Result<(), String> {
+    pub fn ueberschreiben(
+        &self,
+        w: super::Gewichte<'_>,
+        zeilen: usize,
+        spalten: usize,
+    ) -> Result<(), String> {
         if zeilen != self.zeilen || spalten != self.spalten {
-            return Err(format!("{zeilen} x {spalten} passt nicht in {} x {}", self.zeilen, self.spalten));
+            return Err(format!(
+                "{zeilen} x {spalten} passt nicht in {} x {}",
+                self.zeilen, self.spalten
+            ));
         }
         let teile: Vec<(super::treiber::Zeiger, &[u8])> = match (&self.art, w) {
-            (super::Dauerart::Int8 { w: z }, super::Gewichte::Int8(g)) => vec![(*z, super::bytes_i8(g))],
-            (super::Dauerart::Vierbit { codes, gitter }, super::Gewichte::Vierbit { codes: c, gitter: g }) => vec![(*codes, c), (*gitter, g)],
+            (super::Dauerart::Int8 { w: z }, super::Gewichte::Int8(g)) => {
+                vec![(*z, super::bytes_i8(g))]
+            }
+            (
+                super::Dauerart::Vierbit { codes, gitter },
+                super::Gewichte::Vierbit {
+                    codes: c,
+                    gitter: g,
+                },
+            ) => vec![(*codes, c), (*gitter, g)],
             _ => return Err("die Art der Gewichte passt nicht zum Platz".into()),
         };
         let bytes: usize = teile.iter().map(|(_, d)| d.len()).sum();

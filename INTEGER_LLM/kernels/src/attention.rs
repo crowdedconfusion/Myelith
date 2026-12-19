@@ -50,7 +50,16 @@ pub fn attention_int<Q: AsRef<[i16]>, KV: AsRef<[i16]>>(
     prob_frac_bits: u8,
 ) -> Vec<Vec<i16>> {
     attention_int_mit_spur(
-        q, k, v, mask, score_mult, score_shift, exp_lut, lut_shift, prob_frac_bits, None,
+        q,
+        k,
+        v,
+        mask,
+        score_mult,
+        score_shift,
+        exp_lut,
+        lut_shift,
+        prob_frac_bits,
+        None,
     )
 }
 
@@ -93,7 +102,11 @@ pub fn attention_int_mit_spur<Q: AsRef<[i16]>, KV: AsRef<[i16]>>(
 ) -> Vec<Vec<i16>> {
     let q_len = q.len();
     let kv_len = k.len();
-    assert_eq!(kv_len, v.len(), "attention_int: k und v muessen gleich lang sein");
+    assert_eq!(
+        kv_len,
+        v.len(),
+        "attention_int: k und v muessen gleich lang sein"
+    );
     let head_dim = v[0].as_ref().len();
     let mut out = Vec::with_capacity(q_len);
 
@@ -120,7 +133,9 @@ pub fn attention_int_mit_spur<Q: AsRef<[i16]>, KV: AsRef<[i16]>>(
 
         let mut row = vec![0i64; head_dim];
         for j in 0..kv_len {
-            if probs[j] == 0 { continue; }
+            if probs[j] == 0 {
+                continue;
+            }
             let vj = v[j].as_ref();
             for d in 0..head_dim {
                 row[d] += (probs[j] as i64) * (vj[d] as i64);
@@ -170,9 +185,15 @@ pub fn aufmerksamkeit_einer_abfrage(
     spur: Option<&mut Vec<Vec<i32>>>,
 ) -> Vec<i16> {
     let breite = q.len();
-    assert!(breite > 0 && k.len().is_multiple_of(breite), "aufmerksamkeit_einer_abfrage: k passt nicht zur Breite von q");
+    assert!(
+        breite > 0 && k.len().is_multiple_of(breite),
+        "aufmerksamkeit_einer_abfrage: k passt nicht zur Breite von q"
+    );
     let n = k.len() / breite;
-    assert!(n > 0 && v.len().is_multiple_of(n), "aufmerksamkeit_einer_abfrage: k und v muessen gleich viele Positionen haben");
+    assert!(
+        n > 0 && v.len().is_multiple_of(n),
+        "aufmerksamkeit_einer_abfrage: k und v muessen gleich viele Positionen haben"
+    );
     let v_breite = v.len() / n;
     let schnell = schnell_erlaubt();
 
@@ -185,7 +206,10 @@ pub fn aufmerksamkeit_einer_abfrage(
     if let Some(sp) = spur {
         sp.push(probs);
     }
-    zeile.into_iter().map(|s| clamp_i16_from_i64(rshift_round_i64(s, prob_frac_bits))).collect()
+    zeile
+        .into_iter()
+        .map(|s| clamp_i16_from_i64(rshift_round_i64(s, prob_frac_bits)))
+        .collect()
 }
 
 /// Laeuft auf dieser Uebersetzung und in diesem Augenblick die Vektorfassung?
@@ -326,7 +350,9 @@ mod tests {
         let k = vec![vec![64i16, 0], vec![64, 0]];
         let v = vec![vec![100i16, -50], vec![100, -50]];
         let mask = vec![vec![true, false], vec![true, true]];
-        let exp_lut: Vec<i16> = (0..129).map(|i| ((-(i as f64) / 256.0).exp() * 256.0).round() as i16).collect();
+        let exp_lut: Vec<i16> = (0..129)
+            .map(|i| ((-(i as f64) / 256.0).exp() * 256.0).round() as i16)
+            .collect();
         let out = attention_int(&q, &k, &v, &mask, 1 << 15, 4 + 15, &exp_lut, 0, 8);
         assert_eq!(out.len(), 2);
         assert!((out[0][0] - 100).abs() <= 1);
@@ -348,7 +374,9 @@ mod tests {
     /// Achterschleife treffen. Die Werte reichen bis an die Raender von i16.
     #[test]
     fn eine_abfrage_rechnet_wie_die_allgemeine_form() {
-        let exp_lut: Vec<i16> = (0..16384).map(|i| ((-(i as f64) / 256.0).exp() * 16384.0).round().min(16383.0) as i16).collect();
+        let exp_lut: Vec<i16> = (0..16384)
+            .map(|i| ((-(i as f64) / 256.0).exp() * 16384.0).round().min(16383.0) as i16)
+            .collect();
         let mut saat = 0x1234_5678_9abc_def1u64;
         for &breite in &[1usize, 7, 8, 9, 64, 128] {
             for &n in &[1usize, 2, 7, 8, 9, 100, 513] {
@@ -357,7 +385,10 @@ mod tests {
                         match zufall(s) % 8 {
                             0 => i16::MIN,
                             1 => i16::MAX,
-                            _ => (zufall(s) % (1 << (6 + runde * 4))) as i16 - (1 << (5 + runde * 4)) as i16,
+                            _ => {
+                                (zufall(s) % (1 << (6 + runde * 4))) as i16
+                                    - (1 << (5 + runde * 4)) as i16
+                            }
                         }
                     };
                     let q: Vec<i16> = (0..breite).map(|_| wert(&mut saat)).collect();
@@ -369,15 +400,44 @@ mod tests {
                     let mask = vec![vec![true; n]];
                     let (mult, shift) = (1 << 15, 20 + runde as u8 * 4);
                     let mut spur_a = Vec::new();
-                    let a = attention_int_mit_spur(&q_seq, &k_seq, &v_seq, &mask, mult, shift, &exp_lut, 4, 14, Some(&mut spur_a));
+                    let a = attention_int_mit_spur(
+                        &q_seq,
+                        &k_seq,
+                        &v_seq,
+                        &mask,
+                        mult,
+                        shift,
+                        &exp_lut,
+                        4,
+                        14,
+                        Some(&mut spur_a),
+                    );
                     let mut spur_b = Vec::new();
-                    let b = aufmerksamkeit_einer_abfrage(&q, &k, &v, mult, shift, &exp_lut, 4, 14, Some(&mut spur_b));
+                    let b = aufmerksamkeit_einer_abfrage(
+                        &q,
+                        &k,
+                        &v,
+                        mult,
+                        shift,
+                        &exp_lut,
+                        4,
+                        14,
+                        Some(&mut spur_b),
+                    );
                     assert_eq!(a[0], b, "Breite {breite}, {n} Positionen, Runde {runde}");
                     assert_eq!(spur_a, spur_b, "Spur bei Breite {breite}, {n} Positionen");
                     for schnell in [false, true] {
-                        let d: Vec<i64> = k.chunks_exact(breite).map(|kj| dot_int(&q, kj)).collect();
-                        assert_eq!(punktprodukte(&q, &k, schnell), d, "Punktprodukte, schnell {schnell}");
-                        assert_eq!(gewichtet(&spur_a[0], &v, breite, schnell), gewichtet(&spur_a[0], &v, breite, false));
+                        let d: Vec<i64> =
+                            k.chunks_exact(breite).map(|kj| dot_int(&q, kj)).collect();
+                        assert_eq!(
+                            punktprodukte(&q, &k, schnell),
+                            d,
+                            "Punktprodukte, schnell {schnell}"
+                        );
+                        assert_eq!(
+                            gewichtet(&spur_a[0], &v, breite, schnell),
+                            gewichtet(&spur_a[0], &v, breite, false)
+                        );
                     }
                 }
             }
@@ -397,12 +457,21 @@ mod tests {
         assert_eq!(gewichtet(&p_rand, &v, 16, true), erwartet);
         let p_drueber = vec![16384, 16384, 16384, 16384]; // Summe 65536
         assert!(!i32_reicht(&p_drueber));
-        assert_eq!(gewichtet(&p_drueber, &v, 16, true), vec![65536 * -32768; 16]);
+        assert_eq!(
+            gewichtet(&p_drueber, &v, 16, true),
+            vec![65536 * -32768; 16]
+        );
         assert!(!i32_reicht(&[-1, 5]), "negative Gewichte nie in i32");
         assert!(!i32_reicht(&[32768]), "Gewichte ueber i16 nie in i32");
-        let v2: Vec<i16> = (0..32).map(|i| if i % 2 == 0 { i16::MAX } else { i16::MIN }).collect();
+        let v2: Vec<i16> = (0..32)
+            .map(|i| if i % 2 == 0 { i16::MAX } else { i16::MIN })
+            .collect();
         for p in [vec![-3, 7], vec![32768, 1]] {
-            assert_eq!(gewichtet(&p, &v2, 16, true), gewichtet(&p, &v2, 16, false), "{p:?}");
+            assert_eq!(
+                gewichtet(&p, &v2, 16, true),
+                gewichtet(&p, &v2, 16, false),
+                "{p:?}"
+            );
         }
     }
 
@@ -427,7 +496,9 @@ mod tests {
         let k = vec![vec![64i16, 0], vec![64, 0], vec![64, 0]];
         let v = vec![vec![100i16, 0], vec![200, 0], vec![300, 0]];
         let mask = vec![vec![true, true, true]];
-        let exp_lut: Vec<i16> = (0..129).map(|i| ((-(i as f64) / 256.0).exp() * 256.0).round() as i16).collect();
+        let exp_lut: Vec<i16> = (0..129)
+            .map(|i| ((-(i as f64) / 256.0).exp() * 256.0).round() as i16)
+            .collect();
         let out = attention_int(&q, &k, &v, &mask, 1 << 15, 4 + 15, &exp_lut, 0, 8);
         assert_eq!(out.len(), 1);
         // Uniforme Gewichte (1/3, 1/3, 1/3) -> Durchschnitt [200, 0].

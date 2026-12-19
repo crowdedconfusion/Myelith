@@ -418,6 +418,66 @@ int main(int argc, char** argv) {
                 case 74:
                     myl_zustand_aus_sig_z((const myl_u64*)p[0], z[0]);
                     break;
+                case 75:
+                    myl_achtung_punkte_w((const myl_i16*)p[0], (const myl_i16*)p[1], (const myl_i32*)p[2],
+                                         (myl_i32*)p[3], (myl_i32*)p[4], (const myl_i32*)p[5], z[0], z[1], z[2], z[3],
+                                         z[4], z[5], z[6], z[7], z[8], z[9]);
+                    break;
+                case 76:
+                    myl_achtung_exp_w((myl_i32*)p[0], (myl_i32*)p[1], (const myl_i16*)p[2], (const myl_i32*)p[3], z[0],
+                                      z[1], z[2], z[3], z[4], z[5], z[6]);
+                    break;
+                case 77:
+                    myl_achtung_pv_w((const myl_i16*)p[0], (const myl_i32*)p[1], (myl_i32*)p[2], (myl_i32*)p[3],
+                                     (const myl_i32*)p[4], z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7]);
+                    break;
+                case 78:
+                    myl_achtung_summe_w((const myl_i32*)p[0], (myl_i16*)p[1], (const myl_i32*)p[2], z[0], z[1], z[2],
+                                        z[3], z[4]);
+                    break;
+                case 79:
+                    myl_ngramm_tor((const myl_i16*)p[0], (const myl_i16*)p[1], (const myl_i16*)p[2],
+                                   (const myl_i16*)p[3], (myl_i16*)p[4], z[0], z[1], z[2], z[3], z[4], z[5], z[6]);
+                    break;
+                case 80:
+                    myl_ngramm_faltung((const myl_i16*)p[0], (const myl_i8*)p[1], (const myl_u8*)p[2], (myl_i16*)p[3],
+                                       (const myl_i16*)p[4], (const myl_u8*)p[5], (const myl_i16*)p[6],
+                                       (const myl_u8*)p[7], (const myl_i16*)p[8], (myl_i16*)p[9], z[0], z[1], z[2],
+                                       z[3], z[4], z[5], z[6], z[7], z[8], z[9]);
+                    break;
+                case 81:
+                    myl_index_vorbereiten_stueck((const myl_u64*)p[0], z[0]);
+                    break;
+                case 82:
+                    myl_index_ring_stueck((const myl_u64*)p[0], z[0]);
+                    break;
+                case 83:
+                    myl_index_wertung_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 84:
+                    myl_index_waehlen_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 85:
+                    myl_achtung_punkte_w_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 86:
+                    myl_achtung_exp_w_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 87:
+                    myl_achtung_pv_w_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 88:
+                    myl_achtung_summe_w_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 89:
+                    myl_ngramm_tor_z((const myl_u64*)p[0], z[0]);
+                    break;
+                case 90:
+                    myl_ngramm_faltung_folge((const myl_u64*)p[0], z[0], z[1]);
+                    break;
+                case 91:
+                    myl_index_wertung_tc((const myl_u64*)p[0], z[0], z[1]);
+                    break;
                 default:
                     bekannt = false;
                 }

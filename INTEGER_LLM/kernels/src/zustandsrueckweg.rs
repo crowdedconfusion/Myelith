@@ -53,12 +53,12 @@
 //! nur Speicher und Zeit (Probe `der_abstand_aendert_keine_zahl`).
 
 use crate::backward::Grad;
-use crate::trainingsschritt::begrenze;
 use crate::fixed_point::{rescale, rshift_round_i128, rshift_round_i64};
 use crate::integer_math::sigmoid_nachschlagen;
+use crate::trainingsschritt::begrenze;
 use crate::zustandsschicht::{
-    schritt, schritt_mit_spur, verblasst, zeile_verblassen, Torwerte, Zustand, Zustandstore, INTERN_FRAC, NORM_FRAC, WERT_FRAC,
-    ZUSTAND_FRAC,
+    schritt, schritt_mit_spur, verblasst, zeile_verblassen, Torwerte, Zustand, Zustandstore,
+    INTERN_FRAC, NORM_FRAC, WERT_FRAC, ZUSTAND_FRAC,
 };
 
 /// Zusaetzliche Bruchbits von `dS`, `dd` und `dkv` gegenueber dem Bus.
@@ -101,7 +101,8 @@ impl Kopffolge {
         );
         let (sd, wd) = (self.schluessel_dim, self.wert_dim);
         assert!(
-            self.q.iter().chain(&self.k).all(|x| x.len() == sd) && self.v.iter().all(|x| x.len() == wd),
+            self.q.iter().chain(&self.k).all(|x| x.len() == sd)
+                && self.v.iter().all(|x| x.len() == wd),
             "eine Eingabe passt nicht zu den Massen des Zustands"
         );
     }
@@ -115,7 +116,15 @@ impl Kopffolge {
         let mut skalen = Vec::with_capacity(self.len());
         for t in 0..self.len() {
             let mut o = vec![0i16; self.wert_dim];
-            skalen.push(schritt(&mut z, &self.q[t], &self.k[t], &self.v[t], self.g[t], self.beta[t], &mut o));
+            skalen.push(schritt(
+                &mut z,
+                &self.q[t],
+                &self.k[t],
+                &self.v[t],
+                self.g[t],
+                self.beta[t],
+                &mut o,
+            ));
             aus.push(o);
         }
         (aus, skalen)
@@ -161,7 +170,10 @@ pub fn kopf_rueckwaerts(folge: &Kopffolge, d_aus: &[Vec<Grad>], abstand: usize) 
     let n = folge.len();
     assert_eq!(d_aus.len(), n, "ein Ausgangsgradient je Token");
     let (sd, wd) = (folge.schluessel_dim, folge.wert_dim);
-    assert!(d_aus.iter().all(|d| d.len() == wd), "ein Ausgangsgradient passt nicht zur Wertdimension");
+    assert!(
+        d_aus.iter().all(|d| d.len() == wd),
+        "ein Ausgangsgradient passt nicht zur Wertdimension"
+    );
 
     // Vorwaerts: nur jeden `abstand`-ten Zustand halten.
     let mut gehalten: Vec<Zustand> = Vec::with_capacity(n.div_ceil(abstand));
@@ -172,7 +184,15 @@ pub fn kopf_rueckwaerts(folge: &Kopffolge, d_aus: &[Vec<Grad>], abstand: usize) 
             if t % abstand == 0 {
                 gehalten.push(z.clone());
             }
-            schritt(&mut z, &folge.q[t], &folge.k[t], &folge.v[t], folge.g[t], folge.beta[t], &mut o);
+            schritt(
+                &mut z,
+                &folge.q[t],
+                &folge.k[t],
+                &folge.v[t],
+                folge.g[t],
+                folge.beta[t],
+                &mut o,
+            );
         }
     }
 
@@ -197,9 +217,23 @@ pub fn kopf_rueckwaerts(folge: &Kopffolge, d_aus: &[Vec<Grad>], abstand: usize) 
             let verblasst = verblasst(&z, folge.g[t]);
             let (mut kv, mut delta, mut o) = (vec![0i32; wd], vec![0i32; wd], vec![0i16; wd]);
             schritt_mit_spur(
-                &mut z, &folge.q[t], &folge.k[t], &folge.v[t], folge.g[t], folge.beta[t], &mut o, &mut kv, &mut delta,
+                &mut z,
+                &folge.q[t],
+                &folge.k[t],
+                &folge.v[t],
+                folge.g[t],
+                folge.beta[t],
+                &mut o,
+                &mut kv,
+                &mut delta,
             );
-            spuren.push(Tokenspur { davor, verblasst, danach: z.werte().to_vec(), kv, delta });
+            spuren.push(Tokenspur {
+                davor,
+                verblasst,
+                danach: z.werte().to_vec(),
+                kv,
+                delta,
+            });
         }
         for t in (t0..t1).rev() {
             token_rueckwaerts(folge, t, &spuren[t - t0], &d_aus[t], &mut ds, &mut aus);
@@ -257,14 +291,20 @@ fn token_rueckwaerts(
         // des zweiten Teils unten gehoben, `Bus * 2^(e + ZUSTAND_FRAC)`.
         dk_roh[a] = summe << (ZUSTAND_FRAC - INTERN_FRAC);
     }
-    let dd: Vec<i64> = dd_roh.iter().map(|&x| rshift_round_i128(x, NORM_FRAC) as i64).collect();
+    let dd: Vec<i64> = dd_roh
+        .iter()
+        .map(|&x| rshift_round_i128(x, NORM_FRAC) as i64)
+        .collect();
 
     // --- Die Korrektur: `dv`, `dkv`, `dbeta`.
     let mut dv = Vec::with_capacity(wd);
     let mut dkv = Vec::with_capacity(wd);
     let mut dbeta = 0i128;
     for b in 0..wd {
-        dv.push(begrenze(rshift_round_i64(dd[b] * beta, (WERT_FRAC + e) as u8)));
+        dv.push(begrenze(rshift_round_i64(
+            dd[b] * beta,
+            (WERT_FRAC + e) as u8,
+        )));
         dkv.push(-rshift_round_i64(dd[b] * beta, WERT_FRAC as u8));
         let fehler = (i64::from(v[b]) << (INTERN_FRAC - WERT_FRAC)) - i64::from(spur.kv[b]);
         dbeta += i128::from(dd[b]) * i128::from(fehler);
@@ -286,7 +326,10 @@ fn token_rueckwaerts(
             *x += rshift_round_i64(k_a * d, NORM_FRAC as u8);
         }
     }
-    aus.k[t] = dk_roh.iter().map(|&x| begrenze(rshift_round_i128(x, ZUSTAND_FRAC + e) as i64)).collect();
+    aus.k[t] = dk_roh
+        .iter()
+        .map(|&x| begrenze(rshift_round_i128(x, ZUSTAND_FRAC + e) as i64))
+        .collect();
     aus.q[t] = dq;
 
     // --- Der Zerfall: `dg = Summe dS' * S_(t-1)`, dann `dS_(t-1) = g * dS'`
@@ -331,7 +374,13 @@ pub struct Torgradienten {
 /// ⚠️ **Die Sigmoid-Tabelle saettigt an ihren Raendern** auf null und eins;
 /// dort ist `s * (1 - s)` null, und die Ableitung der Tabelle ist es
 /// tatsaechlich auch.
-pub fn tore_rueckwaerts(tore: &Zustandstore<'_>, h: usize, w: &Torwerte, d_beta: Grad, d_g: Grad) -> Torgradienten {
+pub fn tore_rueckwaerts(
+    tore: &Zustandstore<'_>,
+    h: usize,
+    w: &Torwerte,
+    d_beta: Grad,
+    d_g: Grad,
+) -> Torgradienten {
     let fs = tore.sigmoid_aus_frac;
     let eins = 1i64 << fs;
     // dL/db
@@ -341,11 +390,28 @@ pub fn tore_rueckwaerts(tore: &Zustandstore<'_>, h: usize, w: &Torwerte, d_beta:
     let mal_g = -rshift_round_i64(i64::from(d_g) * w.g, tore.zerfall_aus_frac);
     // sigmoid(x) aus derselben Tabelle wie `beta`
     let x_dom = rescale(w.x, tore.softplus_ein_frac, tore.sigmoid_ein_frac);
-    let s_x = sigmoid_nachschlagen(x_dom, tore.sigmoid_lut, tore.sigmoid_versatz, tore.sigmoid_ein_frac, fs);
-    let mal_a = rshift_round_i128(i128::from(mal_g) * i128::from(tore.exp_a[h]), u32::from(tore.exp_a_shifts[h]));
+    let s_x = sigmoid_nachschlagen(
+        x_dom,
+        tore.sigmoid_lut,
+        tore.sigmoid_versatz,
+        tore.sigmoid_ein_frac,
+        fs,
+    );
+    let mal_a = rshift_round_i128(
+        i128::from(mal_g) * i128::from(tore.exp_a[h]),
+        u32::from(tore.exp_a_shifts[h]),
+    );
     let dx = begrenze(rshift_round_i128(mal_a * i128::from(s_x), u32::from(fs)) as i64);
-    let d_exp_a = rshift_round_i128(i128::from(mal_g) * i128::from(w.sp), u32::from(tore.softplus_aus_frac));
-    Torgradienten { b: begrenze(db), a: dx, dt_bias: dx, exp_a: begrenze(d_exp_a as i64) }
+    let d_exp_a = rshift_round_i128(
+        i128::from(mal_g) * i128::from(w.sp),
+        u32::from(tore.softplus_aus_frac),
+    );
+    Torgradienten {
+        b: begrenze(db),
+        a: dx,
+        dt_bias: dx,
+        exp_a: begrenze(d_exp_a as i64),
+    }
 }
 
 #[cfg(test)]
@@ -371,16 +437,28 @@ mod tests {
     fn folge(n: usize, saat: u64) -> Kopffolge {
         let mut z = Zufall(saat);
         let mut vektor = |breite: usize, spanne: i64| -> Vec<i16> {
-            (0..breite).map(|_| z.zahl(-spanne, spanne) as i16).collect()
+            (0..breite)
+                .map(|_| z.zahl(-spanne, spanne) as i16)
+                .collect()
         };
         let q = (0..n).map(|_| vektor(SD, 1400)).collect();
         let k = (0..n).map(|_| vektor(SD, 1400)).collect();
         let v = (0..n).map(|_| vektor(WD, 200)).collect();
         let mut z = Zufall(saat ^ 0x9e37_79b9);
         // Zerfaelle zwischen 0,6 und 0,99, beta zwischen 0,25 und 0,9.
-        let g = (0..n).map(|_| z.zahl((1 << 28) * 6 / 10, (1 << 28) * 99 / 100)).collect();
+        let g = (0..n)
+            .map(|_| z.zahl((1 << 28) * 6 / 10, (1 << 28) * 99 / 100))
+            .collect();
         let beta = (0..n).map(|_| z.zahl(64, 230) as i16).collect();
-        Kopffolge { schluessel_dim: SD, wert_dim: WD, q, k, v, g, beta }
+        Kopffolge {
+            schluessel_dim: SD,
+            wert_dim: WD,
+            q,
+            k,
+            v,
+            g,
+            beta,
+        }
     }
 
     /// Die Gewichte des Verlusts, zugleich `dO` auf dem Bus.
@@ -392,7 +470,13 @@ mod tests {
     /// Busskala und nicht der Ableitung.
     fn gewichte(n: usize, saat: u64) -> Vec<Vec<Grad>> {
         let mut z = Zufall(saat);
-        (0..n).map(|_| (0..WD).map(|_| z.zahl(-(1 << 20), 1 << 20) as Grad).collect()).collect()
+        (0..n)
+            .map(|_| {
+                (0..WD)
+                    .map(|_| z.zahl(-(1 << 20), 1 << 20) as Grad)
+                    .collect()
+            })
+            .collect()
     }
 
     /// `L = Summe w * o`, reell, mit `o` aus dem Vorwaertspass.
@@ -400,7 +484,11 @@ mod tests {
         let (aus, skalen) = f.vorwaerts();
         let mut l = 0.0f64;
         for ((o, &s), w) in aus.iter().zip(&skalen).zip(w) {
-            let teil: i64 = o.iter().zip(w).map(|(a, b)| i64::from(*a) * i64::from(*b)).sum();
+            let teil: i64 = o
+                .iter()
+                .zip(w)
+                .map(|(a, b)| i64::from(*a) * i64::from(*b))
+                .sum();
             l += teil as f64 / 2f64.powi(i32::from(s));
         }
         l
@@ -426,7 +514,12 @@ mod tests {
     /// es kaum. 📌 So blieb in der ersten Fassung ein Gradient von `k` ohne
     /// seinen zweiten Summanden gruen. In einer **zufaelligen** Richtung
     /// zaehlt jeder Summand fuer sich.
-    fn verhaeltnisse(f: &Kopffolge, w: &[Vec<Grad>], gr: &Kopfgradienten, zufaellig: bool) -> Vec<(Teil, f64)> {
+    fn verhaeltnisse(
+        f: &Kopffolge,
+        w: &[Vec<Grad>],
+        gr: &Kopfgradienten,
+        zufaellig: bool,
+    ) -> Vec<(Teil, f64)> {
         let l0 = verlust(f, w);
         let betrag: f64 = {
             let (aus, skalen) = f.vorwaerts();
@@ -434,7 +527,10 @@ mod tests {
                 .zip(&skalen)
                 .zip(w)
                 .map(|((o, &s), w)| {
-                    o.iter().zip(w).map(|(a, b)| (i64::from(*a) * i64::from(*b)).abs() as f64).sum::<f64>()
+                    o.iter()
+                        .zip(w)
+                        .map(|(a, b)| (i64::from(*a) * i64::from(*b)).abs() as f64)
+                        .sum::<f64>()
                         / 2f64.powi(i32::from(s))
                 })
                 .sum()
@@ -475,12 +571,21 @@ mod tests {
                 Teil::G => 1 << 22,
             };
             let schritt_mit = |weite: i64, vorzeichen: i64| -> (Kopffolge, f64) {
-                let deltas: Vec<i64> = richtung.iter().map(|g| vorzeichen * (g * weite / spitze)).collect();
-                let vorher: f64 =
-                    grads.iter().zip(&deltas).map(|(g, d)| (*g as f64) * (*d as f64)).sum::<f64>() / 2f64.powi(frac);
+                let deltas: Vec<i64> = richtung
+                    .iter()
+                    .map(|g| vorzeichen * (g * weite / spitze))
+                    .collect();
+                let vorher: f64 = grads
+                    .iter()
+                    .zip(&deltas)
+                    .map(|(g, d)| (*g as f64) * (*d as f64))
+                    .sum::<f64>()
+                    / 2f64.powi(frac);
                 let mut neu = f.clone();
                 let mut it = deltas.iter();
-                let mut auf16 = |x: &mut i16| *x = (i64::from(*x) + it.next().unwrap()).clamp(-32768, 32767) as i16;
+                let mut auf16 = |x: &mut i16| {
+                    *x = (i64::from(*x) + it.next().unwrap()).clamp(-32768, 32767) as i16
+                };
                 match teil {
                     Teil::Q => neu.q.iter_mut().flatten().for_each(&mut auf16),
                     Teil::K => neu.k.iter_mut().flatten().for_each(&mut auf16),
@@ -505,7 +610,10 @@ mod tests {
             let (gegen, _) = schritt_mit(weite, -1);
             let gemessen = (verlust(&neu, w) - verlust(&gegen, w)) / 2.0;
             let _ = l0;
-            assert!(zufaellig || vorher < 0.0, "{teil:?}: der Schritt sagt keine Senkung voraus ({vorher})");
+            assert!(
+                zufaellig || vorher < 0.0,
+                "{teil:?}: der Schritt sagt keine Senkung voraus ({vorher})"
+            );
             ergebnis.push((teil, gemessen / vorher));
         }
         ergebnis
@@ -522,7 +630,10 @@ mod tests {
                 for (teil, r) in verhaeltnisse(&f, &w, &gr, zufaellig) {
                     let art = if zufaellig { "zufaellig" } else { "abwaerts" };
                     eprintln!("[zustandsrueckweg] Saat {saat} {art} {teil:?}: gemessen / vorhergesagt = {r:.3}");
-                    assert!((0.97..=1.03).contains(&r), "Saat {saat}, {art}, {teil:?}: das {r:.3}-fache der Vorhersage");
+                    assert!(
+                        (0.97..=1.03).contains(&r),
+                        "Saat {saat}, {art}, {teil:?}: das {r:.3}-fache der Vorhersage"
+                    );
                 }
             }
         }
@@ -542,12 +653,26 @@ mod tests {
                 (1.0 / (1.0 + (-x).exp()) * 16384.0).round() as i16
             })
             .collect();
-        let rest = (0..8192).map(|i| ((-(i as f64) / 256.0).exp().ln_1p() * 2f64.powi(30)).round() as i32).collect();
-        let zerfall = (0..64 * 256).map(|i| ((-(i as f64) / 256.0).exp() * 2f64.powi(28)).round() as i32).collect();
-        Tabellen { sigmoid, rest, zerfall }
+        let rest = (0..8192)
+            .map(|i| ((-(i as f64) / 256.0).exp().ln_1p() * 2f64.powi(30)).round() as i32)
+            .collect();
+        let zerfall = (0..64 * 256)
+            .map(|i| ((-(i as f64) / 256.0).exp() * 2f64.powi(28)).round() as i32)
+            .collect();
+        Tabellen {
+            sigmoid,
+            rest,
+            zerfall,
+        }
     }
 
-    fn tore<'a>(tab: &'a Tabellen, dt: &'a [i16], dt_s: &'a [u8], ea: &'a [i16], ea_s: &'a [u8]) -> Zustandstore<'a> {
+    fn tore<'a>(
+        tab: &'a Tabellen,
+        dt: &'a [i16],
+        dt_s: &'a [u8],
+        ea: &'a [i16],
+        ea_s: &'a [u8],
+    ) -> Zustandstore<'a> {
         Zustandstore {
             sigmoid_lut: &tab.sigmoid,
             sigmoid_versatz: 8192,
@@ -592,43 +717,80 @@ mod tests {
             (0..H)
                 .map(|h| {
                     let w = tv.werte(h, b[h], a[h]);
-                    (wb[h] * i64::from(w.beta)) as f64 / 256.0 + (wg[h] as f64) * (w.g as f64) / 2f64.powi(28)
+                    (wb[h] * i64::from(w.beta)) as f64 / 256.0
+                        + (wg[h] as f64) * (w.g as f64) / 2f64.powi(28)
                 })
                 .sum()
         };
         let tv = tore(&tab, &dt, &dt_s, &ea, &ea_s);
         let gr: Vec<Torgradienten> = (0..H)
-            .map(|h| tore_rueckwaerts(&tv, h, &tv.werte(h, b[h], a[h]), wb[h] as Grad, wg[h] as Grad))
+            .map(|h| {
+                tore_rueckwaerts(
+                    &tv,
+                    h,
+                    &tv.werte(h, b[h], a[h]),
+                    wb[h] as Grad,
+                    wg[h] as Grad,
+                )
+            })
             .collect();
-        assert!(gr.iter().any(|g| g.a != 0) && gr.iter().any(|g| g.b != 0), "die Tore geben keinen Gradienten");
+        assert!(
+            gr.iter().any(|g| g.a != 0) && gr.iter().any(|g| g.b != 0),
+            "die Tore geben keinen Gradienten"
+        );
 
         let schritt: Vec<i64> = (0..H).map(|_| z.zahl(-1, 1) * 192).collect();
         let verschoben = |x: &[i16], vz: i64| -> Vec<i16> {
-            x.iter().zip(&schritt).map(|(w, d)| (i64::from(*w) + vz * d) as i16).collect()
+            x.iter()
+                .zip(&schritt)
+                .map(|(w, d)| (i64::from(*w) + vz * d) as i16)
+                .collect()
         };
         let faelle: [(&str, f64, f64); 4] = [
             (
                 "b",
-                gr.iter().zip(&schritt).map(|(g, d)| f64::from(g.b) * *d as f64).sum::<f64>() / 1024.0,
-                verlust(&verschoben(&b, 1), &a, &dt, &ea) - verlust(&verschoben(&b, -1), &a, &dt, &ea),
+                gr.iter()
+                    .zip(&schritt)
+                    .map(|(g, d)| f64::from(g.b) * *d as f64)
+                    .sum::<f64>()
+                    / 1024.0,
+                verlust(&verschoben(&b, 1), &a, &dt, &ea)
+                    - verlust(&verschoben(&b, -1), &a, &dt, &ea),
             ),
             (
                 "a",
-                gr.iter().zip(&schritt).map(|(g, d)| f64::from(g.a) * *d as f64).sum::<f64>() / 1024.0,
-                verlust(&b, &verschoben(&a, 1), &dt, &ea) - verlust(&b, &verschoben(&a, -1), &dt, &ea),
+                gr.iter()
+                    .zip(&schritt)
+                    .map(|(g, d)| f64::from(g.a) * *d as f64)
+                    .sum::<f64>()
+                    / 1024.0,
+                verlust(&b, &verschoben(&a, 1), &dt, &ea)
+                    - verlust(&b, &verschoben(&a, -1), &dt, &ea),
             ),
             (
                 "dt_bias",
-                gr.iter().zip(&schritt).map(|(g, d)| f64::from(g.dt_bias) * *d as f64).sum::<f64>() / 4096.0,
-                verlust(&b, &a, &verschoben(&dt, 1), &ea) - verlust(&b, &a, &verschoben(&dt, -1), &ea),
+                gr.iter()
+                    .zip(&schritt)
+                    .map(|(g, d)| f64::from(g.dt_bias) * *d as f64)
+                    .sum::<f64>()
+                    / 4096.0,
+                verlust(&b, &a, &verschoben(&dt, 1), &ea)
+                    - verlust(&b, &a, &verschoben(&dt, -1), &ea),
             ),
             (
                 "exp_A",
-                gr.iter().zip(&schritt).map(|(g, d)| f64::from(g.exp_a) * (*d as f64 / 16.0)).sum::<f64>() / 1024.0,
+                gr.iter()
+                    .zip(&schritt)
+                    .map(|(g, d)| f64::from(g.exp_a) * (*d as f64 / 16.0))
+                    .sum::<f64>()
+                    / 1024.0,
                 {
                     let klein: Vec<i64> = schritt.iter().map(|d| d / 16).collect();
                     let um = |vz: i64| -> Vec<i16> {
-                        ea.iter().zip(&klein).map(|(w, d)| (i64::from(*w) + vz * d) as i16).collect()
+                        ea.iter()
+                            .zip(&klein)
+                            .map(|(w, d)| (i64::from(*w) + vz * d) as i16)
+                            .collect()
                     };
                     verlust(&b, &a, &dt, &um(1)) - verlust(&b, &a, &dt, &um(-1))
                 },
@@ -637,7 +799,10 @@ mod tests {
         for (name, vorher, doppelt) in faelle {
             let r = doppelt / 2.0 / vorher;
             eprintln!("[zustandsrueckweg] Tore {name}: gemessen / vorhergesagt = {r:.3}");
-            assert!((0.97..=1.03).contains(&r), "Tore {name}: das {r:.3}-fache der Vorhersage");
+            assert!(
+                (0.97..=1.03).contains(&r),
+                "Tore {name}: das {r:.3}-fache der Vorhersage"
+            );
         }
     }
 
@@ -660,13 +825,20 @@ mod tests {
         let lut: Vec<i16> = (0..4096)
             .map(|i| {
                 let x = (i as f64) * 16.0;
-                if x <= 0.0 { 0 } else { ((1.0 / x.sqrt()) * 4096.0).min(32767.0) as i16 }
+                if x <= 0.0 {
+                    0
+                } else {
+                    ((1.0 / x.sqrt()) * 4096.0).min(32767.0) as i16
+                }
             })
             .collect();
         let mut z = Zufall(77);
         // (Name, x_frac, Spanne von x, gamma, inv_n, eps, aus_frac)
         let gamma_eins = (vec![1i8; D], vec![0u8; D]);
-        let gamma_echt: (Vec<i8>, Vec<u8>) = ((0..D).map(|_| z.zahl(40, 100) as i8).collect(), vec![6u8; D]);
+        let gamma_echt: (Vec<i8>, Vec<u8>) = (
+            (0..D).map(|_| z.zahl(40, 100) as i8).collect(),
+            vec![6u8; D],
+        );
         let faelle = [
             // ⚠️ **Die Ausgabe hier auf 18 Bruchbits statt auf `NORM_FRAC`.**
             //   Mit `inv_n = d` liegt jede Komponente um `1/d`, auf zwoelf
@@ -674,41 +846,101 @@ mod tests {
             //   ein Prozent verschwaende in der Rundung. Die Ableitung haengt
             //   an der Ausgabeskala nicht; gemessen wird sie dort, wo die
             //   Ausgabe sie aufloest.
-            ("Einheitslaenge q", 12u8, 3000i64, &gamma_eins, (D as i64) << 20, 0i64, 18u8),
+            (
+                "Einheitslaenge q",
+                12u8,
+                3000i64,
+                &gamma_eins,
+                (D as i64) << 20,
+                0i64,
+                18u8,
+            ),
             ("Einheitslaenge k", 12, 3000, &gamma_eins, 1 << 20, 0, 18),
-            ("Norm mit Epsilon", 18, 300, &gamma_echt, crate::rmsnorm::inv_n_q20(D), 1_099_512, 12),
+            (
+                "Norm mit Epsilon",
+                18,
+                300,
+                &gamma_echt,
+                crate::rmsnorm::inv_n_q20(D),
+                1_099_512,
+                12,
+            ),
         ];
         for (name, x_frac, spanne, gamma, inv_n, eps, aus_frac) in faelle {
             let x: Vec<i16> = (0..D).map(|_| z.zahl(-spanne, spanne) as i16).collect();
             let x_shifts = vec![x_frac; D];
             let w: Vec<i64> = (0..D).map(|_| z.zahl(-(1 << 20), 1 << 20)).collect();
             let vorwaerts = |x: &[i16], spur: Option<&mut Rmsnormspur>| {
-                rmsnorm_i16_mit_eps_und_spur(x, &x_shifts, &gamma.0, &gamma.1, &lut, 4, 12, inv_n, aus_frac, eps, spur)
+                rmsnorm_i16_mit_eps_und_spur(
+                    x, &x_shifts, &gamma.0, &gamma.1, &lut, 4, 12, inv_n, aus_frac, eps, spur,
+                )
             };
             let verlust = |x: &[i16]| -> f64 {
-                vorwaerts(x, None).iter().zip(&w).map(|(a, b)| (i64::from(*a) * b) as f64).sum::<f64>()
+                vorwaerts(x, None)
+                    .iter()
+                    .zip(&w)
+                    .map(|(a, b)| (i64::from(*a) * b) as f64)
+                    .sum::<f64>()
                     / 2f64.powi(i32::from(aus_frac))
             };
             let mut spur = Rmsnormspur::Leer;
             vorwaerts(&x, Some(&mut spur));
-            let Rmsnormspur::Wert { r, norm_frac, ref_shift } = spur else { panic!("{name}: keine Spur") };
+            let Rmsnormspur::Wert {
+                r,
+                norm_frac,
+                ref_shift,
+            } = spur
+            else {
+                panic!("{name}: keine Spur")
+            };
             let g: Vec<Grad> = w.iter().map(|&v| v as Grad).collect();
             let (gx, _) = rmsnorm_backward(
-                &g, &x, &x_shifts, &gamma.0, &gamma.1,
-                Normskalen { r, norm_frac, ref_shift, inv_n_q20: inv_n, g_frac: 0, gx_frac: 0 },
+                &g,
+                &x,
+                &x_shifts,
+                &gamma.0,
+                &gamma.1,
+                Normskalen {
+                    r,
+                    norm_frac,
+                    ref_shift,
+                    inv_n_q20: inv_n,
+                    g_frac: 0,
+                    gx_frac: 0,
+                },
             );
             // ⚑ **Gegen den Gradienten und nicht zufaellig.** Die Jacobi-Matrix
             //   einer Einheitslaengen-Norm steht fast senkrecht auf `x`; eine
             //   zufaellige Richtung misst dort vor allem Ausloeschung.
-            let spitze = gx.iter().map(|g| i64::from(*g).abs()).max().unwrap_or(1).max(1);
-            let schritt: Vec<i64> = gx.iter().map(|g| -i64::from(*g) * (spanne / 20) / spitze).collect();
-            let um = |vz: i64| -> Vec<i16> { x.iter().zip(&schritt).map(|(a, d)| (i64::from(*a) + vz * d) as i16).collect() };
-            let vorher: f64 =
-                gx.iter().zip(&schritt).map(|(g, d)| f64::from(*g) * *d as f64).sum::<f64>() / 2f64.powi(i32::from(x_frac));
+            let spitze = gx
+                .iter()
+                .map(|g| i64::from(*g).abs())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let schritt: Vec<i64> = gx
+                .iter()
+                .map(|g| -i64::from(*g) * (spanne / 20) / spitze)
+                .collect();
+            let um = |vz: i64| -> Vec<i16> {
+                x.iter()
+                    .zip(&schritt)
+                    .map(|(a, d)| (i64::from(*a) + vz * d) as i16)
+                    .collect()
+            };
+            let vorher: f64 = gx
+                .iter()
+                .zip(&schritt)
+                .map(|(g, d)| f64::from(*g) * *d as f64)
+                .sum::<f64>()
+                / 2f64.powi(i32::from(x_frac));
             let gemessen = (verlust(&um(1)) - verlust(&um(-1))) / 2.0;
             let r = gemessen / vorher;
             eprintln!("[zustandsrueckweg] {name}: gemessen / vorhergesagt = {r:.3}");
-            assert!((0.97..=1.03).contains(&r), "{name}: das {r:.3}-fache der Vorhersage");
+            assert!(
+                (0.97..=1.03).contains(&r),
+                "{name}: das {r:.3}-fache der Vorhersage"
+            );
         }
     }
 
@@ -730,7 +962,9 @@ mod tests {
         let mut z = Zustand::leer(SD, WD);
         for t in 0..f.len() {
             let (mut kv, mut d, mut o) = (vec![0i32; WD], vec![0i32; WD], vec![0i16; WD]);
-            let s = schritt_mit_spur(&mut z, &f.q[t], &f.k[t], &f.v[t], f.g[t], f.beta[t], &mut o, &mut kv, &mut d);
+            let s = schritt_mit_spur(
+                &mut z, &f.q[t], &f.k[t], &f.v[t], f.g[t], f.beta[t], &mut o, &mut kv, &mut d,
+            );
             assert_eq!((o, s), (aus[t].clone(), skalen[t]), "Token {t}");
             assert!(d.iter().any(|&x| x != 0), "Token {t}: die Spur bleibt leer");
         }

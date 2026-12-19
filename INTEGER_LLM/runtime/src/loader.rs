@@ -238,7 +238,7 @@ pub struct LmHead {
     pub drehung: Option<std::sync::Arc<crate::model::Drehung>>,
     /// Der Kopf auf den Karten ([`LmHead::auf_karte`]), samt Anfang und
     /// Laenge des Abbilds, aus dem er geladen wurde.
-    karte: std::sync::OnceLock<Option<(usize, usize, integer_llm_kernels::ressourcen::karten::Kopfkarte)>>,
+    karte: std::sync::OnceLock<Option<(usize, usize, integer_llm_kernels::ressourcen::beschleunigt::Kopfkarte)>>,
     /// Nach einem Fehler der Karte rechnet dieser Kopf auf der CPU weiter.
     karte_aus: std::sync::atomic::AtomicBool,
 }
@@ -255,7 +255,7 @@ impl LmHead {
     /// und der Kopf rechnet auf der CPU. Eine veraltete Kopie auf der Karte
     /// rechnet so nie: Ein ehrlicher Miner bekaeme sonst andere Logits als
     /// sein Zwilling.
-    pub fn auf_karte(&self) -> Option<&integer_llm_kernels::ressourcen::karten::Kopfkarte> {
+    pub fn auf_karte(&self) -> Option<&integer_llm_kernels::ressourcen::beschleunigt::Kopfkarte> {
         use std::sync::atomic::Ordering;
         let Kopfdaten::Abbild(abbild) = &self.data else {
             return None;
@@ -267,7 +267,7 @@ impl LmHead {
             .karte
             .get_or_init(|| {
                 let (zeilen, spalten) = (self.shape[0], self.shape[1]);
-                match integer_llm_kernels::ressourcen::karten::Kopfkarte::anlegen(&self.data, &self.shifts, zeilen, spalten) {
+                match integer_llm_kernels::ressourcen::beschleunigt::Kopfkarte::anlegen(&self.data, &self.shifts, zeilen, spalten) {
                     None => None,
                     Some(Ok(k)) => {
                         crate::kartenmeldung::melden(crate::kartenmeldung::Kartenmeldung::Kopf { zeilen, spalten, karten: k.karten() });

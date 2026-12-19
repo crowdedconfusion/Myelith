@@ -1,6 +1,6 @@
 [package]
 name = "integer-llm-kernels"
-version = "0.101.0"
+version = "0.102.0"
 edition = "2021"
 rust-version = "1.99"
 license = "LicenseRef-PolyForm-Shield-1.0.0"
@@ -15,7 +15,7 @@ default = ["reference"]
 reference = []
 cpu-simd = []
 # Gebuendelte Matrizen auf Grafikkarten von NVIDIA bzw. AMD, auch auf
-# mehreren zugleich (`src/ressourcen/karten/`). Ohne Abhaengigkeit: Treiber und
+# mehreren zugleich (`src/ressourcen/beschleunigt/`). Ohne Abhaengigkeit: Treiber und
 # Uebersetzer werden zur Laufzeit geladen, also baut beides auf jeder
 # Maschine, und ohne Karte rechnet die CPU. Schliessen `cpu-simd` ein wie
 # `metal`, denn alles ausser den Buendeln rechnet weiter die CPU.

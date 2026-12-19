@@ -107,9 +107,43 @@ fn main() {
         }
         return;
     }
+    // ⚑ `MYL_BENCH_PRAEFIX=N` (2026-12-18): die ersten N Token vorher und
+    //   ungemessen in den Speicher, gemessen wird nur der Rest, wie im
+    //   Agenten, der einen Verlauf fortsetzt. Ohne Schalter wie bisher.
+    let praefix = std::env::var("MYL_BENCH_PRAEFIX")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(ids.len().saturating_sub(2));
+    //   Mit `MYL_BENCH_KUERZEN=1` erst der ganze Text, dann auf N gekuerzt,
+    //   wie nach einer Verdichtung: Die Spiegel auf den Karten sind dann
+    //   schon gross genug.
+    let kuerzen = std::env::var("MYL_BENCH_KUERZEN").is_ok_and(|v| v.trim() == "1");
+    if praefix > 0 || kuerzen {
+        if kuerzen {
+            let t = Instant::now();
+            model.vorbereiten_stapel(&ids[..ids.len() - 1], 0, &mut cache);
+            println!("vorlauf_erster_ms {:.3}", t.elapsed().as_secs_f64() * 1000.0);
+            let gekuerzt = cache.kuerzen(praefix);
+            assert_eq!(gekuerzt, praefix, "mit rekurrentem Zustand geht nur null");
+        } else {
+            model.vorbereiten_stapel(&ids[..praefix], 0, &mut cache);
+        }
+    }
     let t0 = Instant::now();
     let letzte = ids.len().saturating_sub(1);
-    model.vorbereiten_stapel(&ids[..letzte], 0, &mut cache);
+    // ⚑ `MYL_BENCH_FENSTERWEISE=N`: der gemessene Vorlauf in Fenstern zu N
+    //   Token wie im Client (`prompt_vorbereiten`, Fenster 512).
+    match std::env::var("MYL_BENCH_FENSTERWEISE").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&f| f > 0) {
+        Some(f) => {
+            for (i, stueck) in ids[praefix..letzte].chunks(f).enumerate() {
+                model.vorbereiten_stapel(stueck, praefix + i * f, &mut cache);
+            }
+        }
+        None => {
+            model.vorbereiten_stapel(&ids[praefix..letzte], praefix, &mut cache);
+        }
+    }
     let mut logits = model.forward_token(ids[letzte], letzte, &mut cache);
     let prefill = t0.elapsed();
 
@@ -130,7 +164,7 @@ fn main() {
     println!("prefill_ms {:.3}", prefill_ms);
     println!(
         "prefill_tokens_per_s {:.2}",
-        ids.len() as f64 / prefill.as_secs_f64()
+        (ids.len() - praefix) as f64 / prefill.as_secs_f64()
     );
     println!("decode_tokens {}", out.len());
     println!("decode_ms {:.3}", decode_ms);
@@ -187,13 +221,13 @@ fn main() {
     // jetzt auch.** Null heisst: Die CPU hat gerechnet, und die Zahl
     // gehoert nicht unter die Ueberschrift `metal`.
     println!("metal_buendel {}", integer_llm_kernels::ressourcen::metal::gerechnet());
-    println!("karten_buendel {}", integer_llm_kernels::ressourcen::karten::gerechnet());
-    let (dauer_aufrufe, dauer_ns) = integer_llm_kernels::ressourcen::karten::dauer_messung();
+    println!("karten_buendel {}", integer_llm_kernels::ressourcen::beschleunigt::gerechnet());
+    let (dauer_aufrufe, dauer_ns) = integer_llm_kernels::ressourcen::beschleunigt::dauer_messung();
     println!("dauer_aufrufe {dauer_aufrufe} dauer_ms {:.1}", dauer_ns as f64 / 1e6);
     // ⚑ **Und je Karte** (2026-10-14, fuer eine Maschine mit mehreren
     // Karten): Der Gesamtzaehler saehe auch dann gut aus, wenn nur eine
     // von sechs Karten je etwas bekommen haette.
-    for k in integer_llm_kernels::ressourcen::karten::karten() {
+    for k in integer_llm_kernels::ressourcen::beschleunigt::karten() {
         // ⛔️ Eine nachgebildete Karte rechnet auf der CPU und steht nie
         // unter dem Namen eines Rechenwegs.
         println!(

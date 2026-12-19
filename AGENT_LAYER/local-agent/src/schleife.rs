@@ -600,6 +600,9 @@ impl<'a> Lauf<'a> {
                 // ⚑ Eine eindeutige Huelle wird aufgeloest, sonst nichts
                 //   (`huelle_aufloesen`).
                 let v = huelle_aufloesen(angebot, &v).unwrap_or(v);
+                // ⚑ Text nach dem Typ des Schemas gelesen (`nach_schema_lesen`,
+                //   die XML-Form schreibt jeden Wert als Text).
+                let v = crate::werkzeug::nach_schema_lesen(angebot, &v).unwrap_or(v);
                 if let Err(f) = argumente_pruefen(angebot, &v) {
                     let mut text = f.to_string();
                     // Fund 718: das Werkzeug nennen, zu dem das Feld gehört.

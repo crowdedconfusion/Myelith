@@ -15,7 +15,10 @@ fn dot(row: &[i8], x: &[i16]) -> i64 {
 }
 
 fn einkernig(w: &[i8], x: &[i16], zeilen: usize, spalten: usize) -> Vec<i64> {
-    w.chunks_exact(spalten).take(zeilen).map(|r| dot(r, x)).collect()
+    w.chunks_exact(spalten)
+        .take(zeilen)
+        .map(|r| dot(r, x))
+        .collect()
 }
 
 fn mehrkernig(w: &[i8], x: &[i16], zeilen: usize, spalten: usize, threads: usize) -> Vec<i64> {
@@ -40,8 +43,12 @@ fn main() {
     let (zeilen, spalten) = (18944usize, 3584usize);
     println!("Matrix {zeilen} x {spalten} (groesste des 7B-Modells)\n");
 
-    let w: Vec<i8> = (0..zeilen * spalten).map(|i| ((i * 31) % 255) as i8).collect();
-    let x: Vec<i16> = (0..spalten).map(|i| ((i * 17) % 4096) as i16 - 2048).collect();
+    let w: Vec<i8> = (0..zeilen * spalten)
+        .map(|i| ((i * 31) % 255) as i8)
+        .collect();
+    let x: Vec<i16> = (0..spalten)
+        .map(|i| ((i * 17) % 4096) as i16 - 2048)
+        .collect();
 
     let t0 = Instant::now();
     let a = einkernig(&w, &x, zeilen, spalten);
@@ -53,8 +60,11 @@ fn main() {
         let b = mehrkernig(&w, &x, zeilen, spalten, threads);
         let d = t0.elapsed();
         assert_eq!(a, b, "{threads} Threads liefern ein anderes Ergebnis");
-        println!("  {threads:>2} Threads  {:>8.1} ms   {:>5.2}x   bitgleich: ja",
-                 d.as_secs_f64() * 1000.0, ein.as_secs_f64() / d.as_secs_f64());
+        println!(
+            "  {threads:>2} Threads  {:>8.1} ms   {:>5.2}x   bitgleich: ja",
+            d.as_secs_f64() * 1000.0,
+            ein.as_secs_f64() / d.as_secs_f64()
+        );
     }
 
     // Was kostet der Start allein, je Threadzahl?
@@ -62,10 +72,16 @@ fn main() {
     for n in [2usize, 4, 5, 8, 15] {
         let t0 = Instant::now();
         for _ in 0..200 {
-            std::thread::scope(|s| { for _ in 0..n { s.spawn(|| {}); } });
+            std::thread::scope(|s| {
+                for _ in 0..n {
+                    s.spawn(|| {});
+                }
+            });
         }
-        println!("    {n:>2} Threads: {:>6.1} us je Aufruf",
-                 t0.elapsed().as_secs_f64() * 1e6 / 200.0);
+        println!(
+            "    {n:>2} Threads: {:>6.1} us je Aufruf",
+            t0.elapsed().as_secs_f64() * 1e6 / 200.0
+        );
     }
 
     // Und an den echten Matrixgroessen des 0,5B-Modells.
@@ -75,15 +91,23 @@ fn main() {
         ("gate/up_proj", 4864, 896),
         ("down_proj", 896, 4864),
     ] {
-        let w: Vec<i8> = (0..zeilen * spalten).map(|i| ((i * 31) % 255) as i8).collect();
-        let x: Vec<i16> = (0..spalten).map(|i| ((i * 17) % 4096) as i16 - 2048).collect();
+        let w: Vec<i8> = (0..zeilen * spalten)
+            .map(|i| ((i * 31) % 255) as i8)
+            .collect();
+        let x: Vec<i16> = (0..spalten)
+            .map(|i| ((i * 17) % 4096) as i16 - 2048)
+            .collect();
         let t0 = Instant::now();
-        for _ in 0..20 { std::hint::black_box(einkernig(&w, &x, zeilen, spalten)); }
+        for _ in 0..20 {
+            std::hint::black_box(einkernig(&w, &x, zeilen, spalten));
+        }
         let ein = t0.elapsed().as_secs_f64() * 1e6 / 20.0;
         print!("    {name:<14} {zeilen:>5}x{spalten:<5} einkernig {ein:>7.1} us");
         for n in [4usize, 8, 15] {
             let t0 = Instant::now();
-            for _ in 0..20 { std::hint::black_box(mehrkernig(&w, &x, zeilen, spalten, n)); }
+            for _ in 0..20 {
+                std::hint::black_box(mehrkernig(&w, &x, zeilen, spalten, n));
+            }
             let d = t0.elapsed().as_secs_f64() * 1e6 / 20.0;
             print!("   {n}T {d:>6.1} us ({:.2}x)", ein / d);
         }

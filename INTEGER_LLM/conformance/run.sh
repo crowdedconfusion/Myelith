@@ -14,7 +14,7 @@
 # gerechnet hat: Sonst bestaende die CPU unter dem Namen der GPU.
 #
 # "cuda" und "rocm" rechnen dieselben Buendel auf Karten von NVIDIA bzw.
-# AMD (kernels/src/ressourcen/karten/), auf allen Karten, die ihre Selbstpruefung
+# AMD (kernels/src/ressourcen/beschleunigt/), auf allen Karten, die ihre Selbstpruefung
 # bestehen. Der Lauf erzwingt die Karten (MYL_GPU_AB=1) und wird
 # abgelehnt, wenn sie dabei nicht gerechnet haben.
 #

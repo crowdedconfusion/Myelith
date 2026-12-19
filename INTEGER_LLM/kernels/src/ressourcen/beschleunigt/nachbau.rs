@@ -21,13 +21,17 @@ use super::pruefung::{abweichung, faelle, Daten};
 use std::path::{Path, PathBuf};
 
 /// Wo die Quellen liegen, gegen die Kiste aufgeloest.
-const ORDNER: &str = "src/ressourcen/karten";
+const ORDNER: &str = "src/ressourcen/beschleunigt";
 
 fn uebersetzer() -> Option<String> {
     let mut kandidaten: Vec<String> = std::env::var("CXX").ok().into_iter().collect();
     kandidaten.extend(["c++", "clang++", "g++"].map(String::from));
     kandidaten.into_iter().find(|c| {
-        std::process::Command::new(c).arg("--version").output().map(|a| a.status.success()).unwrap_or(false)
+        std::process::Command::new(c)
+            .arg("--version")
+            .output()
+            .map(|a| a.status.success())
+            .unwrap_or(false)
     })
 }
 
@@ -35,14 +39,24 @@ fn bauen(ziel: &Path) -> Result<(), String> {
     let cxx = uebersetzer().ok_or("kein C++-Uebersetzer gefunden (CXX, c++, clang++, g++)")?;
     let ordner = Path::new(env!("CARGO_MANIFEST_DIR")).join(ORDNER);
     let a = std::process::Command::new(&cxx)
-        .args(["-std=c++20", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror"])
+        .args([
+            "-std=c++20",
+            "-O2",
+            "-pthread",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+        ])
         .arg(ordner.join("nachbau_haupt.cpp"))
         .arg("-o")
         .arg(ziel)
         .output()
         .map_err(|e| format!("{cxx}: {e}"))?;
     if !a.status.success() {
-        return Err(format!("{cxx} scheitert:\n{}", String::from_utf8_lossy(&a.stderr)));
+        return Err(format!(
+            "{cxx} scheitert:\n{}",
+            String::from_utf8_lossy(&a.stderr)
+        ));
     }
     Ok(())
 }
@@ -65,7 +79,10 @@ fn die_kerne_rechnen_wie_die_cpu() {
     }
     let faelle = faelle();
     // Jeder Fall zweimal: mit den Kachelkernen und mit den Vektorkernen.
-    let laeufe: Vec<(&super::pruefung::Fall, i32)> = [0i32, 4].iter().flat_map(|&v| faelle.iter().map(move |f| (f, v))).collect();
+    let laeufe: Vec<(&super::pruefung::Fall, i32)> = [0i32, 4]
+        .iter()
+        .flat_map(|&v| faelle.iter().map(move |f| (f, v)))
+        .collect();
     let mut eingabe: Vec<u8> = Vec::new();
     for &(f, vektor) in &laeufe {
         let art = vektor
@@ -74,7 +91,12 @@ fn die_kerne_rechnen_wie_die_cpu() {
                 Daten::Ternaer { .. } => 1,
                 Daten::Vierbit { .. } => 2,
             };
-        for n in [art, f.zeilen as i32, f.spalten as i32, f.eingaben.len() as i32] {
+        for n in [
+            art,
+            f.zeilen as i32,
+            f.spalten as i32,
+            f.eingaben.len() as i32,
+        ] {
             eingabe.extend_from_slice(&n.to_le_bytes());
         }
         match &f.daten {
@@ -93,21 +115,41 @@ fn die_kerne_rechnen_wie_die_cpu() {
     }
     let (ein, aus) = (d.join("faelle.bin"), d.join("ergebnis.bin"));
     std::fs::write(&ein, &eingabe).expect("Eingabe schreiben");
-    let lauf = std::process::Command::new(&programm).arg(&ein).arg(&aus).output().expect("Nachbau starten");
-    assert!(lauf.status.success(), "Nachbau scheitert: {}", String::from_utf8_lossy(&lauf.stderr));
+    let lauf = std::process::Command::new(&programm)
+        .arg(&ein)
+        .arg(&aus)
+        .output()
+        .expect("Nachbau starten");
+    assert!(
+        lauf.status.success(),
+        "Nachbau scheitert: {}",
+        String::from_utf8_lossy(&lauf.stderr)
+    );
     let bytes = std::fs::read(&aus).expect("Ergebnis lesen");
-    let werte: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let werte: Vec<i16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
     let mut stelle = 0;
     for &(f, vektor) in &laeufe {
         let n = f.zeilen * f.eingaben.len();
-        let nachbau: Vec<Vec<i16>> = werte[stelle..stelle + n].chunks_exact(f.zeilen).map(<[i16]>::to_vec).collect();
+        let nachbau: Vec<Vec<i16>> = werte[stelle..stelle + n]
+            .chunks_exact(f.zeilen)
+            .map(<[i16]>::to_vec)
+            .collect();
         stelle += n;
         let cpu = f.erwartet().expect("CPU-Erwartung");
         if let Some(a) = abweichung(&format!("{} (art {vektor})", f.name), &nachbau, &cpu) {
             panic!("Nachbau weicht ab: {a}");
         }
     }
-    assert_eq!(stelle, werte.len(), "der Nachbau hat mehr ausgegeben als erwartet");
+    assert_eq!(
+        stelle,
+        werte.len(),
+        "der Nachbau hat mehr ausgegeben als erwartet"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -151,10 +193,23 @@ fn der_sammelkern_rechnet_wie_die_cpu() {
     }
     let (ein, aus) = (d.join("faelle.bin"), d.join("ergebnis.bin"));
     std::fs::write(&ein, &eingabe).expect("Eingabe schreiben");
-    let lauf = std::process::Command::new(&programm).arg(&ein).arg(&aus).output().expect("Nachbau starten");
-    assert!(lauf.status.success(), "Nachbau scheitert: {}", String::from_utf8_lossy(&lauf.stderr));
+    let lauf = std::process::Command::new(&programm)
+        .arg(&ein)
+        .arg(&aus)
+        .output()
+        .expect("Nachbau starten");
+    assert!(
+        lauf.status.success(),
+        "Nachbau scheitert: {}",
+        String::from_utf8_lossy(&lauf.stderr)
+    );
     let bytes = std::fs::read(&aus).expect("Ergebnis lesen");
-    let werte: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let werte: Vec<i16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
     let mut stelle = 0;
     for f in &faelle {
         let nachbau = werte[stelle..stelle + f.zeilen].to_vec();
@@ -165,7 +220,11 @@ fn der_sammelkern_rechnet_wie_die_cpu() {
             panic!("Nachbau weicht ab: {a}");
         }
     }
-    assert_eq!(stelle, werte.len(), "der Nachbau hat mehr ausgegeben als erwartet");
+    assert_eq!(
+        stelle,
+        werte.len(),
+        "der Nachbau hat mehr ausgegeben als erwartet"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -183,7 +242,14 @@ fn der_zustandsschritt_rechnet_wie_die_cpu() {
     let (erwartet, ende) = f.erwartet();
     let mut e: Vec<u8> = Vec::new();
     let zahl = |e: &mut Vec<u8>, n: i32| e.extend_from_slice(&n.to_le_bytes());
-    for n in [9, f.koepfe as i32, f.sd as i32, f.wd as i32, f.faecher as i32, f.schritte.len() as i32] {
+    for n in [
+        9,
+        f.koepfe as i32,
+        f.sd as i32,
+        f.wd as i32,
+        f.faecher as i32,
+        f.schritte.len() as i32,
+    ] {
         zahl(&mut e, n);
     }
     for n in [
@@ -208,14 +274,26 @@ fn der_zustandsschritt_rechnet_wie_die_cpu() {
     }
     let (ein, aus) = (d.join("faelle.bin"), d.join("ergebnis.bin"));
     std::fs::write(&ein, &e).expect("Eingabe schreiben");
-    let lauf = std::process::Command::new(&programm).arg(&ein).arg(&aus).output().expect("Nachbau starten");
-    assert!(lauf.status.success(), "Nachbau scheitert: {}", String::from_utf8_lossy(&lauf.stderr));
+    let lauf = std::process::Command::new(&programm)
+        .arg(&ein)
+        .arg(&aus)
+        .output()
+        .expect("Nachbau starten");
+    assert!(
+        lauf.status.success(),
+        "Nachbau scheitert: {}",
+        String::from_utf8_lossy(&lauf.stderr)
+    );
     let bytes = std::fs::read(&aus).expect("Ergebnis lesen");
     let mut stelle = 0usize;
     for (t, (a, fracs)) in erwartet.iter().enumerate() {
         let n = f.koepfe * f.wd;
-        let nachbau: Vec<i16> =
-            bytes[stelle..stelle + 2 * n].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        let nachbau: Vec<i16> = bytes[stelle..stelle + 2 * n]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
         stelle += 2 * n;
         let nfr: Vec<u8> = bytes[stelle..stelle + 4 * f.koepfe]
             .as_chunks::<4>()
@@ -225,15 +303,30 @@ fn der_zustandsschritt_rechnet_wie_die_cpu() {
             .collect();
         stelle += 4 * f.koepfe;
         assert_eq!(&nfr, fracs, "Token {t}: Skalen");
-        if let Some(x) = abweichung(&format!("Zustandsschritt, Token {t}"), &[nachbau], std::slice::from_ref(a)) {
+        if let Some(x) = abweichung(
+            &format!("Zustandsschritt, Token {t}"),
+            &[nachbau],
+            std::slice::from_ref(a),
+        ) {
             panic!("Nachbau weicht ab: {x}");
         }
     }
-    let werte: Vec<i64> = bytes[stelle..].as_chunks::<8>().0.iter().map(|b| i64::from_le_bytes(*b)).collect();
-    let cpu: Vec<i64> = ende.iter().flat_map(|z| z.werte().iter().copied()).collect();
+    let werte: Vec<i64> = bytes[stelle..]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| i64::from_le_bytes(*b))
+        .collect();
+    let cpu: Vec<i64> = ende
+        .iter()
+        .flat_map(|z| z.werte().iter().copied())
+        .collect();
     assert_eq!(werte.len(), cpu.len(), "Laenge des Zustands");
     if let Some(i) = werte.iter().zip(&cpu).position(|(a, b)| a != b) {
-        panic!("Zustand am Ende, Wert {i}: Nachbau {} gegen CPU {}", werte[i], cpu[i]);
+        panic!(
+            "Zustand am Ende, Wert {i}: Nachbau {} gegen CPU {}",
+            werte[i], cpu[i]
+        );
     }
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -274,15 +367,33 @@ fn die_kerne_des_kartenwegs_rechnen_wie_die_cpu() {
                 st.gruppe.1 as i32,
                 st.z as i32,
             ];
-            for n in kopf.iter().chain(st.adressen.iter().map(|&i| i as i32).collect::<Vec<_>>().iter()).chain(&st.zahlen) {
+            for n in kopf
+                .iter()
+                .chain(
+                    st.adressen
+                        .iter()
+                        .map(|&i| i as i32)
+                        .collect::<Vec<_>>()
+                        .iter(),
+                )
+                .chain(&st.zahlen)
+            {
                 e.extend_from_slice(&n.to_le_bytes());
             }
         }
     }
     let (ein, aus) = (d.join("faelle.bin"), d.join("ergebnis.bin"));
     std::fs::write(&ein, &e).expect("Eingabe schreiben");
-    let lauf = std::process::Command::new(&programm).arg(&ein).arg(&aus).output().expect("Nachbau starten");
-    assert!(lauf.status.success(), "Nachbau scheitert: {}", String::from_utf8_lossy(&lauf.stderr));
+    let lauf = std::process::Command::new(&programm)
+        .arg(&ein)
+        .arg(&aus)
+        .output()
+        .expect("Nachbau starten");
+    assert!(
+        lauf.status.success(),
+        "Nachbau scheitert: {}",
+        String::from_utf8_lossy(&lauf.stderr)
+    );
     let bytes = std::fs::read(&aus).expect("Ergebnis lesen");
     let mut stelle = 0usize;
     for p in &proben {
@@ -298,7 +409,11 @@ fn die_kerne_des_kartenwegs_rechnen_wie_die_cpu() {
             }
         }
     }
-    assert_eq!(stelle, bytes.len(), "der Nachbau hat mehr ausgegeben als erwartet");
+    assert_eq!(
+        stelle,
+        bytes.len(),
+        "der Nachbau hat mehr ausgegeben als erwartet"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -332,19 +447,44 @@ fn der_kopf_mit(programm: &std::path::Path, d: &std::path::Path, zeilen: usize, 
     }
     let (ein, aus) = (d.join("kopf.bin"), d.join("kopf-ergebnis.bin"));
     std::fs::write(&ein, &eingabe).expect("Eingabe schreiben");
-    let lauf = std::process::Command::new(programm).arg(&ein).arg(&aus).output().expect("Nachbau starten");
-    assert!(lauf.status.success(), "Nachbau scheitert: {}", String::from_utf8_lossy(&lauf.stderr));
+    let lauf = std::process::Command::new(programm)
+        .arg(&ein)
+        .arg(&aus)
+        .output()
+        .expect("Nachbau starten");
+    assert!(
+        lauf.status.success(),
+        "Nachbau scheitert: {}",
+        String::from_utf8_lossy(&lauf.stderr)
+    );
     let bytes = std::fs::read(&aus).expect("Ergebnis lesen");
-    let werte: Vec<i32> = bytes.as_chunks::<4>().0.iter().map(|b| i32::from_le_bytes(*b)).collect();
+    let werte: Vec<i32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| i32::from_le_bytes(*b))
+        .collect();
     assert_eq!(werte.len(), zusaetze.len() * zeilen, "Zahl der Logits");
     let mut gekappt = 0;
     for (i, &zusatz) in zusaetze.iter().enumerate() {
         for z in 0..zeilen {
-            let cpu = super::nachbaukarte::kopf_zeile(&w[z * spalten..(z + 1) * spalten], &x, abstaende[z], zusatz);
-            assert_eq!(werte[i * zeilen + z], cpu, "Kopf, Zusatz {zusatz}, Zeile {z}");
+            let cpu = super::nachbaukarte::kopf_zeile(
+                &w[z * spalten..(z + 1) * spalten],
+                &x,
+                abstaende[z],
+                zusatz,
+            );
+            assert_eq!(
+                werte[i * zeilen + z],
+                cpu,
+                "Kopf, Zusatz {zusatz}, Zeile {z}"
+            );
             gekappt += usize::from(cpu == i32::MAX || cpu == i32::MIN);
         }
     }
     // Die Faelle muessen das Kappen beruehren, sonst prueften sie es nicht.
-    assert!(gekappt > 0 && gekappt < zusaetze.len() * zeilen, "{gekappt} gekappte Logits");
+    assert!(
+        gekappt > 0 && gekappt < zusaetze.len() * zeilen,
+        "{gekappt} gekappte Logits"
+    );
 }

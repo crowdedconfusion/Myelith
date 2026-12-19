@@ -15,13 +15,13 @@
 // Referenzformel ist beim Nachrechnen mehr wert als die Namenskonvention.
 #![allow(non_snake_case)]
 
-use crate::ressourcen::backend::Backend;
-use crate::fixed_point::{clamp_i16_from_i64, rescale_i64};
-use crate::rmsnorm::rmsnorm_i16;
-use crate::softmax::softmax_int;
 use crate::attention::attention_int;
-use crate::rope::apply_rope_i16;
+use crate::fixed_point::{clamp_i16_from_i64, rescale_i64};
 use crate::mlp::mlp_int;
+use crate::ressourcen::backend::Backend;
+use crate::rmsnorm::rmsnorm_i16;
+use crate::rope::apply_rope_i16;
+use crate::softmax::softmax_int;
 
 pub struct ReferenceBackend;
 
@@ -85,7 +85,17 @@ impl Backend for ReferenceBackend {
         out: &mut [i16],
         out_frac: u8,
     ) {
-        let result = rmsnorm_i16(x, x_shifts, gamma, gamma_shifts, rsqrt_lut, lut_input_shift, lut_output_frac, inv_n_q20, out_frac);
+        let result = rmsnorm_i16(
+            x,
+            x_shifts,
+            gamma,
+            gamma_shifts,
+            rsqrt_lut,
+            lut_input_shift,
+            lut_output_frac,
+            inv_n_q20,
+            out_frac,
+        );
         out.copy_from_slice(&result);
     }
 
@@ -114,7 +124,17 @@ impl Backend for ReferenceBackend {
         lut_shift: u8,
         prob_frac: u8,
     ) {
-        let result = attention_int(q, k, v, mask, score_mult, score_shift, exp_lut, lut_shift, prob_frac);
+        let result = attention_int(
+            q,
+            k,
+            v,
+            mask,
+            score_mult,
+            score_shift,
+            exp_lut,
+            lut_shift,
+            prob_frac,
+        );
         for (i, row) in result.iter().enumerate() {
             out[i].copy_from_slice(row);
         }
@@ -165,13 +185,22 @@ impl Backend for ReferenceBackend {
 
         let result = mlp_int(
             x,
-            W_gate, W_up, W_down,
-            hidden_size, intermediate_size,
-            gate_w_shifts, up_w_shifts, down_w_shifts,
+            W_gate,
+            W_up,
+            W_down,
+            hidden_size,
+            intermediate_size,
+            gate_w_shifts,
+            up_w_shifts,
+            down_w_shifts,
             silu_lut,
             in_frac,
-            gate_out_frac, up_out_frac, down_in_frac,
-            silu_in_frac, silu_lut_offset, silu_out_frac,
+            gate_out_frac,
+            up_out_frac,
+            down_in_frac,
+            silu_in_frac,
+            silu_lut_offset,
+            silu_out_frac,
             out_frac,
         );
         out.copy_from_slice(&result);

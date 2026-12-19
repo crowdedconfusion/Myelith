@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.101.0"
+version = "0.102.0"
 dependencies = [
  "itertools 0.13.0",
  "objc2",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-runtime"
-version = "0.115.0"
+version = "0.116.0"
 dependencies = [
  "integer-llm-kernels",
  "libc",
@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "myl-local-agent"
-version = "0.59.0"
+version = "0.59.1"
 dependencies = [
  "libc",
  "myl-agent",
