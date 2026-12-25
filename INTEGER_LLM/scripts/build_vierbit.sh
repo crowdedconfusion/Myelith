@@ -3,6 +3,12 @@
 # trainingsfrei: Mitschnitt der Expertenaufrufe, GPTQ mit ganzem Gitter
 # und Schrumpfen je Experte, Packen auf 4,125 Bit je Gewicht.
 #
+# ⚑ **Auch dichte Modelle** (2026-12-25): Ohne Gemisch zeichnet der
+# Mitschnitt die Eingaenge der dichten Projektionen auf (q, k, v, o, gate,
+# up, down und `in_proj` einer Zustandsschicht), und der Gitterbau rundet
+# jede Matrix mit der Hesse-Matrix aller Token (ohne Schrumpfen, das gilt
+# nur fuer seltene Experten). Was der Mitschnitt nicht sieht, bleibt int8.
+#
 # Aufruf aus beliebigem Verzeichnis:
 #
 #     bash INTEGER_LLM/scripts/build_vierbit.sh [quelle] [ziel]
@@ -27,6 +33,15 @@
 # Dauer auf einem M5 Pro: Mitschnitt rund 15 min, Gitterbau 1 h 45 min,
 # Packen unter einer Minute. Die letzte Zeile ist "Fertig" oder beginnt
 # mit "FEHLER".
+#
+# `VIERBIT_KARTE=1`: der Mitschnitt rechnet auf den Karten (dieselben Zahlen,
+# ein 8B rund 25 statt ueber 60 Minuten); braucht den Bau mit `cuda`.
+#
+# `VIERBIT_INT8=1,35` (nur dichte Modelle): diese Ebenen bleiben int8, hier
+# Ebene 1 und die letzte (35 bei 36 Ebenen). Gemessen am 4B (Perplexitaet 32
+# Folgen zu 512 Token): int8 27,33, ganz in vier Bit 28,76, mit Ebene 1 und der
+# letzten in int8 27,62; am 8B 18,25, 18,85, 18,52. Diese beiden Ebenen tragen
+# fast den ganzen Verlust.
 #
 # `VIERBIT_TOKEN` (Vorgabe 16384): wie viele Token der Mitschnitt rechnet. Auf
 # der CPU kostet ein Modell mit vier Stroemen rund 1,8 s je Token; ein
@@ -126,8 +141,13 @@ if ls "${WURZEL}/SYSTEM/crates-vorrat/"*.crate >/dev/null 2>&1; then
     export CARGO_HOME="${WURZEL}/SYSTEM/crates-lager/cargo-home"
 fi
 echo "[vierbit] Werkzeuge bauen (ohne Netz)"
-(cd "${INTEGER_LLM_DIR}/runtime" && cargo build --release --locked --offline --features cpu-simd \
-    --bin expertenmitschnitt --bin vierbit_packen --quiet)
+if [ "${VIERBIT_KARTE:-}" = 1 ]; then
+    (cd "${INTEGER_LLM_DIR}/runtime" && cargo build --release --locked --offline --no-default-features --features cuda \
+        --bin expertenmitschnitt --bin vierbit_packen --quiet)
+else
+    (cd "${INTEGER_LLM_DIR}/runtime" && cargo build --release --locked --offline --features cpu-simd \
+        --bin expertenmitschnitt --bin vierbit_packen --quiet)
+fi
 
 mkdir -p "${ARBEIT}"
 echo "[vierbit] Kalibriertext"
@@ -193,7 +213,8 @@ while [ "${TEIL}" -lt "${TEILE}" ]; do
         continue
     fi
     OMP_NUM_THREADS=${FAEDEN} "${PY}" "${GV}" bauen "${QUELLE}" "${ARBEIT}/mitschnitt" "${BEHAELTER}.unfertig" \
-        int4ganz --schrumpf 8192 --ebenen "${VON}-${BIS}" ${VIERBIT_EXPERTEN:+--experten "${VIERBIT_EXPERTEN}"} > "${ARBEIT}/bau_${VON}-${BIS}.log" 2>&1 &
+        int4ganz --schrumpf 8192 --ebenen "${VON}-${BIS}" ${VIERBIT_EXPERTEN:+--experten "${VIERBIT_EXPERTEN}"} \
+        ${VIERBIT_INT8:+--int8 "${VIERBIT_INT8}"} > "${ARBEIT}/bau_${VON}-${BIS}.log" 2>&1 &
     PIDS+=("$!")
     VON=$((BIS + 1))
 done

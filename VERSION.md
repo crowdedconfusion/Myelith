@@ -1,4 +1,4 @@
-0.26.0
+0.27.0
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,21 +12,20 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.26.0 (2026-12-25)
+## 0.27.0 (2026-12-25)
 
-- **Das Modell mit vier Strömen liest lange Eingaben auf zwei Karten rund
-  doppelt so schnell ein**: 5 000 Token in gut 2 statt 4,5 Sekunden. Es
-  antwortet etwas schneller (rund 131 statt 126 Token je Sekunde), und eine
-  Gesprächsrunde setzt schneller fort. Andere Bauarten lesen ebenfalls
-  schneller ein, ein 27B etwa um ein Fünftel. Die Antworten bleiben Bit für
-  Bit dieselben.
-- **Auch dichte Modelle und Gemische ohne Ströme lassen sich trainieren**, in
-  ihren oberen Ebenen auf den Karten, mit demselben Ausstieg wie das Modell
-  mit vier Strömen. Neu ist die Erhaltung: Ein Stand zählt nur, wenn das
-  Modell allgemeine Fragen danach noch so beantwortet wie vorher. Der Rückweg
-  des Trainings ist deutlich schneller.
-- **Selbst gebaute Module starten ohne Signatur**; `/module` nennt sie
-  „unsigniert“. Prüfsummen und eine vorhandene Signatur werden weiter geprüft.
-- Der eingebaute Systemprompt nennt keinen Namen mehr; jedes Modell sagt
-  selbst, was es ist.
-- `myl fragen` nimmt je Frage einen Gesprächsverlauf davor.
+- **Rechner ohne Grafikkarte sind schneller.** Lange Eingaben werden auf der
+  CPU bis zu rund 50 % schneller eingelesen (ein 4B etwa 80 statt 54 Token je
+  Sekunde), und das Antworten nutzt die Kerne besser. Die Antworten bleiben
+  Bit für Bit dieselben.
+- **Die dichten Modelle lassen sich in vier Bit bauen**
+  (`INTEGER_LLM/scripts/build_vierbit.sh`), mit der ersten und der letzten
+  Ebene in int8. Auf der CPU antworten sie rund die Hälfte schneller als in
+  int8 (ein 4B etwa 9,8 statt 6,7 Token je Sekunde, ein 8B 5,9 statt 3,8) und
+  brauchen ein Drittel weniger Speicher, bei einer Perplexität rund 1 bis
+  1,5 % über int8.
+- **Behoben: Ein großes Gemisch, dessen Experten nicht ganz auf die Karten
+  passen, antwortete nach einer langen Eingabe nur halb so schnell**, weil der
+  Kopf dann auf der CPU rechnete (am 126B 14 statt 31 Token je Sekunde).
+- Ein Training hält auf Wunsch an, bevor der Speicher seiner Einheit voll ist,
+  und schließt mit dem besten Stand bis dahin ab.

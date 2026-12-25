@@ -494,6 +494,135 @@ pub(crate) mod sse2 {
     }
 }
 
+/// ⚑ **Die AVX2-Fassung** (2026-12-25, CPU allein auf x86): je Block von 16
+/// Codebytes die Codes von 32 Gewichten als zwei Vektoren zu 16 `i16`
+/// (`B & 15` und `(B >> 4) & 15`, mit Nullen verbreitert), je Vektor ein
+/// `vpmaddwd` mit 16 Werten von `x`. Die Summe von `x` je Gruppe kommt aus der
+/// vorbereiteten Eingabe (`summen`), statt in jeder Zeile neu gebildet zu
+/// werden wie in der SSE2-Fassung. Dieselbe Zahl wie [`zeile_skalar`].
+///
+/// **Grenzen:** Eine Lane traegt je Gruppe 16 Produkte zu hoechstens
+/// `15 * 32768`; mal dem Schritt (hoechstens 255) bleibt sie unter `i32::MAX`
+/// und geht dann in `i64`. Der Versatz kommt einmal je Zeile als
+/// `sum_g b_g * summen[g]` dazu.
+#[cfg(all(feature = "cpu-simd", target_arch = "x86_64"))]
+pub(crate) mod avx2 {
+    use super::{BYTES_JE_GRUPPE, GITTER_JE_GRUPPE, GRUPPE};
+    use std::arch::x86_64::*;
+
+    /// Die 128 Codes einer Gruppe als acht Vektoren zu 16 `i16`, in der
+    /// Reihenfolge der Gewichte.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn codes_der_gruppe(c: *const u8) -> [__m256i; 8] {
+        let maske = _mm_set1_epi8(0x0F);
+        let mut q = [_mm256_setzero_si256(); 8];
+        for b in 0..4 {
+            let v = _mm_loadu_si128(c.add(16 * b) as *const __m128i);
+            q[2 * b] = _mm256_cvtepu8_epi16(_mm_and_si128(v, maske));
+            q[2 * b + 1] = _mm256_cvtepu8_epi16(_mm_and_si128(_mm_srli_epi16::<4>(v), maske));
+        }
+        q
+    }
+
+    /// `sum_i w_i * x_i` einer Zeile, dieselbe Zahl wie [`super::zeile_skalar`].
+    ///
+    /// # Sicherheit
+    ///
+    /// AVX2; `codes.len() == g * 64`, `gitter.len() == g * 2`,
+    /// `x.len() >= g * 128` und `summen.len() >= g`, mit `summen[k]` gleich
+    /// der Summe der Werte von Gruppe `k` ([`crate::dot::vierbit_zeile`]).
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn zeile(codes: &[u8], gitter: &[u8], x: &[i16], summen: &[i64]) -> i64 {
+        let gruppen = gitter.len() / GITTER_JE_GRUPPE;
+        let mut acc = _mm256_setzero_si256();
+        for g in 0..gruppen {
+            let q = codes_der_gruppe(codes.as_ptr().add(g * BYTES_JE_GRUPPE));
+            let a = _mm256_set1_epi32(i32::from(*gitter.get_unchecked(g * GITTER_JE_GRUPPE)));
+            let xg = x.as_ptr().add(g * GRUPPE);
+            let mut s = _mm256_setzero_si256();
+            for (j, qj) in q.iter().enumerate() {
+                s = _mm256_add_epi32(s, _mm256_madd_epi16(*qj, _mm256_loadu_si256(xg.add(16 * j) as *const __m256i)));
+            }
+            acc = dazu(acc, s, a);
+        }
+        quer64(acc) + versatz(gitter, summen.as_ptr(), gruppen)
+    }
+
+    /// Eingaben je Durchgang von [`zeile_viele`]: acht Vektoren Codes und vier
+    /// Summen bleiben in den 16 Registern.
+    const JE_DURCHGANG: usize = 4;
+
+    /// `acc += a * s`, je Lane in `i64`. **Grenze:** Eine Lane von `s` traegt
+    /// 16 Produkte zu hoechstens `15 * 32768`, mal `a <= 255` sind das hoechstens
+    /// 2,006e9, unter `i32::MAX`; `vpmulld` rechnet also exakt.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn dazu(acc: __m256i, s: __m256i, a: __m256i) -> __m256i {
+        let p = _mm256_mullo_epi32(s, a);
+        let lo = _mm256_cvtepi32_epi64(_mm256_castsi256_si128(p));
+        let hi = _mm256_cvtepi32_epi64(_mm256_extracti128_si256::<1>(p));
+        _mm256_add_epi64(acc, _mm256_add_epi64(lo, hi))
+    }
+
+    /// Die vier `i64`-Lanes, addiert.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn quer64(v: __m256i) -> i64 {
+        let mut l = [0i64; 4];
+        _mm256_storeu_si256(l.as_mut_ptr().cast(), v);
+        l[0] + l[1] + l[2] + l[3]
+    }
+
+    /// `sum_g b_g * summen[g]`: der Versatz der Zeile, einmal je Eingabe.
+    #[inline]
+    unsafe fn versatz(gitter: &[u8], summen: *const i64, gruppen: usize) -> i64 {
+        let mut v = 0i64;
+        for g in 0..gruppen {
+            v += i64::from(*gitter.get_unchecked(g * GITTER_JE_GRUPPE + 1) as i8) * *summen.add(g);
+        }
+        v
+    }
+
+    /// **Eine Zeile mal mehreren Eingaben**: die Codes jeder Gruppe einmal
+    /// entpackt und fuer vier Eingaben gerechnet; dieselbe Zahl wie [`zeile`].
+    ///
+    /// # Sicherheit
+    ///
+    /// Wie [`zeile`], fuer jede Eingabe (`laengen_passen`, geprueft in
+    /// [`crate::dot::vierbit_zeile_viele`]).
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn zeile_viele(codes: &[u8], gitter: &[u8], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [i64]) {
+        let gruppen = gitter.len() / GITTER_JE_GRUPPE;
+        let n = gruppen * GRUPPE;
+        for (es, ziel) in e.chunks(JE_DURCHGANG).zip(aus.chunks_mut(JE_DURCHGANG)) {
+            let k_n = es.len();
+            let mut xs = [std::ptr::null::<i16>(); JE_DURCHGANG];
+            let mut ss = [std::ptr::null::<i64>(); JE_DURCHGANG];
+            for (k, ein) in es.iter().enumerate() {
+                xs[k] = ein.x().as_ptr();
+                ss[k] = ein.teile(n, gruppen).2.as_ptr();
+            }
+            let mut acc = [_mm256_setzero_si256(); JE_DURCHGANG];
+            for g in 0..gruppen {
+                let q = codes_der_gruppe(codes.as_ptr().add(g * BYTES_JE_GRUPPE));
+                let a = _mm256_set1_epi32(i32::from(*gitter.get_unchecked(g * GITTER_JE_GRUPPE)));
+                for k in 0..k_n {
+                    let xg = xs[k].add(g * GRUPPE);
+                    let mut s = _mm256_setzero_si256();
+                    for (j, qj) in q.iter().enumerate() {
+                        s = _mm256_add_epi32(s, _mm256_madd_epi16(*qj, _mm256_loadu_si256(xg.add(16 * j) as *const __m256i)));
+                    }
+                    acc[k] = dazu(acc[k], s, a);
+                }
+            }
+            for k in 0..k_n {
+                ziel[k] = quer64(acc[k]) + versatz(gitter, ss[k], gruppen);
+            }
+        }
+    }
+}
+
 /// Ergebnis von [`packen`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gepackt {
@@ -759,6 +888,52 @@ mod tests {
                     soll,
                     "sdot, Zeile {z}"
                 );
+            }
+        }
+    }
+
+    /// ⚑ **Die AVX2-Fassung ist die skalare**, einzeln und fuer viele
+    /// Eingaben, auch am Rand (Schritt 255 mit Versatz -128, Code 15, `x` am
+    /// Rand von `i16`).
+    #[cfg(all(feature = "cpu-simd", target_arch = "x86_64"))]
+    #[test]
+    fn die_avx2_fassung_ist_die_skalare() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let (zeilen, spalten) = (4, 1024);
+        let g = spalten / GRUPPE;
+        let w = vierbitmatrix(zeilen, spalten, 31, &[1, 2, 15, 16]);
+        let p = packen(&w, spalten).unwrap();
+        let r = zufall(2 * spalten, 32);
+        let codes_rand: Vec<u8> = (0..g * BYTES_JE_GRUPPE).map(|i| if i % 7 == 0 { 0xFF } else { r[i] as u8 }).collect();
+        let gitter_rand: Vec<u8> = (0..g)
+            .flat_map(|k| match k % 3 {
+                0 => [255u8, 0x80],
+                1 => [0u8, 0x7F],
+                _ => [r[k] as u8, (r[k] >> 8) as u8],
+            })
+            .collect();
+        let mut xs: Vec<Vec<i16>> = (0..19).map(|k| aktivierung(spalten, 33 + k)).collect();
+        xs[0][0] = i16::MIN;
+        xs[0][1] = i16::MAX;
+        xs[1] = vec![i16::MIN; spalten];
+        xs[2] = vec![i16::MAX; spalten];
+        let es: Vec<Eingabe<'_>> = xs.iter().map(|x| Eingabe::neu(x)).collect();
+        let mut faelle: Vec<(Vec<u8>, Vec<u8>)> = (0..zeilen)
+            .map(|z| (p.codes[z * g * BYTES_JE_GRUPPE..(z + 1) * g * BYTES_JE_GRUPPE].to_vec(), p.gitter[z * g * GITTER_JE_GRUPPE..(z + 1) * g * GITTER_JE_GRUPPE].to_vec()))
+            .collect();
+        faelle.push((codes_rand, gitter_rand));
+        // Der schlimmste Fall fuer `vpmulld`: alle Codes 15, Schritt 255, Versatz -128.
+        faelle.push((vec![0xFF; g * BYTES_JE_GRUPPE], [255u8, 0x80].repeat(g)));
+        for (f, (c, gt)) in faelle.iter().enumerate() {
+            let mut aus = vec![0i64; es.len()];
+            unsafe { avx2::zeile_viele(c, gt, &es, &mut aus) };
+            for (k, x) in xs.iter().enumerate() {
+                let soll = zeile_skalar(c, gt, x);
+                let (_, _, summen) = es[k].teile(spalten, g);
+                assert_eq!(unsafe { avx2::zeile(c, gt, x, summen) }, soll, "einzeln, Fall {f}, Eingabe {k}");
+                assert_eq!(aus[k], soll, "viele, Fall {f}, Eingabe {k}");
             }
         }
     }

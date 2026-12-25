@@ -1,7 +1,7 @@
 # TRAINING: das Netzmodell fortschreiben (`myl-train`)
 
-> **Version:** 0.5.5 (`myl-train` 0.3.3)
-> **Datum:** 2026-12-22
+> **Version:** 0.5.6 (`myl-train` 0.3.3)
+> **Datum:** 2026-12-25
 > **Status:** Gebaut sind Datenprovenienz (Merkle-verankerte Korpora,
 > Beweise je Segment, Zuweisung über VRF), der Wachstumsoperator mit
 > Bitbudget und Tiefenwachstum und die Buchkette (aus einem Buch wird
@@ -258,6 +258,10 @@ Modell geht so Wissen verloren, bevor der neue Name sitzt.
 | `README/` | dieses Dokument und die Konzepte |
 
 ## Changelog
+
+### v0.5.6 (2026-12-25): Der Fühler in beiden Skriptvorlagen
+
+- Die Vorlagen für Modelle mit und ohne vier Ströme reichen `FUEHLER` an das Trainingswerkzeug durch (`--fuehler`, INTEGER_LLM v0.166.0): Nach einem Durchgang hält der Lauf an, sobald der anonyme Speicher diesen Anteil des Budgets seiner Einheit erreicht, und schließt mit dem besten Stand bis dahin ab, statt am Speicherdeckel zu hängen. Vorgabe 80 %, denn gelesen wird zwischen zwei Durchgängen und die Spitze im Schritt kommt dazu.
 
 ### v0.5.5 (2026-12-24): Modelle ohne vier Ströme
 

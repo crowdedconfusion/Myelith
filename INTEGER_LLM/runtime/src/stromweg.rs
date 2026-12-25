@@ -685,7 +685,7 @@ impl Stromweg {
         let mut reserve = vec![0u64; p];
         for (c, r) in reserve.iter_mut().enumerate() {
             let achtsame_c = m.layers.iter().enumerate().filter(|(i, l)| karte_von(*i) == c && !l.ist_rekurrent()).count();
-            *r = m.kopf_bytes_auf_karte().div_ceil(p as u64) + Self::spiegel_bytes(m, vs, achtsame_c, kap_vorgesehen) + RESERVE_TREIBER;
+            *r = m.kopf_bytes_auf_karte().div_ceil(p as u64) + Self::spiegel_bytes(m, vs, achtsame_c, kap_vorgesehen) + RESERVE_TREIBER + SVORLAUF_RESERVE;
         }
         // ⚑ Experten nach Gebrauch je Token (Profil, sonst alle gleich),
         //   ueber alle Ebenen einer Karte verglichen, bis das Budget voll ist.
@@ -971,7 +971,7 @@ impl Stromweg {
             .map(|(c, k)| {
                 let achtsame_c = m.layers.iter().enumerate().filter(|(i, l)| karte_von(*i) == c && !l.ist_rekurrent()).count();
                 let je_position = Self::spiegel_bytes(m, vs, achtsame_c, 4096).div_ceil(4096).max(1);
-                (k.steckbrief().speicher_frei as u64).saturating_sub(m.kopf_bytes_auf_karte().div_ceil(p as u64) + RESERVE_TREIBER) / je_position
+                (k.steckbrief().speicher_frei as u64).saturating_sub(m.kopf_bytes_auf_karte().div_ceil(p as u64) + RESERVE_TREIBER + SVORLAUF_RESERVE) / je_position
             })
             .min()
             .map_or(0, |n| (n as usize / 4096 * 4096).min(grenze))
@@ -3627,6 +3627,16 @@ const SSTAPEL: usize = 2048;
 const SSTAPEL_FLIESSBAND: usize = 1024;
 /// Die kleinsten Stuecke im Fliessband (siehe `gebuendelt`).
 const SSTAPEL_MINDEST: usize = 256;
+/// ⚑ **Platz fuer den gebuendelten Vorlauf, beim Aufbau freigehalten**
+/// (2026-12-25): Listen, zerlegte Eingaben, Auswahl und Stuecke zu
+/// `SSTAPEL_MINDEST` Token zu hoechstens `SVORLAUF_JE_TOKEN`. 📌 Vorher
+/// bekamen die Experten diesen Platz; der Vorlauf nahm dann den des Kopfes,
+/// der erst beim ersten Dekodieren auf die Karten kommt. Am 126B mit vier
+/// Stroemen blieb der Kopf nach jedem Vorlauf ab rund 256 Token auf der
+/// CPU, und das Dekodieren fiel von 31 auf 14 Token/s.
+const SVORLAUF_RESERVE: u64 = (SLISTEN_BYTES + SX_ZERLEGT_BYTES + SAUSWAHL_BYTES + SSTAPEL_MINDEST * SVORLAUF_JE_TOKEN) as u64;
+/// Arbeits- und Abholbereich je Token des Vorlaufs, nach oben geschaetzt.
+const SVORLAUF_JE_TOKEN: usize = 1 << 20;
 /// Tabellen und Listen der Stapelstarts einer Ebene.
 const SLISTEN_BYTES: usize = 16 << 20;
 /// Platz je Karte fuer die Blockauswahl und Aufmerksamkeit im Stueck
@@ -3703,6 +3713,10 @@ impl Stromweg {
         } else {
             SSTAPEL
         };
+        // ⚑ **Der Kopf zuerst auf die Karten** (2026-12-25): Sein Platz ist
+        //   beim Aufbau eingeplant, belegt wird er aber erst beim ersten
+        //   Dekodieren. Bemessen die Stuecke sich vorher, nehmen sie ihn.
+        let _ = m.wegkopf();
         let gewuenscht = std::env::var("MYL_STROMWEG_STAPEL_N").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| (1..=SSTAPEL).contains(n)).unwrap_or(vorgabe);
         let mut je_stueck = gewuenscht.min(tokens.len().max(1));
         for t in &self.teile {

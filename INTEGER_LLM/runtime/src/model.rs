@@ -2655,7 +2655,7 @@ impl IntegerModel {
     /// Der Kopf fuer den Strom des Kartenwegs: nur der int16-Kopf auf den
     /// Karten, ungedreht, mit dem Zusatz wie in `logits_stapel_aus_normierten`.
     #[cfg(any(feature = "cuda", feature = "rocm"))]
-    fn wegkopf(&self) -> Option<crate::kartenweg::Wegkopf<'_>> {
+    pub(crate) fn wegkopf(&self) -> Option<crate::kartenweg::Wegkopf<'_>> {
         let lmh = self.lm_head_int16.as_ref()?;
         if lmh.drehung.is_some() || matches!(lmh.data, crate::loader::Kopfdaten::Ternaer(_)) {
             return None;
@@ -2849,7 +2849,9 @@ impl IntegerModel {
         // Jede Zeile ist ihr eigenes Skalarprodukt und schreibt in ihr
         // eigenes Feld; verteilt ändert sich also keine Zahl, dieselbe
         // Eigenschaft wie bei `linear.rs`.
-        let faeden = integer_llm_kernels::linear::kerngrenze();
+        // ⚑ Fuer einen Token hoechstens die physischen Kerne (2026-12-25,
+        //   `kerngrenze_einzeln`): der Kopf haengt dann an der Bandbreite.
+        let faeden = if normen.len() < 2 { integer_llm_kernels::linear::kerngrenze_einzeln() } else { integer_llm_kernels::linear::kerngrenze() };
         let kappen = |y: i64| y.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         if let Some(lmh) = &self.lm_head_int16 {
             // ⚑ **Ein ternaer gepackter int16-Kopf** rechnet jede Zeile als

@@ -17,7 +17,7 @@
 //!     [--zieldatei <datei> --alle K] [--wache <datei>] [--wache-grenze P]
 //!     [--erhaltung <datei> [--erhaltung-kern <datei>]] [--erhaltung-grenze P] [--karte]
 //!     [--kerndatei <datei>] [--lernkern <datei> --kerngewicht K [--kerngewicht-anfang K2]]
-//!     [--bester-stand <pfad>] [--bester-nach antwort|kern] [--geduld P] [--mindestens D]
+//!     [--bester-stand <pfad>] [--bester-nach antwort|kern] [--geduld P] [--mindestens D] [--fuehler P]
 //! ```
 //!
 //! Die Schalter bedeuten dasselbe wie in `vierstrom_training`; dort steht,
@@ -78,7 +78,7 @@ use integer_llm_runtime::trainingsschleife::{gradient_vom_ziel, Trainingsvorgabe
 
 #[path = "gemeinsam/ausstieg.rs"]
 mod ausstieg;
-use ausstieg::{antwort_ab, kernspalten, reihenfolge, spannen_lesen, spannen_lesen_getrennt, verlust_ab, Bestwahl, Erhaltung, Messwerte, Spannen, Urteil, LOGIT_FRAC};
+use ausstieg::{antwort_ab, kernspalten, reihenfolge, spannen_lesen, spannen_lesen_getrennt, verlust_ab, Bestwahl, Erhaltung, Fuehler, Messwerte, Spannen, Urteil, LOGIT_FRAC};
 
 const W: &str = "ebenen_training";
 
@@ -241,6 +241,7 @@ fn main() {
     let mut karte = false;
     let mut bester: Option<String> = None;
     let (mut geduld, mut mindestens) = (0u64, 0i64);
+    let mut fuehler_prozent = 0u64;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].clone();
@@ -304,6 +305,7 @@ fn main() {
                 }
             }
             "--geduld" => geduld = wert!().parse().expect("--geduld braucht eine Zahl"),
+            "--fuehler" => fuehler_prozent = wert!().parse().expect("--fuehler braucht Prozent"),
             "--mindestens" => mindestens = wert!().parse().expect("--mindestens braucht Promille"),
             _ => pfade.push(&args[i]),
         }
@@ -551,6 +553,12 @@ fn main() {
         );
     }
     let mut abdruck_faellig = false;
+    let fuehler = (fuehler_prozent > 0).then(|| Fuehler::neu(fuehler_prozent)).flatten();
+    match (&fuehler, fuehler_prozent) {
+        (Some(f), p) => eprintln!("[{W}] Fuehler: anhalten ab {p} % von {} MiB anonymem Speicher", f.budget() >> 20),
+        (None, p) if p > 0 => eprintln!("[{W}] Fuehler: keine Speichergrenze der eigenen Einheit, aus"),
+        _ => {}
+    }
     for s in erster_schritt..erster_schritt + schritte {
         let vs = Shardvorgaben { schritt: s, lr_nenner: plan.nenner_bei(s), ..v };
         let mut sm = Sammlung::normiert();
@@ -701,6 +709,13 @@ fn main() {
                 eprintln!("[{W}] FRUEHABBRUCH nach Schritt {}: {geduld} Messungen ohne neuen Bestwert", s + 1);
                 break;
             }
+        }
+        // ⚑ Der Fuehler (R10 d, siehe `ausstieg::Fuehler`).
+        if let Some(anon) = fuehler.as_ref().and_then(Fuehler::ueber) {
+            let budget = fuehler.as_ref().map_or(0, Fuehler::budget);
+            eprintln!("[{W}] ANGEHALTEN nach Durchgang {}: {} von {} MiB anonymer Speicher", s + 1, anon >> 20, budget >> 20);
+            println!("ANGEHALTEN\tschritt\t{}\tanon_mib\t{}\tbudget_mib\t{}", s + 1, anon >> 20, budget >> 20);
+            break;
         }
     }
     // Der Abdruck des Stands nach dem letzten Schritt (die Messungen danach

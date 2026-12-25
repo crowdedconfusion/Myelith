@@ -430,7 +430,9 @@ jobs:
   kalter-klon:
     name: Kalter Klon ohne Netz (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # 60 statt 40 (2026-12-25): Windows brauchte 30 min und stiess bei
+    # langsamen Laeufern an die Grenze, ohne Fehler.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

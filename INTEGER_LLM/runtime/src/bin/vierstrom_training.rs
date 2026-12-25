@@ -135,6 +135,9 @@
 //!   ist als vorher.
 //! - `--geduld P`: Abbruch nach P Messungen ohne neuen Bestwert (erst nach
 //!   dem Warmlauf).
+//! - `--fuehler P`: nach jedem Durchgang anhalten, sobald der anonyme Speicher
+//!   der eigenen Einheit P Prozent ihres Budgets erreicht (`memory.high`, sonst
+//!   `memory.max`; Zeile `ANGEHALTEN`); ohne Grenze aus. Vorgabe aus.
 //! - `--mischen`: die Lernfolgen jede Runde neu gemischt (fester Wuerfel),
 //!   statt in jeder Runde derselben Reihenfolge.
 //!
@@ -150,7 +153,7 @@ use std::path::Path;
 
 #[path = "gemeinsam/ausstieg.rs"]
 mod ausstieg;
-use ausstieg::{antwort_ab, gruppengrenzen, messgruppe, messtoken, reihenfolge, spannen_der_folge, spannen_lesen, spannen_lesen_getrennt, verlust_ab, Bestwahl, Erhaltung, Messwerte, Spannen, Urteil};
+use ausstieg::{antwort_ab, gruppengrenzen, messgruppe, messtoken, reihenfolge, spannen_der_folge, spannen_lesen, spannen_lesen_getrennt, verlust_ab, Bestwahl, Erhaltung, Fuehler, Messwerte, Spannen, Urteil};
 
 /// Je Folge und Position ein Zustand (Eingaenge oder Mitten).
 type Abgriffe = Vec<Vec<Vec<i16>>>;
@@ -191,6 +194,7 @@ fn main() {
     let (mut erhaltung, mut erhaltung_kern, mut erhaltung_grenze) = (None::<String>, None::<String>, 50i64);
     let mut bester: Option<String> = None;
     let (mut geduld, mut mindestens) = (0u64, 0i64);
+    let mut fuehler_prozent = 0u64;
     let mut mischen = false;
     let mut i = 0;
     while i < args.len() {
@@ -313,6 +317,10 @@ fn main() {
             "--geduld" => {
                 i += 1;
                 geduld = args.get(i).and_then(|s| s.parse().ok()).expect("--geduld braucht eine Zahl");
+            }
+            "--fuehler" => {
+                i += 1;
+                fuehler_prozent = args.get(i).and_then(|s| s.parse().ok()).expect("--fuehler braucht Prozent");
             }
             "--mindestens" => {
                 i += 1;
@@ -702,6 +710,12 @@ fn main() {
             e.map_or(String::new(), |e| format!("\t{}", e.spalten(true)))
         );
     }
+    let fuehler = (fuehler_prozent > 0).then(|| Fuehler::neu(fuehler_prozent)).flatten();
+    match (&fuehler, fuehler_prozent) {
+        (Some(f), p) => eprintln!("[vierstrom_training] Fuehler: anhalten ab {p} % von {} MiB anonymem Speicher", f.budget() >> 20),
+        (None, p) if p > 0 => eprintln!("[vierstrom_training] Fuehler: keine Speichergrenze der eigenen Einheit, aus"),
+        _ => {}
+    }
     for s in erster_schritt..erster_schritt + schritte {
         let vs = Shardvorgaben { schritt: s, lr_nenner: plan.nenner_bei(s), ..v };
         let mut sm = Sammlung::normiert();
@@ -794,6 +808,15 @@ fn main() {
                 eprintln!("[vierstrom_training] FRUEHABBRUCH nach Schritt {}: {geduld} Messungen ohne neuen Bestwert", s + 1);
                 break;
             }
+        }
+        // ⚑ Der Fuehler (R10 d): nach dem Durchgang anhalten, wenn der anonyme
+        //   Speicher die Grenze erreicht hat; der Rest laeuft wie nach dem
+        //   letzten Schritt.
+        if let Some(anon) = fuehler.as_ref().and_then(Fuehler::ueber) {
+            let budget = fuehler.as_ref().map_or(0, Fuehler::budget);
+            eprintln!("[vierstrom_training] ANGEHALTEN nach Durchgang {}: {} von {} MiB anonymer Speicher", s + 1, anon >> 20, budget >> 20);
+            println!("ANGEHALTEN\tschritt\t{}\tanon_mib\t{}\tbudget_mib\t{}", s + 1, anon >> 20, budget >> 20);
+            break;
         }
     }
     // Der Abdruck des Stands nach dem letzten Schritt (die Messungen danach

@@ -101,6 +101,15 @@ impl<'a> Gewichtsmatrix<'a> {
         }
     }
 
+    /// Bytes einer Zeile (fuer die Blockung, [`stapel_geblockt`]).
+    pub fn bytes_je_zeile(&self, in_features: usize) -> usize {
+        match self {
+            Gewichtsmatrix::Int8(_) => in_features,
+            Gewichtsmatrix::Ternaer(_) => in_features / 4 + in_features / 64,
+            Gewichtsmatrix::Vierbit(_) => in_features / 2 + in_features / 64,
+        }
+    }
+
     /// Ist diese Matrix ternaer gepackt?
     pub fn ist_ternaer(&self) -> bool {
         matches!(self, Gewichtsmatrix::Ternaer(_))
@@ -258,6 +267,41 @@ pub fn kerngrenze() -> usize {
 /// Grenze des Nutzers bei jedem Aufruf gelesen: Ein Atomlesen kostet
 /// nichts, und eine zwischengespeicherte Grenze liesse sich nach dem
 /// ersten Rechenschritt nicht mehr aendern.
+/// **Faeden fuer eine einzelne Eingabe** (Dekodieren, 2026-12-25): hoechstens
+/// so viele wie physische Kerne. Eine Zeile mal einer Eingabe haengt an der
+/// Speicherbandbreite, und zwei Faeden auf einem Kern teilen sie nur. Gemessen
+/// (CPU allein, Ryzen 9 5950X, 16 Kerne, 32 Faeden, vier Bit): 4B 10,69 →
+/// 11,26 Token/s, 8B 6,08 → 6,40, mit 8 Faeden wieder 10,66 und 6,02;
+/// dieselben Abdruecke. Die Vorbereitung rechnet und nimmt weiter alle.
+pub fn kerngrenze_einzeln() -> usize {
+    max_threads().min(physische_kerne()).max(1)
+}
+
+/// Die physischen Kerne: unter Linux die verschiedenen Geschwisterlisten in
+/// `/sys/devices/system/cpu/cpu*/topology`, sonst (und wenn das Lesen
+/// scheitert) die logischen.
+fn physische_kerne() -> usize {
+    use std::sync::OnceLock;
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        let logisch = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let Ok(eintraege) = std::fs::read_dir("/sys/devices/system/cpu") else {
+            return logisch;
+        };
+        let mut geschwister = std::collections::BTreeSet::new();
+        for e in eintraege.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.strip_prefix("cpu").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())) {
+                if let Ok(s) = std::fs::read_to_string(e.path().join("topology/thread_siblings_list")) {
+                    geschwister.insert(s.trim().to_string());
+                }
+            }
+        }
+        if geschwister.is_empty() { logisch } else { geschwister.len() }
+    })
+}
+
 fn max_threads() -> usize {
     use std::sync::OnceLock;
     static N: OnceLock<usize> = OnceLock::new();
@@ -313,7 +357,7 @@ where
     // ein Wert, der die Verzweigung entscheidet und danach neu gelesen
     // wird, ist genau die Sorte Fenster, die selten und dann schwer
     // auffaellt.
-    let kerne = max_threads();
+    let kerne = kerngrenze_einzeln();
     if arbeit < PARALLEL_AB || kerne < 2 || zeilen < 2 {
         return (0..zeilen).map(&f).collect();
     }
@@ -1557,40 +1601,111 @@ where
     }
 
     let faeden = stapelfaeden(zeilen, in_features, b);
+    // ⚑ **In Kacheln und nicht am Stueck**, seit 2026-12-25 auf drei Stufen
+    //   ([`stapel_geblockt`]). Siehe [`KACHEL`].
+    stapel_geblockt(xs, zeilen, in_features, W.bytes_je_zeile(in_features), W.ist_gepackt(), faeden, |x| W.eingabe(x), |z, eingaben, ziel| {
+        let schiebung = w_shifts[z] + act_frac_bits;
+        let ziel_frac = out_frac(z);
+        let mut summen = [0i64; KACHEL_HOECHSTENS];
+        let summen = &mut summen[..eingaben.len()];
+        W.zeile_mal_viele(z, in_features, eingaben, summen);
+        for (wert, &acc) in ziel.iter_mut().zip(summen.iter()) {
+            *wert = clamp_i16_from_i64(rescale_i64(acc, schiebung, ziel_frac));
+        }
+    })
+}
 
-    // ⚑ **In Kacheln und nicht am Stueck.** Siehe [`KACHEL`].
-    let kachel = kachelbreite(W.ist_gepackt());
-    let mut aus = vec![vec![0i16; zeilen]; b];
+/// ⚑ **Die Blockung auf drei Stufen** (2026-12-25, wie bei einer GEMM):
+/// aussen eine Kachel von Eingaben, die im dritten Zwischenspeicher bleibt
+/// ([`UEBERKACHEL_BYTES`]); darin Bloecke von Zeilen, die in den zweiten
+/// passen ([`ZEILENBLOCK_BYTES`], ein Block je Aufgabe des Fadenpools);
+/// darin die kleine Kachel ([`kachelbreite`]), deren Eingaben fuer jede
+/// Zeile des Blocks wiederkommen. `rechne(z, eingaben, ziel)` schreibt fuer
+/// Zeile `z` je Eingabe einen Wert.
+///
+/// 📌 **Warum.** Mit nur der kleinen Kachel lief jede Kachel ueber alle
+/// Zeilen, las also die ganze Matrix neu aus dem Hauptspeicher: am 8B mit
+/// 1 462 Token rund 180-mal 7,5 GB. Eine breitere Kachel las seltener, aber
+/// ihre Eingaben passten nicht mehr in den ersten Zwischenspeicher; beides
+/// war gleich langsam. Jede Zahl entsteht unveraendert je Zeile und Eingabe,
+/// nur die Reihenfolge der Schleifen ist eine andere.
+///
+/// Ausser auf x86 rechnet es wie zuvor: die aeussere Kachel ist die kleine,
+/// ein Block ist eine Zeile.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stapel_geblockt<'x, E, F>(
+    xs: &[&'x [i16]],
+    zeilen: usize,
+    in_features: usize,
+    zeilen_bytes: usize,
+    gepackt: bool,
+    faeden: usize,
+    eingabe: E,
+    rechne: F,
+) -> Vec<Vec<i16>>
+where
+    E: Fn(&'x [i16]) -> Eingabe<'x>,
+    F: Fn(usize, &[Eingabe<'x>], &mut [i16]) + Sync,
+{
+    let b = xs.len();
+    let kachel = kachelbreite(gepackt, in_features);
+    let (ueber, block) = if cfg!(target_arch = "x86_64") {
+        let ueber = (UEBERKACHEL_BYTES / (2 * in_features.max(1))).max(kachel);
+        // Acht Bloecke je Faden: mit zwei lief der letzte Faden allein
+        // (gemessen am 4B: 75 → 56 Token/s).
+        let parallel = zeilen.div_ceil(8 * faeden.max(1)).max(1);
+        (ueber, (ZEILENBLOCK_BYTES / zeilen_bytes.max(1)).clamp(1, parallel))
+    } else {
+        (kachel, 1)
+    };
+    let mut aus = vec![Vec::new(); b];
     let mut anfang = 0usize;
     while anfang < b {
-        let ende = (anfang + kachel).min(b);
-        let teil = &xs[anfang..ende];
-        let breite = teil.len();
-        let eingaben: Vec<Eingabe<'_>> = teil.iter().map(|x| W.eingabe(x)).collect();
-        let flach = crate::fadenpool::rechnen_breit(zeilen, breite, faeden, |z, ziel| {
-            let schiebung = w_shifts[z] + act_frac_bits;
-            let ziel_frac = out_frac(z);
-            // ⚑ **Die Zeile einmal fuer die ganze Kachel**
-            //   ([`Gewichtsmatrix::zeile_mal_viele`]): je Eingabe dieselbe
-            //   Summe wie einzeln, nur entpackt eine ternaere Zeile ihre
-            //   Codes nicht mehr je Eingabe neu.
-            let mut summen = [0i64; KACHEL_HOECHSTENS];
-            let summen = &mut summen[..breite];
-            W.zeile_mal_viele(z, in_features, &eingaben, summen);
-            for (wert, &acc) in ziel.iter_mut().zip(summen.iter()) {
-                *wert = clamp_i16_from_i64(rescale_i64(acc, schiebung, ziel_frac));
+        let ende = (anfang + ueber).min(b);
+        let breite = ende - anfang;
+        let eingaben: Vec<Eingabe<'x>> = xs[anfang..ende].iter().map(|x| eingabe(x)).collect();
+        let bloecke = zeilen.div_ceil(block);
+        let flach = crate::fadenpool::rechnen_breit(bloecke, block * breite, faeden, |blk, ziel| {
+            let z0 = blk * block;
+            let z1 = (z0 + block).min(zeilen);
+            let mut s = 0usize;
+            while s < breite {
+                let e = (s + kachel).min(breite);
+                for z in z0..z1 {
+                    let o = (z - z0) * breite;
+                    rechne(z, &eingaben[s..e], &mut ziel[o + s..o + e]);
+                }
+                s = e;
             }
         });
-        // Zeilenweise gerechnet, eingabeweise zurueckgegeben.
-        for z in 0..zeilen {
-            for (i, a) in aus[anfang..ende].iter_mut().enumerate() {
-                a[z] = flach[z * breite + i];
+        // Blockweise gerechnet, eingabeweise zurueckgegeben: verteilt, je
+        // Aufgabe 16 Eingaben, damit die Zeilen von `flach` am Stueck gelesen
+        // werden (ueber alle Eingaben auf einmal lagen hunderte Vektoren
+        // zugleich offen).
+        const UMLEGEN: usize = 16;
+        let teile: Vec<Vec<Vec<i16>>> = crate::fadenpool::verteilen(breite.div_ceil(UMLEGEN), faeden, |c| {
+            let (i0, i1) = (c * UMLEGEN, ((c + 1) * UMLEGEN).min(breite));
+            let mut v: Vec<Vec<i16>> = (i0..i1).map(|_| Vec::with_capacity(zeilen)).collect();
+            for z in 0..zeilen {
+                let o = (z / block) * block * breite + (z % block) * breite;
+                for (k, vk) in v.iter_mut().enumerate() {
+                    vk.push(flach[o + i0 + k]);
+                }
             }
+            v
+        });
+        for (k, v) in teile.into_iter().flatten().enumerate() {
+            aus[anfang + k] = v;
         }
         anfang = ende;
     }
     aus
 }
+
+/// Bytes der Eingaben einer aeusseren Kachel ([`stapel_geblockt`], x86).
+const UEBERKACHEL_BYTES: usize = 4 << 20;
+/// Bytes der Gewichte eines Zeilenblocks ([`stapel_geblockt`], x86).
+const ZEILENBLOCK_BYTES: usize = 256 << 10;
 
 /// Wie viele Eingaben eine Kachel umfasst.
 ///
@@ -1610,7 +1725,21 @@ where
 /// `gepackt`: ternaer oder vier Bit. Die Vierbitmatrix nimmt die Kachel des
 /// ternaeren Formats, denn sie liest dieselbe Zerlegung der Eingabe und
 /// entpackt ebenso je Zeile einmal fuer alle Eingaben der Kachel.
-pub(crate) fn kachelbreite(gepackt: bool) -> usize {
+///
+/// ⚑ **Auf x86 nach der Zeilenlaenge** (2026-12-25, Ryzen 9 5950X, 32 KB
+/// erster und 512 KB zweiter Zwischenspeicher je Kern): so viele Eingaben,
+/// wie in [`KACHEL_BYTES_X86`] passen, zwischen 4 und 32. Gemessen, Prefill
+/// von 1 462 Token auf der CPU allein (Token/s, dieselben Digests):
+///
+/// | Modell (Spalten) | 4 | 8 | 16 | 32 | 64 |
+/// |---|---|---|---|---|---|
+/// | 0,6B in vier Bit (1 024) | 201 | 250 | 276 | **293** | 286 |
+/// | 0,6B int8 (1 024) | 208 | 269 | 299 | **314** | 308 |
+/// | 8B int8 (4 096) | | **44,8** | | 42,9 | 29,8 |
+///
+/// Die feste Kachel von 4 (gepackt) und 8 (int8) war fuer breite Zeilen
+/// richtig und fuer schmale zu klein.
+pub(crate) fn kachelbreite(gepackt: bool, in_features: usize) -> usize {
     use std::sync::OnceLock;
     static K: OnceLock<Option<usize>> = OnceLock::new();
     let gesetzt = *K.get_or_init(|| {
@@ -1619,10 +1748,19 @@ pub(crate) fn kachelbreite(gepackt: bool) -> usize {
             .and_then(|v| v.parse().ok())
             .filter(|&k: &usize| k > 0)
     });
-    gesetzt
-        .unwrap_or(if gepackt { KACHEL_TERNAER } else { KACHEL })
-        .min(KACHEL_HOECHSTENS)
+    let vorgabe = if cfg!(target_arch = "x86_64") {
+        let _ = gepackt;
+        (KACHEL_BYTES_X86 / (2 * in_features.max(1))).clamp(4, 32)
+    } else if gepackt {
+        KACHEL_TERNAER
+    } else {
+        KACHEL
+    };
+    gesetzt.unwrap_or(vorgabe).min(KACHEL_HOECHSTENS)
 }
+
+/// Bytes der Eingaben einer Kachel auf x86 (siehe [`kachelbreite`]).
+const KACHEL_BYTES_X86: usize = 64 << 10;
 
 /// Vorgabe der Kachelbreite fuer ternaere Gewichte.
 ///

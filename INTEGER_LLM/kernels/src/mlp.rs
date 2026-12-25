@@ -397,7 +397,7 @@ pub fn mlp_h_stapel(
     silu_lut_offset: i16,
     silu_out_frac: u8,
 ) -> Vec<Vec<i16>> {
-    use crate::linear::{kachelbreite, stapelfaeden, KACHEL_HOECHSTENS};
+    use crate::linear::{stapelfaeden, KACHEL_HOECHSTENS};
     let zeilen = gate_w_shifts.len();
     W_gate.form_pruefen("mlp gate", hidden_size, zeilen);
     W_up.form_pruefen("mlp up", hidden_size, up_w_shifts.len());
@@ -447,31 +447,34 @@ pub fn mlp_h_stapel(
         return flach.chunks_exact(zeilen).map(<[i16]>::to_vec).collect();
     }
     let faeden = stapelfaeden(zeilen, 2 * hidden_size, b);
-    let kachel = kachelbreite(W_gate.ist_gepackt() || W_up.ist_gepackt());
-    let mut aus = vec![vec![0i16; zeilen]; b];
-    let mut anfang = 0usize;
-    while anfang < b {
-        let ende = (anfang + kachel).min(b);
-        let teil = &xs[anfang..ende];
-        let breite = teil.len();
-        // ⚑ Eine Aufbereitung je Eingabe genuegt fuer beide Matrizen: Eine
-        //   gepackte (ternaer oder vier Bit) liest die Zerlegung, eine int8-Matrix nur `x`.
-        let eingaben: Vec<crate::ternaer::Eingabe<'_>> = teil
-            .iter()
-            .map(|x| {
-                if W_gate.ist_gepackt() || W_up.ist_gepackt() {
-                    crate::ternaer::Eingabe::neu(x)
-                } else {
-                    crate::ternaer::Eingabe::roh(x)
-                }
-            })
-            .collect();
-        let flach = crate::fadenpool::rechnen_breit(zeilen, breite, faeden, |z, ziel| {
+    // ⚑ Eine Aufbereitung je Eingabe genuegt fuer beide Matrizen: Eine
+    //   gepackte (ternaer oder vier Bit) liest die Zerlegung, eine int8-Matrix nur `x`.
+    //   Die Blockung auf drei Stufen wie bei `linear_matrix_stapel`
+    //   (`linear::stapel_geblockt`, 2026-12-25); ein Zeilenblock traegt gate
+    //   und up.
+    let gepackt = W_gate.ist_gepackt() || W_up.ist_gepackt();
+    let zeilen_bytes = W_gate.bytes_je_zeile(hidden_size) + W_up.bytes_je_zeile(hidden_size);
+    crate::linear::stapel_geblockt(
+        xs,
+        zeilen,
+        hidden_size,
+        zeilen_bytes,
+        gepackt,
+        faeden,
+        |x| {
+            if gepackt {
+                crate::ternaer::Eingabe::neu(x)
+            } else {
+                crate::ternaer::Eingabe::roh(x)
+            }
+        },
+        |z, eingaben, ziel| {
+            let breite = eingaben.len();
             let mut g = [0i64; KACHEL_HOECHSTENS];
             let mut u = [0i64; KACHEL_HOECHSTENS];
             let (g, u) = (&mut g[..breite], &mut u[..breite]);
-            W_gate.zeile_mal_viele(z, hidden_size, &eingaben, g);
-            W_up.zeile_mal_viele(z, hidden_size, &eingaben, u);
+            W_gate.zeile_mal_viele(z, hidden_size, eingaben, g);
+            W_up.zeile_mal_viele(z, hidden_size, eingaben, u);
             for ((wert, &gs), &us) in ziel.iter_mut().zip(g.iter()).zip(u.iter()) {
                 let gw = clamp_i16_from_i64(rescale_i64(
                     gs,
@@ -492,15 +495,8 @@ pub fn mlp_h_stapel(
                     silu_out_frac,
                 );
             }
-        });
-        for z in 0..zeilen {
-            for (i, a) in aus[anfang..ende].iter_mut().enumerate() {
-                a[z] = flach[z * breite + i];
-            }
-        }
-        anfang = ende;
-    }
-    aus
+        },
+    )
 }
 
 /// **SiLU, Produkt und Reskalierung: der elementweise Teil des MLP.**

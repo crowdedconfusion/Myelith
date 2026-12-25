@@ -233,13 +233,21 @@ mod gewaehlt {
     pub fn int8_zeile(_w: &[i8], _hoch: &[i8], _tief: &[u8]) -> Option<i64> {
         None
     }
+    /// ⚑ Mit AVX2 (2026-12-25): je 16 Werte die Zeile einmal verbreitert und
+    ///   mit bis zu acht Eingaben multipliziert ([`super::avx2::int8_viele`]).
     #[inline]
     pub fn int8_zeile_viele(
-        _w: &[i8],
-        _e: &[crate::ternaer::Eingabe<'_>],
-        _aus: &mut [i64],
+        w: &[i8],
+        e: &[crate::ternaer::Eingabe<'_>],
+        aus: &mut [i64],
     ) -> bool {
-        false
+        if !laeuft() {
+            return false;
+        }
+        // SAFETY: AVX2 ist erkannt; jede Eingabe hat die Laenge der Zeile
+        // (`super::int8_zeile_viele`).
+        unsafe { super::avx2::int8_viele(w, e, aus) };
+        true
     }
 
     /// int16 mal int16 bleibt hier skalar: `_mm256_madd_epi16` summiert
@@ -281,8 +289,9 @@ mod gewaehlt {
         false
     }
 
-    /// ⚑ Die SSE2-Fassung, die ohne Zerlegung der Eingabe auskommt
-    /// ([`crate::vierbit::sse2`]); dieselbe Zahl.
+    /// ⚑ Mit AVX2 die AVX2-Fassung ([`crate::vierbit::avx2`], mit den Summen
+    /// der vorbereiteten Eingabe), sonst die SSE2-Fassung, die ohne Zerlegung
+    /// der Eingabe auskommt ([`crate::vierbit::sse2`]); dieselbe Zahl.
     #[inline]
     pub fn vierbit(
         codes: &[u8],
@@ -290,21 +299,34 @@ mod gewaehlt {
         x: &[i16],
         _hoch: &[i8],
         _tief: &[u8],
-        _summen: &[i64],
+        summen: &[i64],
     ) -> i64 {
+        if laeuft() {
+            // SAFETY: AVX2 ist erkannt; die Laengen hat `super::vierbit_zeile`
+            // geprueft (je Gruppe 64 Codebytes, zwei Gitterbytes, 128 Werte
+            // und eine Summe).
+            return unsafe { crate::vierbit::avx2::zeile(codes, gitter, x, summen) };
+        }
         // SAFETY: Die Laengen hat `super::vierbit_zeile` geprueft: je
         // Gruppe 64 Codebytes, zwei Gitterbytes und 128 Werte von `x`.
         unsafe { crate::vierbit::sse2::zeile(codes, gitter, x) }
     }
 
+    /// Eine Zeile mal mehreren Eingaben mit AVX2; die Laengen hat
+    /// [`super::vierbit_zeile_viele`] geprueft.
     #[inline]
     pub fn vierbit_viele(
-        _codes: &[u8],
-        _gitter: &[u8],
-        _e: &[crate::ternaer::Eingabe<'_>],
-        _aus: &mut [i64],
+        codes: &[u8],
+        gitter: &[u8],
+        e: &[crate::ternaer::Eingabe<'_>],
+        aus: &mut [i64],
     ) -> bool {
-        false
+        if !laeuft() {
+            return false;
+        }
+        // SAFETY: AVX2 ist erkannt, jede Eingabe ist vorbereitet und lang genug.
+        unsafe { crate::vierbit::avx2::zeile_viele(codes, gitter, e, aus) };
+        true
     }
 }
 
@@ -527,9 +549,12 @@ pub fn int8_zeile_viele(w: &[i8], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [
         aus.len()
     );
     let n = w.len();
-    let gemeinsam = int8_zerlegt_laeuft()
+    // ⚑ Die Zerlegung der Eingabe braucht nur der zerlegte Kern (ARM); der
+    //   AVX2-Kern liest `x` selbst (2026-12-25).
+    let gemeinsam = VEKTORISIERT
+        && !SKALAR_ERZWUNGEN.load(Ordering::Relaxed)
         && e.iter()
-            .all(|ein| ein.x().len() == n && ein.laengen_passen(n, 0));
+            .all(|ein| ein.x().len() == n && (!gewaehlt::int8_zerlegt() || ein.laengen_passen(n, 0)));
     if gemeinsam && gewaehlt::int8_zeile_viele(w, e, aus) {
         return;
     }
@@ -815,6 +840,67 @@ mod avx2 {
             i += 1;
         }
         gesamt
+    }
+
+    /// **Eine Zeile mal mehreren Eingaben** (2026-12-25): je 16 Werte `w`
+    /// einmal auf i16 verbreitert und mit `K` Eingaben multipliziert, sonst
+    /// genau [`dot_avx2`] (dieselben Grenzen, dieselbe Leerung nach i64).
+    ///
+    /// # Safety
+    /// AVX2; jede Eingabe hat mindestens `w.len()` Werte.
+    #[target_feature(enable = "avx2")]
+    unsafe fn int8_k<const K: usize>(w: &[i8], xs: [*const i16; K]) -> [i64; K] {
+        const BLOECKE_JE_LEERUNG: usize = 128;
+        let n = w.len();
+        let mut gesamt = [0i64; K];
+        let mut i = 0usize;
+        while i + 16 <= n {
+            let mut s = [_mm256_setzero_si256(); K];
+            let mut bloecke = 0usize;
+            while i + 16 <= n && bloecke < BLOECKE_JE_LEERUNG {
+                let breit = _mm256_cvtepi8_epi16(_mm_loadu_si128(w.as_ptr().add(i).cast()));
+                for k in 0..K {
+                    s[k] = _mm256_add_epi32(s[k], _mm256_madd_epi16(breit, _mm256_loadu_si256(xs[k].add(i).cast())));
+                }
+                i += 16;
+                bloecke += 1;
+            }
+            for k in 0..K {
+                gesamt[k] += summe_i32(s[k]);
+            }
+        }
+        while i < n {
+            let wi = *w.get_unchecked(i) as i64;
+            for k in 0..K {
+                gesamt[k] += wi * (*xs[k].add(i) as i64);
+            }
+            i += 1;
+        }
+        gesamt
+    }
+
+    /// `aus[k] = sum_i w_i * e[k].x()[i]`, je acht Eingaben zusammen.
+    ///
+    /// # Safety
+    /// AVX2; jede Eingabe hat mindestens `w.len()` Werte, `aus` so viele
+    /// Plaetze wie `e`.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn int8_viele(w: &[i8], e: &[crate::ternaer::Eingabe<'_>], aus: &mut [i64]) {
+        let mut k = 0usize;
+        while k + 8 <= e.len() {
+            let xs: [*const i16; 8] = std::array::from_fn(|j| e[k + j].x().as_ptr());
+            aus[k..k + 8].copy_from_slice(&int8_k::<8>(w, xs));
+            k += 8;
+        }
+        while k + 4 <= e.len() {
+            let xs: [*const i16; 4] = std::array::from_fn(|j| e[k + j].x().as_ptr());
+            aus[k..k + 4].copy_from_slice(&int8_k::<4>(w, xs));
+            k += 4;
+        }
+        while k < e.len() {
+            aus[k] = dot_avx2(w, e[k].x());
+            k += 1;
+        }
     }
 
     /// Die acht i32-Lanes verlustfrei nach i64 summiert.
@@ -1476,5 +1562,35 @@ mod tests {
         let x = [10i16, 20, 30];
         assert_eq!(dot_i8_i16(&w, &x), 10 + 40 + 90);
         assert_eq!(dot_i8_i16(&w[..2], &x), 10 + 40);
+    }
+
+    /// ⚑ **Der gebuendelte AVX2-Kern ist die skalare Summe**, fuer jede Zahl
+    /// von Eingaben (acht, vier, einzeln), Laengen mit Rest und die Raender
+    /// von i8 und i16 (2026-12-25).
+    #[cfg(all(feature = "cpu-simd", target_arch = "x86_64"))]
+    #[test]
+    fn der_gebuendelte_avx2_kern_ist_die_skalare_summe() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for n in [1usize, 15, 16, 17, 100, 2048, 4096 + 7] {
+            let mut w: Vec<i8> = (0..n).map(|i| ((i * 37 + 11) % 256) as u8 as i8).collect();
+            w[0] = i8::MIN;
+            let xs: Vec<Vec<i16>> = (0..19)
+                .map(|k| match k {
+                    0 => vec![i16::MIN; n],
+                    1 => vec![i16::MAX; n],
+                    _ => (0..n).map(|i| ((i * 7919 + k * 104729) % 65536) as u16 as i16).collect(),
+                })
+                .collect();
+            for anzahl in [1usize, 3, 4, 5, 8, 9, 12, 19] {
+                let es: Vec<crate::ternaer::Eingabe<'_>> = xs[..anzahl].iter().map(|x| crate::ternaer::Eingabe::roh(x)).collect();
+                let mut aus = vec![0i64; anzahl];
+                int8_zeile_viele(&w, &es, &mut aus);
+                for (k, x) in xs[..anzahl].iter().enumerate() {
+                    assert_eq!(aus[k], dot_scalar(&w, x), "n {n}, {anzahl} Eingaben, Eingabe {k}");
+                }
+            }
+        }
     }
 }

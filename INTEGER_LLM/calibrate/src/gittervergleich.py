@@ -445,11 +445,13 @@ def _bauen(argv):
     gewaehlt haben; Down sieht sein `h` (wie `ternaer_gptq.py`)."""
     art, mit, ziel, verf = Path(argv[1]), Path(argv[2]), Path(argv[3]), argv[4]
     global G
-    opt = {"--ebenen": None, "--paket": "32", "--schrumpf": "0", "--gruppe": str(G), "--experten": None}
+    opt = {"--ebenen": None, "--paket": "32", "--schrumpf": "0", "--gruppe": str(G), "--experten": None, "--daempfung": None, "--int8": None}
     for i in range(5, len(argv), 2):
         opt[argv[i]] = argv[i + 1]
     kopf = json.loads((mit / "kopf.json").read_text())
     man = json.loads((art / "weights_manifest.json").read_text())
+    if kopf.get("art") == "dicht":
+        return _bauen_dicht(art, mit, ziel, verf, opt, kopf, man)
     n, hid, top, inter = kopf["token"], kopf["hidden"], kopf["top_k"], kopf["moe_intermediate"]
     ebenen = kopf["ebenen"]
     if opt["--ebenen"]:
@@ -535,6 +537,75 @@ def _bauen(argv):
         nach = f", h nachgerechnet mit Rest {rest:.5f}" if n0 else ""
         auswahl = " (Karte)" if karte is not None else ""
         print(f"[bauen] Ebene {e}: {len(experten)} Experten{auswahl}, {geklemmt} Werte geklemmt{nach}, {time.time() - t0:.0f} s", flush=True)
+        (marken / f"{e}.fertig").write_text(f"{geklemmt}\n")
+    print("Fertig")
+
+
+# ⚑ Dichte Ebenen (2026-12-25, vier Bit fuer dichte Modelle): je Eingang des
+#   Mitschnitts die Matrizen, die ihn sehen. Jede dichte Matrix sieht jeden
+#   Token, also H = X^T X aus allen, ohne Schrumpfen zur Lage.
+DICHT = (
+    ("ein", ("self_attn_q_proj", "self_attn_k_proj", "self_attn_v_proj",
+             "linear_attn_in_proj_qkv", "linear_attn_in_proj_z")),
+    ("attn", ("self_attn_o_proj",)),
+    ("x", ("mlp_gate_proj", "mlp_up_proj")),
+    ("h", ("mlp_down_proj",)),
+)
+
+
+def _bauen_dicht(art, mit, ziel, verf, opt, kopf, man):
+    """Die dichten Projektionen der Ebenen nach `verf` in den int8-Behaelter,
+    Matrix fuer Matrix; was der Mitschnitt nicht sieht, bleibt int8."""
+    global G, DAEMPFUNG
+    G = int(opt["--gruppe"])
+    if opt["--daempfung"]:
+        DAEMPFUNG = float(opt["--daempfung"])
+    n, hid, inter = kopf["token"], kopf["hidden"], kopf["intermediate"]
+    ebenen = kopf["ebenen"]
+    if opt["--ebenen"]:
+        a, b = (int(x) for x in opt["--ebenen"].split("-"))
+        ebenen = [e for e in ebenen if a <= e <= b]
+    # ⚑ `--int8 1,34,35` (2026-12-25): diese Ebenen bleiben int8 (der Packer
+    #   laesst sie ungepackt). Gemessen am 4B: Fast der ganze Verlust der vier
+    #   Bit sitzt in Ebene 1 und den letzten; jede Ebene rundet mit den
+    #   Eingaengen des int8-Modells, also aendert das Auslassen die uebrigen nicht.
+    behalten = {int(x) for x in opt["--int8"].split(",")} if opt["--int8"] else set()
+    ebenen = [e for e in ebenen if e not in behalten]
+    breite = {"ein": hid, "x": hid, "h": inter}
+    ziel.mkdir(parents=True, exist_ok=True)
+    marken = ziel.parent / f"{ziel.name}.ebenen"
+    marken.mkdir(parents=True, exist_ok=True)
+    for e in ebenen:
+        if (marken / f"{e}.fertig").exists():
+            print(f"[bauen] Ebene {e}: schon fertig (Marke)", flush=True)
+            continue
+        t0 = time.time()
+        geklemmt, matrizen = 0, 0
+        for stamm, namen in DICHT:
+            b = int(kopf["attn"][str(e)]) if stamm == "attn" else breite[stamm]
+            datei = mit / f"{stamm}_{e}.bin"
+            da = [nm for nm in namen if f"model_layers_{e}_{nm}_weight" in man]
+            if b == 0 or not datei.exists() or not da:
+                continue
+            X = torch.from_numpy(lies(datei, "<i2", (n, b)).astype(np.float32))
+            H = hesse(X)
+            for nm in da:
+                m = man[f"model_layers_{e}_{nm}_weight"]
+                r, c = m["shape"]
+                if c != b or c % G:
+                    print(f"[bauen] Ebene {e}: {nm} {r}x{c} passt nicht zum Eingang ({b}), bleibt int8", flush=True)
+                    continue
+                W = torch.from_numpy(lies(art / m["file"], np.int8, (r, c)).astype(np.float32))
+                _, Q, _ = verfahren(verf, W.unsqueeze(0), H.unsqueeze(0), [])
+                Qi = torch.round(Q[0])
+                geklemmt += int((Qi.abs() > 127).sum())
+                Qi = Qi.clamp(-127, 127).numpy().astype(np.int8)
+                tmp = ziel / (m["file"] + ".tmp")
+                Qi.tofile(tmp)
+                os.replace(tmp, ziel / m["file"])
+                matrizen += 1
+            del X, H
+        print(f"[bauen] Ebene {e}: {matrizen} dichte Matrizen, {geklemmt} Werte geklemmt, {time.time() - t0:.0f} s", flush=True)
         (marken / f"{e}.fertig").write_text(f"{geklemmt}\n")
     print("Fertig")
 

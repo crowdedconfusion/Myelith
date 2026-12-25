@@ -373,9 +373,84 @@ impl Bestwahl {
     }
 }
 
+/// ⚑ **Der Fuehler** (R10 d, Plan des Projektinhabers vom 2026-12-19, gebaut
+/// 2026-12-25): Nach jedem Durchgang liest das Werkzeug den anonymen Speicher
+/// seiner cgroup (`memory.stat`, Zeile `anon`) und haelt an, sobald er
+/// `prozent` Prozent des Budgets erreicht (`memory.high`, sonst
+/// `memory.max`). Danach laeuft alles wie nach dem letzten Schritt: Haltemenge,
+/// Abdruck, Stand. So endet ein Lauf, der am Deckel haengen oder getoetet
+/// wuerde, als Generation, die der naechste fortsetzt.
+///
+/// 📌 **Nicht `memory.current`**: Es zaehlt den Seitencache des abgebildeten
+/// Artefakts mit und steht unter `memory.high` immer nahe der Grenze; der
+/// Kernel gibt ihn bei Bedarf frei, den anonymen Speicher nicht.
+pub struct Fuehler {
+    stat: std::path::PathBuf,
+    budget: u64,
+    grenze: u64,
+}
+
+impl Fuehler {
+    /// Der Fuehler der eigenen cgroup (Version 2); `None` ohne Grenze oder
+    /// ohne cgroup (etwa auf dem Mac).
+    pub fn neu(prozent: u64) -> Option<Fuehler> {
+        let zeilen = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let pfad = zeilen.lines().find_map(|z| z.strip_prefix("0::"))?;
+        Self::aus_ordner(&Path::new("/sys/fs/cgroup").join(pfad.trim_start_matches('/')), prozent)
+    }
+
+    /// Wie [`Self::neu`], fuer einen gegebenen Ordner der cgroup.
+    pub fn aus_ordner(ordner: &Path, prozent: u64) -> Option<Fuehler> {
+        let zahl = |datei: &str| -> Option<u64> { std::fs::read_to_string(ordner.join(datei)).ok()?.trim().parse().ok() };
+        let budget = zahl("memory.high").or_else(|| zahl("memory.max"))?;
+        let f = Fuehler { stat: ordner.join("memory.stat"), budget, grenze: budget / 100 * prozent.min(100) };
+        f.anon().map(|_| f)
+    }
+
+    /// Der anonyme Speicher der cgroup jetzt, in Byte.
+    pub fn anon(&self) -> Option<u64> {
+        let stat = std::fs::read_to_string(&self.stat).ok()?;
+        stat.lines().find_map(|z| z.strip_prefix("anon ")).and_then(|w| w.trim().parse().ok())
+    }
+
+    /// Das Budget in Byte (`memory.high` oder `memory.max`).
+    pub fn budget(&self) -> u64 {
+        self.budget
+    }
+
+    /// `Some(anon)`, wenn der anonyme Speicher die Grenze erreicht hat.
+    pub fn ueber(&self) -> Option<u64> {
+        self.anon().filter(|&a| a >= self.grenze)
+    }
+}
+
 #[cfg(test)]
 mod proben {
     use super::*;
+
+    #[test]
+    fn fuehler_liest_grenze_und_anon() {
+        let ordner = std::env::temp_dir().join(format!("fuehler-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&ordner).expect("Ordner");
+        let schreibe = |datei: &str, inhalt: &str| std::fs::write(ordner.join(datei), inhalt).expect("schreiben");
+        schreibe("memory.high", "1000\n");
+        schreibe("memory.max", "max\n");
+        schreibe("memory.stat", "anon 849\nfile 100000\n");
+        let f = Fuehler::aus_ordner(&ordner, 85).expect("Fuehler");
+        assert_eq!(f.budget(), 1000);
+        assert_eq!(f.anon(), Some(849));
+        assert_eq!(f.ueber(), None, "849 liegt unter 85 % von 1000, der Seitencache zaehlt nicht");
+        schreibe("memory.stat", "anon 850\nfile 0\n");
+        assert_eq!(f.ueber(), Some(850));
+        // Ohne memory.high gilt memory.max; ohne beide gibt es keinen Fuehler.
+        schreibe("memory.high", "max\n");
+        schreibe("memory.max", "2000\n");
+        let g = Fuehler::aus_ordner(&ordner, 85).expect("Fuehler aus memory.max");
+        assert_eq!((g.budget(), g.ueber()), (2000, None));
+        schreibe("memory.max", "max\n");
+        assert!(Fuehler::aus_ordner(&ordner, 85).is_none());
+        let _ = std::fs::remove_dir_all(&ordner);
+    }
 
     #[test]
     fn die_antwort_beginnt_hinter_der_letzten_marke() {
