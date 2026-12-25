@@ -470,6 +470,37 @@ fn main() {
         stand_lesen(&mut gew, Path::new(p)).expect("Stand lesen");
         eprintln!("[{W}] Stand gelesen aus {p}");
     }
+    // ⚑ **Master nur fuer die gewaehlten Matrizen** (R10 a, 2026-12-25):
+    //   Eine dichte Matrix, die `--auswahl` nicht lernen laesst, rechnet aus
+    //   dem Original, ohne Master und Anfangsstand (dieselben Zahlen, siehe
+    //   `Shardgewichte::nur_matrizen_setzen`). Nach dem Lesen eines Standes
+    //   (nur was dort noch Original ist) und nicht mit `--rauschen`, das alle
+    //   Matrizen stoert.
+    if !matches!(auswahl, Auswahl::Alles) && rauschen.is_none() {
+        let t = std::time::Instant::now();
+        let (matrizen, gewichte) = gew.nur_matrizen_setzen(&m, auswahl);
+        if matrizen > 0 {
+            eprintln!(
+                "[{W}] {matrizen} Matrizen ohne Master ({:.3} Mrd. Gewichte rechnen aus dem Original), gesetzt in {:.1} s",
+                gewichte as f64 / 1e9,
+                t.elapsed().as_secs_f64()
+            );
+        }
+    }
+    // ⚑ **Der Anfangsstand aus dem Modell** (R10 a, Stufe 2): statt einer
+    //   Kopie je lernender dichter Matrix, Matrix fuer Matrix neu gebildet,
+    //   wenn Δ oder bewegte Gewichte ihn brauchen (dieselben Zahlen).
+    {
+        let t = std::time::Instant::now();
+        let (matrizen, gewichte) = gew.anfang_aus_modell(&m);
+        if matrizen > 0 {
+            eprintln!(
+                "[{W}] Anfang von {matrizen} Matrizen aus dem Original ({:.3} Mrd. Gewichte ohne Kopie), gesetzt in {:.1} s",
+                gewichte as f64 / 1e9,
+                t.elapsed().as_secs_f64()
+            );
+        }
+    }
     let v = Shardvorgaben { von, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
     let zeilenbreiten = match &m.layers[l - 1].ffn {
         Feedforward::Moe(g) => integer_llm_runtime::shardtraining::zeilenbreiten_gemisch(&m, g.experts[0].gate_proj.shape[0], g.experts.len()),
@@ -920,6 +951,84 @@ mod proben {
             sammlung_anwenden(&sm, &mut gew, &v).abdruck
         };
         assert_eq!(lauf(false), lauf(true), "Gruppe und Folge fuer Folge verschieden");
+    }
+
+    /// ⚑ **Ohne Master fuer die nicht gewaehlten Matrizen dieselben Zahlen**
+    /// (R10 a, 2026-12-25): am kleinen Hybriden die obersten vier Ebenen
+    /// (Zustandsebenen mit dichtem Block und eine mit Achtsamkeit), je
+    /// Auswahl ein Schritt aus zwei Folgen; Abdruck, Δ-Abdruck, bewegte und
+    /// gesamte Gewichte und die geschriebene Standdatei wie mit allen Mastern,
+    /// mit Stufe 2 (Anfang aus dem Original) auch der Zug zum Anfang, die
+    /// Deltas und der Abdruck danach.
+    #[test]
+    fn feste_matrizen_wie_master() {
+        use integer_llm_runtime::shardtraining::zeilenbreiten_dicht;
+        let Some(m) = hybrid() else { return };
+        let l = m.num_layers;
+        let von = l - 4;
+        let folgen: Vec<Vec<usize>> = vec![vec![9707, 374, 264, 1273, 315, 279, 1879, 13, 576, 3974], vec![13876, 38835, 34208, 916, 279, 15678, 5562, 13]];
+        let stroeme: Vec<Vec<Vec<i16>>> = folgen.iter().map(|f| strom_vor(&m, f, von)).collect();
+        let v = Shardvorgaben { von, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: 64 };
+        let is = match &m.layers[l - 1].ffn {
+            Feedforward::Dense(d) => d.gate_proj.shape[0],
+            Feedforward::Moe(_) => unreachable!("dicht"),
+        };
+        let lauf = |auswahl: Auswahl, fest: bool, gruppe: bool| -> (String, String, usize, usize, Vec<u8>, (u64, String, usize)) {
+            let mut gew = Shardgewichte::aus_modell(&m, von, l).expect("traegt");
+            let abdruck_vorher = gew.abdruck();
+            if fest {
+                let (n, _) = gew.nur_matrizen_setzen(&m, auswahl);
+                assert!(n > 0 || auswahl == Auswahl::Alles, "{auswahl:?}: keine Matrix ohne Master");
+                // Stufe 2 dazu: der Anfang aus dem Original.
+                let (a, _) = gew.anfang_aus_modell(&m);
+                assert!(a > 0, "{auswahl:?}: kein Anfang aus dem Original");
+                assert_eq!(gew.abdruck(), abdruck_vorher, "{auswahl:?}: Abdruck vor dem Schritt anders");
+            }
+            let mut sm = Sammlung::normiert();
+            sm.auswahl_setzen(auswahl);
+            sm.zeilenbreiten_setzen(zeilenbreiten_dicht(&m, is));
+            let mut ms_alle = Vec::new();
+            let mut g_alle = Vec::new();
+            for (f, strom) in folgen.iter().zip(&stroeme) {
+                let ms = vorwaerts(&m, &mut gew, &v, strom).expect("vorwaerts");
+                let (_, g) = kopf_je_position(&m, &ms.ausgang, f, 0, &vec![1; f.len()]);
+                if gruppe {
+                    ms_alle.push(ms);
+                    g_alle.push(g);
+                } else {
+                    rueckwaerts_mit(&m, &mut gew, &v, &ms, &g, &mut Fortschreibung::Sammeln(&mut sm)).expect("rueckwaerts");
+                    sm.folge_fertig();
+                }
+            }
+            if gruppe {
+                let refs: Vec<&Shardmitschnitt> = ms_alle.iter().collect();
+                rueckwaerts_gruppe(&m, &mut gew, &v, &refs, &g_alle, &mut Fortschreibung::Sammeln(&mut sm)).expect("Gruppe");
+                for _ in &folgen {
+                    sm.folge_fertig();
+                }
+            }
+            let erg = sammlung_anwenden(&sm, &mut gew, &v);
+            let pfad = std::env::temp_dir().join(format!("myl-feste-{}-{fest}-{gruppe}.stand", std::process::id()));
+            stand_schreiben(&gew, &pfad).expect("Stand schreiben");
+            let stand = std::fs::read(&pfad).expect("Stand lesen");
+            let _ = std::fs::remove_file(&pfad);
+            // Der Anfang auch beim Ziehen zum Anfang und in den Deltas.
+            let bewegte = gew.bewegte_gewichte();
+            let gezogen = integer_llm_runtime::shardtraining::zum_anfang_ziehen(&mut gew, 1);
+            let nach_zug = (gezogen, gew.abdruck(), bewegte + gew.deltas().iter().flatten().filter(|d| **d != 0).count());
+            (erg.abdruck, erg.delta_commitment, erg.bewegte_gewichte, erg.gewichte_gesamt, stand, nach_zug)
+        };
+        for (auswahl, gruppe) in [(Auswahl::NurMlp, false), (Auswahl::NurAbwaerts, true), (Auswahl::NurMischer, true), (Auswahl::Alles, true)] {
+            let mit = lauf(auswahl, false, gruppe);
+            let ohne = lauf(auswahl, true, gruppe);
+            assert!(mit.2 > 0, "{auswahl:?}: nichts bewegt");
+            assert_eq!(mit.0, ohne.0, "{auswahl:?}: Abdruck");
+            assert_eq!(mit.1, ohne.1, "{auswahl:?}: Δ-Abdruck");
+            assert_eq!((mit.2, mit.3), (ohne.2, ohne.3), "{auswahl:?}: bewegte und gesamte Gewichte");
+            assert!(mit.4 == ohne.4, "{auswahl:?}: Standdatei anders");
+            assert!(mit.5.0 > 0, "{auswahl:?}: der Zug zum Anfang bewegte nichts");
+            assert_eq!(mit.5, ohne.5, "{auswahl:?}: Zug zum Anfang, Abdruck danach, bewegte Gewichte und Deltas");
+        }
     }
 
     /// ⚑ **Auch die dichte Ebene rechnet auf der Karte wie auf der CPU**

@@ -132,6 +132,9 @@ pub enum Wegkern {
     ZustandSpalten,
     /// Der Zustandsschritt mit 4 Warps je Block (beim Dekodieren).
     ZustandSpaltenSchmal,
+    /// Die Teilsummen der Karten zusammen als int16 (Stromweg mit Teilung je
+    /// Ebene, R11 Weg B).
+    TeilsummenAus,
     ZustandAus,
     ZustandVorbereiten,
     AchtungVorbereiten,
@@ -216,6 +219,7 @@ impl Wegkern {
             Wegkern::ResidualNorm => A::ResidualNorm,
             Wegkern::ZustandSpalten => A::ZustandSpalten,
             Wegkern::ZustandSpaltenSchmal => A::ZustandSpaltenSchmal,
+            Wegkern::TeilsummenAus => A::TeilsummenAus,
             Wegkern::ZustandAus => A::ZustandAus,
             Wegkern::ZustandVorbereiten => A::ZustandVorbereiten,
             Wegkern::AchtungVorbereiten => A::AchtungVorbereiten,
@@ -977,6 +981,68 @@ impl super::Dauermatrix {
     /// Die Karte, auf der die Matrix liegt.
     pub fn wegkarte(&self) -> Wegkarte {
         Wegkarte { karte: self.karte }
+    }
+
+    /// **Legt andere Gewichte derselben Form im Strom `strom` in diesen
+    /// Platz** (R8, 2026-12-25): wie [`Self::ueberschreiben`], aber ueber den
+    /// festgehaltenen Puffer `w` ab `w_versatz` (die Teile hintereinander) und
+    /// ohne den Wirt anzuhalten; aus festgehaltenem Speicher ueberträgt die
+    /// Karte per DMA, aus gewoehnlichem kopiert der Treiber erst um. Gibt die
+    /// belegten Byte des Puffers zurueck.
+    ///
+    /// # Safety
+    ///
+    /// Der Bereich des Wirtspuffers gehoert diesem Aufruf allein (mehrere
+    /// Faeden fuellen verschiedene Bereiche desselben Puffers) und bleibt
+    /// unveraendert, bis der Strom die Kopie ausgefuehrt hat; kein Kern liest
+    /// den Platz, bevor sie ausgefuehrt ist (der Aufrufer ordnet das ueber
+    /// Ereignisse).
+    pub unsafe fn ueberschreiben_im_strom(
+        &self,
+        w: super::Gewichte<'_>,
+        zeilen: usize,
+        spalten: usize,
+        puffer: &Wirtspuffer,
+        w_versatz: usize,
+        strom: usize,
+    ) -> Result<usize, String> {
+        if zeilen != self.zeilen || spalten != self.spalten {
+            return Err(format!("{zeilen} x {spalten} passt nicht in {} x {}", self.zeilen, self.spalten));
+        }
+        let teile: Vec<(super::treiber::Zeiger, &[u8])> = match (&self.art, w) {
+            (super::Dauerart::Int8 { w: z }, super::Gewichte::Int8(g)) => vec![(*z, super::bytes_i8(g))],
+            (super::Dauerart::Vierbit { codes, gitter }, super::Gewichte::Vierbit { codes: c, gitter: g }) => vec![(*codes, c), (*gitter, g)],
+            _ => return Err("die Art der Gewichte passt nicht zum Platz".into()),
+        };
+        let bytes: usize = teile.iter().map(|(_, d)| d.len()).sum();
+        if bytes != self.bytes {
+            return Err(format!("{bytes} Byte passen nicht in {}", self.bytes));
+        }
+        if w_versatz + bytes > puffer.bytes {
+            return Err(format!("{bytes} Byte ab {w_versatz} passen nicht in den Puffer ({})", puffer.bytes));
+        }
+        let mut versatz = w_versatz;
+        for (_, d) in &teile {
+            // SAFETY: Der Bereich liegt im Puffer (oben geprueft) und gehoert
+            // laut Aufrufer diesem Aufruf allein.
+            unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), (puffer.zeiger + versatz) as *mut u8, d.len()) };
+            versatz += d.len();
+        }
+        let _tor = tor(self.karte.nummer);
+        let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+        self.karte.aktivieren()?;
+        let mut versatz = w_versatz;
+        for (z, d) in teile {
+            // SAFETY: Bereiche oben geprueft; das Uebrige verbuergt der Aufrufer.
+            unsafe { self.karte.hoch_im_strom(strom, z, (puffer.zeiger + versatz) as *const u8, d.len())? };
+            versatz += d.len();
+        }
+        Ok(bytes)
+    }
+
+    /// Wie viele Byte die Gewichte dieses Platzes belegen.
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// **Legt andere Gewichte derselben Form in diesen Platz** (Tausch der

@@ -495,6 +495,11 @@ int main(int argc, char** argv) {
                                                (const myl_i16*)p[3], (const myl_i64*)p[4], (const myl_i16*)p[5],
                                                (myl_u64*)p[6], z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7]);
                     break;
+                case 106:
+                    myl_teilsummen_aus((const myl_i64*)p[0], (const myl_i64*)p[1], (const myl_i8*)p[2],
+                                       (const myl_i16*)p[3], (const myl_i16*)p[4], (myl_i16*)p[5], z[0], z[1], z[2],
+                                       z[3], z[4], z[5], z[6], z[7], z[8]);
+                    break;
                 default:
                     bekannt = false;
                 }

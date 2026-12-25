@@ -146,6 +146,17 @@ pub struct Shardgewichte {
     /// gemacht statt in jedem Aufruf (vorher rund 13 s je Vorwaertslauf und
     /// je Messgruppe am 35B). Dieselbe Umrechnung, also dieselben Zahlen.
     feste_halden: Vec<Expertenhalde>,
+    /// ⚑ **Matrizen ohne Master** (R10 a, 2026-12-25), je Ebene des Bereichs
+    /// und je Stelle in der kanonischen Reihenfolge von
+    /// [`Ebenenstand::matrizen`]; leer heisst: jede Matrix hat ihren Master.
+    /// Siehe [`Shardgewichte::nur_matrizen_setzen`].
+    feste: Vec<Vec<Option<Festmatrix>>>,
+    /// ⚑ **Der Anfangsstand aus dem Original** (R10 a, Stufe 2, 2026-12-25),
+    /// je Ebene und Stelle wie `feste`: Steht hier ein Tensor, ist die Kopie
+    /// in `anfang` leer und der Anfang `master_aus_gewicht(tensor)`, bei
+    /// Bedarf Matrix fuer Matrix gebildet. Siehe
+    /// [`Shardgewichte::anfang_aus_modell`].
+    anfang_quellen: Vec<Vec<Option<crate::model::QTensor>>>,
 }
 
 /// **Wie aus einem Master das Gewicht der Rechnung wird**, je Matrix.
@@ -361,6 +372,97 @@ fn experte_aus_halde<'h>(
 /// Experten ohne eigenen Master (siehe `Shardgewichte::nur_experten`).
 fn original_master(ex: &crate::model::DenseMlp) -> [Vec<Master>; 3] {
     [master_aus_gewicht(&ex.gate_proj), master_aus_gewicht(&ex.up_proj), master_aus_gewicht(&ex.down_proj)]
+}
+
+/// ⚑ **Eine Matrix ohne Master** (R10 a, 2026-12-25): eine Matrix einer
+/// dichten Ebene, die die Auswahl nicht lernen laesst. Sie rechnet aus dem
+/// Original wie die Experten ausserhalb von `nur_experten`: Ihr Master waere
+/// `master_aus_gewicht(quelle)` und bliebe es. Statt ihn und seinen
+/// Anfangsstand zu halten (zusammen 8 Byte je Gewicht), haelt sie den Tensor
+/// des Artefakts (die Daten teilt er mit dem Modell) und das daraus
+/// umgerechnete Gewicht der Rechnung (1 Byte je Gewicht), einmal je Lauf
+/// gerechnet. Abdruck und Stand bilden den Master bei Bedarf neu: dieselben
+/// Zahlen.
+#[derive(Clone)]
+struct Festmatrix {
+    quelle: crate::model::QTensor,
+    laenge: usize,
+    gewicht: std::sync::Arc<(Vec<i8>, Vec<u8>)>,
+}
+
+impl Festmatrix {
+    /// Der Master, wie ihn die Matrix ohne diesen Weg truege.
+    fn master(&self) -> Vec<Master> {
+        master_aus_gewicht(&self.quelle)
+    }
+}
+
+/// **Die Matrizen einer dichten Ebene in kanonischer Reihenfolge** (R10 a):
+/// je Stelle Kennung, Tensor des Artefakts, Form der Zustandsschicht (sonst
+/// `None`: die dichte Umrechnung) und Zeilenbreite, wie im Rechenweg;
+/// `None` fuer eine Gemischebene.
+#[allow(clippy::type_complexity)]
+fn dichte_stellen<'m>(
+    m: &IntegerModel,
+    ebene: &'m crate::model::TransformerLayer,
+    form: Formregel,
+) -> Option<Vec<(Matrixkennung, &'m crate::model::QTensor, Option<Gewichtsform>, usize)>> {
+    let Feedforward::Dense(mlp) = &ebene.ffn else {
+        return None;
+    };
+    let breiten = breiten_der_ebene(m, mlp.gate_proj.shape[0]);
+    let mlp_t = [&mlp.gate_proj, &mlp.up_proj, &mlp.down_proj];
+    Some(match &ebene.mischer {
+        crate::model::Mischer::Achtsamkeit(_) => (0..7)
+            .map(|n| {
+                let t = if n < 4 { achtsamkeitstensor(ebene, n) } else { mlp_t[n - 4] };
+                (Matrixkennung::Dicht(n as u8), t, None, breiten[n])
+            })
+            .collect(),
+        crate::model::Mischer::Zustand(zs) => {
+            let fz = zustandsformen(zs, form);
+            let zt = [&zs.in_proj_qkv, &zs.in_proj_z, &zs.in_proj_b, &zs.in_proj_a, &zs.out_proj, &zs.conv1d];
+            (0..6)
+                .map(|n| (Matrixkennung::Zustand(n as u8), zt[n], Some(fz[n]), zt[n].cols()))
+                .chain((0..3).map(|n| (Matrixkennung::Dicht(4 + n as u8), mlp_t[n], None, breiten[4 + n])))
+                .collect()
+        }
+    })
+}
+
+/// Die festen Matrizen der Ebene `i` (lokal), leer wenn es keine gibt.
+fn feste_von(feste: &[Vec<Option<Festmatrix>>], i: usize) -> &[Option<Festmatrix>] {
+    feste.get(i).map_or(&[], Vec::as_slice)
+}
+
+/// Die feste Matrix an der Stelle `n`, falls es eine gibt.
+fn fest_an(feste: &[Option<Festmatrix>], n: usize) -> Option<&Festmatrix> {
+    feste.get(n).and_then(Option::as_ref)
+}
+
+/// Das Gewicht der Rechnung fuer eine Matrix: die einmal gerechnete
+/// Umrechnung des Originals, wenn sie fest ist, sonst `umrechnen(master)`.
+fn gewicht_oder_fest<'a>(
+    fest: Option<&'a Festmatrix>,
+    mm: &[Master],
+    umrechnen: impl FnOnce(&[Master]) -> (Vec<i8>, Vec<u8>),
+) -> std::borrow::Cow<'a, (Vec<i8>, Vec<u8>)> {
+    match fest {
+        Some(f) if mm.is_empty() => std::borrow::Cow::Borrowed(&*f.gewicht),
+        _ => {
+            assert!(!mm.is_empty(), "eine Matrix ohne Master und ohne Original");
+            std::borrow::Cow::Owned(umrechnen(mm))
+        }
+    }
+}
+
+/// Die Laenge einer Matrix fuer den Versatz der Schrittkennung: auch ohne
+/// Master die volle, sonst rueckten die Wuerfel aller folgenden Matrizen.
+fn laenge_oder_fest(fest: Option<&Festmatrix>, mm: &[Master]) -> u64 {
+    match fest {
+        Some(f) if mm.is_empty() => f.laenge as u64,
+        _ => mm.len() as u64,
+    }
 }
 
 pub enum Ebenenstand {
@@ -808,6 +910,9 @@ impl Sammlung {
     /// Gruppe von Folgen, ungekappt). Normiert: roh abgezogen wie
     /// `sammle_roh`; sonst je Eintrag auf int32 gekappt und wie bisher.
     fn addiere_i64(&mut self, i: usize, k: Matrixkennung, versatz: u64, grad: &[i64], nenner: i64) {
+        if !self.auswahl.erlaubt(k) {
+            return;
+        }
         if !self.normiert {
             let g32: Vec<i32> = grad.iter().copied().map(integer_llm_kernels::trainingsschritt::begrenze).collect();
             return self.addiere(i, k, versatz, &g32, nenner);
@@ -840,6 +945,9 @@ impl Sammlung {
     /// (saettigend, dieselbe Zahl wie `sammle_roh` auf Nullen) und eingesetzt,
     /// ohne neues Feld und ohne zweiten Durchlauf.
     fn addiere_i64_eigen(&mut self, i: usize, k: Matrixkennung, versatz: u64, mut grad: Vec<i64>, nenner: i64) {
+        if !self.auswahl.erlaubt(k) {
+            return;
+        }
         if !self.normiert || self.summen.contains_key(&(i, k)) {
             return self.addiere_i64(i, k, versatz, &grad, nenner);
         }
@@ -859,6 +967,13 @@ impl Sammlung {
     }
 
     fn addiere(&mut self, i: usize, k: Matrixkennung, versatz: u64, grad: &[i32], nenner: i64) {
+        // ⚑ **Nicht gewaehlt, nicht gesammelt** (2026-12-25): Angewandt wird
+        //   eine solche Summe nie (`anwenden_mit` ueberspringt sie, und der
+        //   gemeinsame Bezug zaehlt sie nicht); gesammelt kostete sie 8 Byte
+        //   je Gewicht. Dieselben Zahlen.
+        if !self.auswahl.erlaubt(k) {
+            return;
+        }
         let normiert = self.normiert;
         let (_, ziel) = self
             .summen
@@ -888,10 +1003,27 @@ pub enum Fortschreibung<'a> {
 }
 
 impl Fortschreibung<'_> {
+    /// ⛔️ **Eine Matrix ohne Master bekommt nichts** (R10 a,
+    /// [`Shardgewichte::nur_matrizen_setzen`]): Ein Sofortschritt oder eine
+    /// Sammlung, deren Auswahl sie lernen liesse, liefe sonst still an ihr
+    /// vorbei.
+    fn pruefe_master(&self, k: Matrixkennung, mm: &[Master], laenge: usize) {
+        if !mm.is_empty() || laenge == 0 {
+            return;
+        }
+        let lernt = match self {
+            Self::Sofort => true,
+            Self::Sammeln(s) => s.auswahl.erlaubt(k),
+            Self::Messen => false,
+        };
+        assert!(!lernt, "{k:?}: eine Matrix ohne Master soll lernen (eine andere Auswahl als bei nur_matrizen_setzen?)");
+    }
+
     /// Wie `tue` mit einem int64-Gradienten: Beim Sammeln ungekappt, sonst
     /// auf int32 gekappt (wie bisher je Folge).
     /// Wie `tue_i64`, das Feld aber uebernommen (siehe `addiere_i64_eigen`).
     fn tue_i64_eigen(&mut self, i: usize, k: Matrixkennung, mm: &mut [Master], gg: Vec<i64>, kn: Schrittkennung, nenner: i64) {
+        self.pruefe_master(k, mm, gg.len());
         match self {
             Self::Sammeln(s) => s.addiere_i64_eigen(i, k, kn.index_versatz, gg, nenner),
             _ => self.tue_i64(i, k, mm, &gg, kn, nenner),
@@ -899,6 +1031,7 @@ impl Fortschreibung<'_> {
     }
 
     fn tue_i64(&mut self, i: usize, k: Matrixkennung, mm: &mut [Master], gg: &[i64], kn: Schrittkennung, nenner: i64) {
+        self.pruefe_master(k, mm, gg.len());
         match self {
             Self::Sammeln(s) => s.addiere_i64(i, k, kn.index_versatz, gg, nenner),
             Self::Messen => {}
@@ -918,6 +1051,7 @@ impl Fortschreibung<'_> {
         kn: Schrittkennung,
         nenner: i64,
     ) {
+        self.pruefe_master(k, mm, gg.len());
         match self {
             Self::Sofort => schritt(mm, gg, kn, 1, nenner),
             Self::Sammeln(s) => s.addiere(i, k, kn.index_versatz, gg, nenner),
@@ -1099,6 +1233,121 @@ impl Shardgewichte {
         self.nur_experten.get(i).cloned().flatten()
     }
 
+    /// ⚑ **Master nur fuer die gewaehlten Matrizen** (R10 a, Stufe 1,
+    /// 2026-12-25): Jede Matrix einer dichten Ebene (mit Achtsamkeit oder
+    /// mit Zustandsschicht), die `auswahl` nicht lernen laesst, gibt Master
+    /// und Anfangsstand ab und rechnet aus dem Original ([`Festmatrix`]).
+    /// Gibt die Zahl der Matrizen und ihrer Gewichte zurueck.
+    ///
+    /// ⚑ **Nur, was noch das Original ist.** Eine Matrix, deren Master oder
+    /// Anfang nicht `master_aus_gewicht(original)` ist (etwa nach
+    /// [`stand_lesen`] aus einem Lauf, der sie bewegt hat), behaelt beides.
+    /// Gemischebenen bleiben, wie sie sind (dort gibt es `nur_experten`).
+    ///
+    /// ⚠️ Danach weisen [`stand_lesen`] und [`Self::form_setzen`] ab; eine
+    /// Fortschreibung, die eine feste Matrix bewegen wollte (Sofortschritt
+    /// oder eine Sammlung mit anderer Auswahl), bricht ab, statt sie still
+    /// auszulassen.
+    pub fn nur_matrizen_setzen(&mut self, m: &IntegerModel, auswahl: Auswahl) -> (usize, usize) {
+        let mut zahl = (0usize, 0usize);
+        if matches!(auswahl, Auswahl::Alles) {
+            return zahl;
+        }
+        let form = self.form;
+        self.feste = (0..self.master.len()).map(|_| Vec::new()).collect();
+        for i in 0..self.master.len() {
+            let ebene = &m.layers[self.von + i];
+            let Some(stellen) = dichte_stellen(m, ebene, form) else {
+                continue;
+            };
+            let f = form.fuer_ebene(ebene);
+            let mut feste: Vec<Option<Festmatrix>> = vec![None; stellen.len()];
+            for (n, (k, t, fz, breite)) in stellen.into_iter().enumerate() {
+                if auswahl.erlaubt(k) {
+                    continue;
+                }
+                let mo = master_aus_gewicht(t);
+                let wie_original = |s: &Ebenenstand| s.matrizen().get(n).is_some_and(|x| *x == mo.as_slice());
+                if !wie_original(&self.master[i]) || !wie_original(&self.anfang[i]) {
+                    continue;
+                }
+                let gewicht = match fz {
+                    Some(fz) => gewicht_wie_quelle(t, &mo, breite, fz),
+                    None => gewicht_aus_master_als(&mo, breite, MASTER_FRAC, f),
+                };
+                zahl.0 += 1;
+                zahl.1 += mo.len();
+                feste[n] = Some(Festmatrix { quelle: t.clone(), laenge: mo.len(), gewicht: std::sync::Arc::new(gewicht) });
+                for stand in [&mut self.master[i], &mut self.anfang[i]] {
+                    if let Some(v) = stand.matrizen_veraenderlich().into_iter().nth(n) {
+                        *v = Vec::new();
+                    }
+                }
+            }
+            self.feste[i] = feste;
+        }
+        zahl
+    }
+
+    /// ⚑ **Der Anfangsstand aus dem Modell statt als Kopie** (R10 a, Stufe 2,
+    /// 2026-12-25): Jede Matrix einer dichten Ebene, deren Anfang
+    /// `master_aus_gewicht(original)` ist (also immer, solange der Bereich
+    /// aus dem Modell kam; `stand_lesen` setzt nur die Master), gibt die
+    /// Kopie ab (4 Byte je Gewicht der lernenden Matrizen); Δ, Abdruck des
+    /// Δ, bewegte Gewichte, `paare_mit_anfang` und [`zum_anfang_ziehen`]
+    /// bilden ihn Matrix fuer Matrix neu, dieselben Zahlen. Gibt die Zahl
+    /// der Matrizen und ihrer Gewichte zurueck.
+    ///
+    /// ⚠️ [`Self::anfangsstand`] zeigt diese Matrizen danach leer.
+    pub fn anfang_aus_modell(&mut self, m: &IntegerModel) -> (usize, usize) {
+        let mut zahl = (0usize, 0usize);
+        let form = self.form;
+        self.anfang_quellen = (0..self.master.len()).map(|_| Vec::new()).collect();
+        for i in 0..self.master.len() {
+            let ebene = &m.layers[self.von + i];
+            let Some(stellen) = dichte_stellen(m, ebene, form) else {
+                continue;
+            };
+            let mut quellen: Vec<Option<crate::model::QTensor>> = vec![None; stellen.len()];
+            for (n, (_, t, _, _)) in stellen.into_iter().enumerate() {
+                let Some(kopie) = self.anfang[i].matrizen().get(n).copied() else {
+                    continue;
+                };
+                if kopie.is_empty() || kopie != master_aus_gewicht(t).as_slice() {
+                    continue;
+                }
+                zahl.0 += 1;
+                zahl.1 += kopie.len();
+                quellen[n] = Some(t.clone());
+                if let Some(v) = self.anfang[i].matrizen_veraenderlich().into_iter().nth(n) {
+                    *v = Vec::new();
+                }
+            }
+            self.anfang_quellen[i] = quellen;
+        }
+        zahl
+    }
+
+    /// Der Tensor, aus dem der Anfang der Matrix `n` der Ebene `i` neu
+    /// gebildet wird (Stufe 2), falls es einen gibt.
+    fn anfang_quelle(&self, i: usize, n: usize) -> Option<&crate::model::QTensor> {
+        self.anfang_quellen.get(i).and_then(|q| q.get(n)).and_then(Option::as_ref)
+    }
+
+    /// Der Anfang der Matrix `n` der Ebene `i`: die Kopie `kopie`, oder aus
+    /// dem Original neu gebildet, wenn die Kopie abgegeben ist.
+    fn anfang_der_matrix<'s>(&'s self, i: usize, n: usize, kopie: &'s [Master]) -> std::borrow::Cow<'s, [Master]> {
+        match self.anfang_quelle(i, n) {
+            Some(t) if kopie.is_empty() => std::borrow::Cow::Owned(master_aus_gewicht(t)),
+            _ => std::borrow::Cow::Borrowed(kopie),
+        }
+    }
+
+    /// Ob eine Matrix des Bereichs ohne Master rechnet.
+    pub fn hat_feste(&self) -> bool {
+        self.feste.iter().flatten().any(Option::is_some)
+    }
+
     /// Die Form, mit der dieser Bereich trainiert.
     pub fn form(&self) -> Gewichtsform {
         match self.form {
@@ -1119,6 +1368,8 @@ impl Shardgewichte {
     /// int8 trainieren (seine Master tragen nur -a, 0 und +a); das wird
     /// abgewiesen.
     pub fn form_setzen(&mut self, form: Gewichtsform) -> Result<(), Shardfehler> {
+        // Die festen Matrizen tragen ihre Umrechnung in der alten Form.
+        assert!(!self.hat_feste(), "form_setzen nach nur_matrizen_setzen");
         match (self.form, form) {
             (Formregel::WieArtefakt | Formregel::Einheitlich(Gewichtsform::Ternaer), Gewichtsform::Int8) => {
                 Err(Shardfehler::TernaerNichtTrainierbar { ebene: self.von })
@@ -1262,7 +1513,7 @@ impl Shardgewichte {
         // geprueft. Die Schranke bleibt als Fehlerart bestehen, denn
         // sie ist der Ort, an dem die naechste solche Luecke gemeldet
         // wird.
-        Ok(Self { anfang: master.clone(), master, von, bis, form, nur_experten: Vec::new(), feste_halden: Vec::new() })
+        Ok(Self { anfang: master.clone(), master, von, bis, form, nur_experten: Vec::new(), feste_halden: Vec::new(), feste: Vec::new(), anfang_quellen: Vec::new() })
     }
 
     /// Eine Kopie des Standes, für Messungen, die nichts verändern
@@ -1280,6 +1531,8 @@ impl Shardgewichte {
             form: self.form,
             nur_experten: self.nur_experten.clone(),
             feste_halden: self.feste_halden.clone(),
+            feste: self.feste.clone(),
+            anfang_quellen: self.anfang_quellen.clone(),
         }
     }
 
@@ -1298,6 +1551,10 @@ impl Shardgewichte {
     /// ⚑ **Lesbar und nicht schreibbar.** Wer ihn setzen könnte, könnte
     /// sein eigenes Δ-Commitment bestimmen, ohne etwas gerechnet zu
     /// haben.
+    ///
+    /// ⚠️ Nach [`Self::anfang_aus_modell`] stehen die Matrizen, deren Anfang
+    /// aus dem Original kommt, hier leer; die Methoden dieses Typs (Δ,
+    /// bewegte Gewichte, Paare) bilden sie neu.
     pub fn anfangsstand(&self) -> &[Ebenenstand] {
         &self.anfang
     }
@@ -1324,11 +1581,19 @@ impl Shardgewichte {
         let mut r = integer_llm_kernels::optimierer::Abdruckrechner::neu();
         let mut bewegte = 0usize;
         let leer: Vec<Master> = Vec::new();
-        for (a, b) in self.anfang.iter().zip(self.master.iter()) {
+        for (e, (a, b)) in self.anfang.iter().zip(self.master.iter()).enumerate() {
             let av = a.matrizen();
+            let feste = feste_von(&self.feste, e);
             for (i, y) in b.matrizen().into_iter().enumerate() {
-                let x = av.get(i).copied().unwrap_or(&leer);
-                let d = if x.len() == y.len() { delta(x, y) } else { y.to_vec() };
+                // Eine feste Matrix (R10 a) hat sich nicht bewegt: ihr Δ
+                // sind Nullen in voller Laenge.
+                if let Some(f) = fest_an(feste, i).filter(|_| y.is_empty()) {
+                    r.matrix(&vec![0; f.laenge]);
+                    continue;
+                }
+                // Stufe 2: der Anfang aus dem Original, wenn die Kopie fehlt.
+                let x = self.anfang_der_matrix(e, i, av.get(i).copied().unwrap_or(&leer));
+                let d = if x.len() == y.len() { delta(&x, y) } else { y.to_vec() };
                 bewegte += d.iter().filter(|v| **v != 0).count();
                 r.matrix(&d);
             }
@@ -1342,12 +1607,41 @@ impl Shardgewichte {
     pub fn bewegte_gewichte(&self) -> usize {
         let leer: Vec<Master> = Vec::new();
         const STUECK: usize = 1 << 20;
+        let zaehle_alle = |stuecke: &[(&[Master], &[Master])]| -> usize {
+            let faeden = integer_llm_kernels::linear::kerngrenze().clamp(1, stuecke.len().max(1));
+            let zaehle = |(x, y): &(&[Master], &[Master])| -> usize {
+                if x.is_empty() {
+                    y.iter().filter(|v| **v != 0).count()
+                } else {
+                    x.iter().zip(y.iter()).filter(|(a, b)| a != b).count()
+                }
+            };
+            std::thread::scope(|bereich| {
+                let griffe: Vec<_> = (0..faeden)
+                    .map(|t| {
+                        let zaehle = &zaehle;
+                        bereich.spawn(move || stuecke.iter().skip(t).step_by(faeden).map(zaehle).sum::<usize>())
+                    })
+                    .collect();
+                griffe.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).sum()
+            })
+        };
         let mut stuecke: Vec<(&[Master], &[Master])> = Vec::new();
-        for (a, b) in self.anfang.iter().zip(self.master.iter()) {
+        let mut aus_original = 0usize;
+        for (e, (a, b)) in self.anfang.iter().zip(self.master.iter()).enumerate() {
             let av = a.matrizen();
             for (i, y) in b.matrizen().into_iter().enumerate() {
                 let x: &[Master] = av.get(i).copied().unwrap_or(&leer);
                 let y: &[Master] = y;
+                // Stufe 2: Fehlt die Kopie, wird der Anfang Matrix fuer
+                // Matrix aus dem Original gebildet und gleich gezaehlt, nie
+                // alle zugleich.
+                if let Some(t) = self.anfang_quelle(e, i).filter(|_| x.is_empty()) {
+                    let x = master_aus_gewicht(t);
+                    let eigene: Vec<(&[Master], &[Master])> = x.chunks(STUECK).zip(y.chunks(STUECK)).collect();
+                    aus_original += zaehle_alle(&eigene);
+                    continue;
+                }
                 if x.len() == y.len() {
                     stuecke.extend(x.chunks(STUECK).zip(y.chunks(STUECK)));
                 } else {
@@ -1355,32 +1649,22 @@ impl Shardgewichte {
                 }
             }
         }
-        let faeden = integer_llm_kernels::linear::kerngrenze().clamp(1, stuecke.len().max(1));
-        let zaehle = |(x, y): &(&[Master], &[Master])| -> usize {
-            if x.is_empty() {
-                y.iter().filter(|v| **v != 0).count()
-            } else {
-                x.iter().zip(y.iter()).filter(|(a, b)| a != b).count()
-            }
-        };
-        std::thread::scope(|bereich| {
-            let griffe: Vec<_> = (0..faeden)
-                .map(|t| {
-                    let (stuecke, zaehle) = (&stuecke, &zaehle);
-                    bereich.spawn(move || stuecke.iter().skip(t).step_by(faeden).map(zaehle).sum::<usize>())
-                })
-                .collect();
-            griffe.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).sum()
-        })
+        aus_original + zaehle_alle(&stuecke)
     }
 
     /// Der Abdruck ueber alle Master in kanonischer Reihenfolge, derselbe
     /// Wert wie `Sammelergebnis::abdruck` nach dem Anwenden (2026-12-24).
     pub fn abdruck(&self) -> String {
         let mut r = integer_llm_kernels::optimierer::Abdruckrechner::neu();
-        for e in &self.master {
-            for mm in e.matrizen() {
-                r.matrix(mm);
+        for (i, e) in self.master.iter().enumerate() {
+            let feste = feste_von(&self.feste, i);
+            for (n, mm) in e.matrizen().into_iter().enumerate() {
+                // Eine feste Matrix (R10 a) traegt ihren Stand aus dem
+                // Original bei, derselbe Wert wie ihr unbewegter Master.
+                match fest_an(feste, n) {
+                    Some(f) if mm.is_empty() => r.matrix(&f.master()),
+                    _ => r.matrix(mm),
+                }
             }
         }
         r.fertig()
@@ -1390,8 +1674,10 @@ impl Shardgewichte {
         self.anfang
             .iter()
             .zip(self.master.iter())
-            .flat_map(|(a, b)| {
+            .enumerate()
+            .flat_map(|(e, (a, b))| {
                 let (av, bv) = (a.matrizen(), b.matrizen());
+                let feste = feste_von(&self.feste, e);
                 // ⚑ Ein neu hinzugekommener Experte hat im Anfangsstand
                 // kein Gegenstück. Sein Δ ist dann sein voller Stand
                 // gegen null, und genau das drückt `delta` gegen eine
@@ -1400,9 +1686,13 @@ impl Shardgewichte {
                 bv.into_iter()
                     .enumerate()
                     .map(|(i, y)| {
-                        let x = av.get(i).copied().unwrap_or(&leer);
+                        // Eine feste Matrix (R10 a): Nullen in voller Laenge.
+                        if let Some(f) = fest_an(feste, i).filter(|_| y.is_empty()) {
+                            return vec![0; f.laenge];
+                        }
+                        let x = self.anfang_der_matrix(e, i, av.get(i).copied().unwrap_or(&leer));
                         if x.len() == y.len() {
-                            delta(x, y)
+                            delta(&x, y)
                         } else {
                             y.to_vec()
                         }
@@ -1454,6 +1744,10 @@ impl Shardgewichte {
     /// Konstruktor, den auch das Routing benutzt. Damit ist der
     /// Vergleich der, den man meint: gegen den Stand vor dem ersten
     /// Schritt.
+    ///
+    /// ⚠️ Eine feste Matrix (R10 a, [`Self::nur_matrizen_setzen`]) steht hier
+    /// mit zwei leeren Seiten: Sie hat sich nicht bewegt, zaehlt aber auch
+    /// nicht in einen Nenner.
     pub fn paare_mit_anfang<'a>(&'a self, m: &IntegerModel) -> Vec<Matrixpaare<'a>> {
         let mut aus = Vec::with_capacity(self.master.len());
         for (i, jetzt) in self.master.iter().enumerate() {
@@ -1461,7 +1755,7 @@ impl Shardgewichte {
             let vorher: Vec<Vec<Master>> = match (self.anfang.get(i), jetzt) {
                 // Dichte Ebene: die Listen sind gleich lang.
                 (Some(a), Ebenenstand::Dicht(_) | Ebenenstand::ZustandDicht { .. }) => {
-                    a.matrizen().iter().map(|s| s.to_vec()).collect()
+                    a.matrizen().into_iter().enumerate().map(|(n, s)| self.anfang_der_matrix(i, n, s).into_owned()).collect()
                 }
                 (Some(Ebenenstand::Gemisch { mischer, router, geteilt, .. }),
                  Ebenenstand::Gemisch { experten, .. }) => {
@@ -1506,7 +1800,15 @@ impl Shardgewichte {
 
     /// Wie viele Gewichte der Shard insgesamt fortschreibt.
     pub fn gewichte_gesamt(&self) -> usize {
-        self.master.iter().flat_map(|e| e.matrizen()).map(|m| m.len()).sum()
+        // Die festen Matrizen (R10 a) zaehlen mit, wie vorher ihre Master.
+        self.master
+            .iter()
+            .enumerate()
+            .flat_map(|(i, e)| {
+                let feste = feste_von(&self.feste, i);
+                e.matrizen().into_iter().enumerate().map(move |(n, m)| laenge_oder_fest(fest_an(feste, n), m) as usize)
+            })
+            .sum()
     }
 }
 
@@ -1813,7 +2115,7 @@ pub fn vorwaerts_gruppe(
             // ⚑ Eine Zustandsschicht mit dichtem Block (2026-12-24).
             Feedforward::Dense(mlp) if matches!(g.master[i], Ebenenstand::ZustandDicht { .. }) => {
                 let refs: Vec<&[Vec<i16>]> = stroeme.iter().map(Vec::as_slice).collect();
-                zustand_dicht_vorwaerts_gruppe(m, ebene, mlp, &g.master[i], e, v, &refs, tab, form)?
+                zustand_dicht_vorwaerts_gruppe(m, ebene, mlp, &g.master[i], feste_von(&g.feste, i), e, v, &refs, tab, form)?
                     .into_iter()
                     .map(|s| Ebenenmitschnitt::Gemisch(Box::new(s)))
                     .collect()
@@ -1825,8 +2127,9 @@ pub fn vorwaerts_gruppe(
                     return Err(Shardfehler::ArtPasstNicht { ebene: e });
                 };
                 let f = form.fuer_ebene(ebene);
-                let umgerechnet: Vec<(Vec<i8>, Vec<u8>)> = (0..7)
-                    .map(|n| gewicht_aus_master_als(&master[n], breiten[n], MASTER_FRAC, f))
+                let feste = feste_von(&g.feste, i);
+                let umgerechnet: Vec<_> = (0..7)
+                    .map(|n| gewicht_oder_fest(fest_an(feste, n), &master[n], |mm| gewicht_aus_master_als(mm, breiten[n], MASTER_FRAC, f)))
                     .collect();
                 let gew = gewichte_der_ebene(&umgerechnet, ebene);
                 let vg = vorgaben_der_ebene(m, &ebene.scales, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, f);
@@ -1889,6 +2192,7 @@ fn zustand_dicht_vorwaerts_gruppe(
     ebene: &crate::model::TransformerLayer,
     mlp: &crate::model::DenseMlp,
     stand: &Ebenenstand,
+    feste: &[Option<Festmatrix>],
     e: usize,
     v: &Shardvorgaben,
     hidden: &[&[Vec<i16>]],
@@ -1914,7 +2218,7 @@ fn zustand_dicht_vorwaerts_gruppe(
     let acc_attn = vg.acc_attn();
     let acc_mlp = vg.acc_mlp();
     let aus_frac = vg.aus_frac;
-    let zs_master = zustandsschicht_aus_mastern(zs, z, form);
+    let zs_master = zustandsschicht_aus_mastern(zs, z, form, feste);
     let zeitspur = std::env::var_os("MYL_V2_ZEIT").is_some();
     let uhr_v = std::time::Instant::now();
     // ⚑ **Die Folgen gleichzeitig** (2026-12-24): Normierung, Zustandsschicht
@@ -1997,7 +2301,10 @@ fn zustand_dicht_vorwaerts_gruppe(
     //    je Position), mit Drehung je Position.
     let breiten = breiten_der_ebene(m, is);
     let uhr_b = std::time::Instant::now();
-    let w: Vec<(Vec<i8>, Vec<u8>)> = (0..3).map(|n| gewicht_aus_master_als(&mm[n], breiten[4 + n], MASTER_FRAC, f)).collect();
+    // Gate, Up, Down stehen hinter den sechs Matrizen der Zustandsschicht.
+    let w: Vec<_> = (0..3)
+        .map(|n| gewicht_oder_fest(fest_an(feste, 6 + n), &mm[n], |x| gewicht_aus_master_als(x, breiten[4 + n], MASTER_FRAC, f)))
+        .collect();
     let t_umrechnen = uhr_b.elapsed().as_millis();
     let drehung = crate::trainingsschleife::mlpdrehungen(mlp);
     let bloecke: Vec<(Vec<i16>, integer_llm_kernels::mlp::Mlpspur)> = if drehung.ist_leer() {
@@ -2143,7 +2450,7 @@ fn gemisch_vorwaerts(
             let crate::model::Mischer::Zustand(zs) = &ebene.mischer else {
                 return Err(Shardfehler::ArtPasstNicht { ebene: e });
             };
-            let zs_master = zustandsschicht_aus_mastern(zs, z, form);
+            let zs_master = zustandsschicht_aus_mastern(zs, z, form, &[]);
             let zeilen: Vec<&[i16]> = spur.norm_ein.iter().map(Vec::as_slice).collect();
             let (y, zspur) = m.zustandsschicht_mit_spur(ebene, &zs_master, &zeilen, &acc_attn);
             spur.zustand = Some(Box::new(zspur));
@@ -3219,7 +3526,7 @@ fn mischergewichte(m: &IntegerModel, e: usize, mischer: &Mischerstand, form: For
             Ok(Mischergewichte::Achtsamkeit(std::sync::Arc::new(umg)))
         }
         (Mischerstand::Zustand(z), crate::model::Mischer::Zustand(zs)) => {
-            Ok(Mischergewichte::Zustand(std::sync::Arc::new(zustandsschicht_aus_mastern(zs, z, form))))
+            Ok(Mischergewichte::Zustand(std::sync::Arc::new(zustandsschicht_aus_mastern(zs, z, form, &[]))))
         }
         _ => Err(Shardfehler::ArtPasstNicht { ebene: e }),
     }
@@ -4263,6 +4570,7 @@ fn zustandsschicht_aus_mastern(
     zs: &crate::model::Zustandsschicht,
     z: &[Vec<Master>; 6],
     form: Formregel,
+    feste: &[Option<Festmatrix>],
 ) -> crate::model::Zustandsschicht {
     // ⚑ **Ternaer nur, was auch ein ternaeres Artefakt ternaer traegt**:
     //   `in_proj_qkv`, `in_proj_z`, `out_proj`. `in_proj_a` und `in_proj_b`
@@ -4281,8 +4589,10 @@ fn zustandsschicht_aus_mastern(
     //   hier nicht. Mit der eigenen Drehung (T4) ist das neu zu messen.
     //   ⚠️ Wer aus einem solchen Stand ein Artefakt schreibt, schreibt
     //   `out_proj` int8.
-    let neu = |t: &crate::model::QTensor, mm: &[Master], f: Gewichtsform| -> crate::model::QTensor {
-        let (w, s) = gewicht_wie_quelle(t, mm, t.cols(), f);
+    // `feste`: die Stellen 0 bis 5 einer Zustandsschicht mit dichtem Block
+    // (R10 a), sonst leer.
+    let neu = |n: usize, t: &crate::model::QTensor, mm: &[Master], f: Gewichtsform| -> crate::model::QTensor {
+        let (w, s) = gewicht_oder_fest(fest_an(feste, n), mm, |mm| gewicht_wie_quelle(t, mm, t.cols(), f)).into_owned();
         crate::model::QTensor {
             data: std::sync::Arc::new(crate::model::Gewichtsdaten::Speicher(w)),
             shape: t.shape.clone(),
@@ -4293,12 +4603,12 @@ fn zustandsschicht_aus_mastern(
     };
     let f = zustandsformen(zs, form);
     crate::model::Zustandsschicht {
-        in_proj_qkv: neu(&zs.in_proj_qkv, &z[0], f[0]),
-        in_proj_z: neu(&zs.in_proj_z, &z[1], f[1]),
-        in_proj_b: neu(&zs.in_proj_b, &z[2], f[2]),
-        in_proj_a: neu(&zs.in_proj_a, &z[3], f[3]),
-        out_proj: neu(&zs.out_proj, &z[4], f[4]),
-        conv1d: neu(&zs.conv1d, &z[5], f[5]),
+        in_proj_qkv: neu(0, &zs.in_proj_qkv, &z[0], f[0]),
+        in_proj_z: neu(1, &zs.in_proj_z, &z[1], f[1]),
+        in_proj_b: neu(2, &zs.in_proj_b, &z[2], f[2]),
+        in_proj_a: neu(3, &zs.in_proj_a, &z[3], f[3]),
+        out_proj: neu(4, &zs.out_proj, &z[4], f[4]),
+        conv1d: neu(5, &zs.conv1d, &z[5], f[5]),
         exp_a: zs.exp_a.clone(),
         dt_bias: zs.dt_bias.clone(),
         norm_gamma: zs.norm_gamma.clone(),
@@ -4557,9 +4867,18 @@ impl Auswahl {
         match (self, k) {
             (Self::Alles, _) => true,
             (Self::OhneRouter, k) => k != Matrixkennung::Router,
-            (Self::NurMischer, k) => matches!(k, Matrixkennung::Aufmerksamkeit(_) | Matrixkennung::Zustand(_)),
+            // 📌 **Auch die Achtsamkeit einer dichten Ebene** (2026-12-25):
+            //   Sie traegt die Kennungen `Dicht(0)` bis `Dicht(3)`, und hier
+            //   standen nur `Aufmerksamkeit` und `Zustand`. `--auswahl mischer`
+            //   lernte deshalb in einem rein dichten Modell nichts (sparrow,
+            //   acht Ebenen, zwei Durchgaenge: 0 Gewichte bewegt) und in einem
+            //   kleinen Hybriden nur die Zustandsschichten.
+            (Self::NurMischer, k) => {
+                matches!(k, Matrixkennung::Aufmerksamkeit(_) | Matrixkennung::Zustand(_) | Matrixkennung::Dicht(0..=3))
+            }
             (Self::NurZustand, k) => matches!(k, Matrixkennung::Zustand(_)),
-            (Self::NurAufmerksamkeit(n), k) => k == Matrixkennung::Aufmerksamkeit(*n),
+            // Dasselbe fuer eine Matrix der Achtsamkeit (2026-12-25).
+            (Self::NurAufmerksamkeit(n), k) => k == Matrixkennung::Aufmerksamkeit(*n) || (*n < 4 && k == Matrixkennung::Dicht(*n)),
             (Self::NurZustandsprojektionen, k) => matches!(k, Matrixkennung::Zustand(0 | 1 | 4)),
             (Self::NurEingangsprojektionen, k) => matches!(k, Matrixkennung::Zustand(0 | 1)),
             (Self::NurAusgangsprojektion, k) => k == Matrixkennung::Zustand(4),
@@ -4648,9 +4967,10 @@ pub fn zum_anfang_ziehen(g: &mut Shardgewichte, staerke: u32) -> u64 {
         return 0;
     }
     let mut bewegt = 0u64;
-    for (stand, anfang) in g.master.iter_mut().zip(g.anfang.iter()) {
-        let alt: Vec<Vec<Master>> = anfang.matrizen().iter().map(|m| m.to_vec()).collect();
-        for (mat, a) in stand.matrizen_veraenderlich().iter_mut().zip(alt.iter()) {
+    for i in 0..g.master.len() {
+        // Stufe 2: auch der aus dem Original gebildete Anfang.
+        let alt: Vec<Vec<Master>> = g.anfang[i].matrizen().into_iter().enumerate().map(|(n, m)| g.anfang_der_matrix(i, n, m).into_owned()).collect();
+        for (mat, a) in g.master[i].matrizen_veraenderlich().iter_mut().zip(alt.iter()) {
             if mat.len() != a.len() {
                 continue;
             }
@@ -4707,15 +5027,26 @@ pub fn stand_schreiben(g: &Shardgewichte, pfad: &std::path::Path) -> std::io::Re
     f.write_all(STANDKENNUNG)?;
     f.write_all(&(g.von as u32).to_ne_bytes())?;
     f.write_all(&(g.bis as u32).to_ne_bytes())?;
-    for stand in &g.master {
+    for (i, stand) in g.master.iter().enumerate() {
         let matrizen = stand.matrizen();
         let nummern = stand.expertennummern();
+        let feste = feste_von(&g.feste, i);
         f.write_all(&((matrizen.len() - 3 * nummern.len()) as u32).to_ne_bytes())?;
         f.write_all(&(nummern.len() as u32).to_ne_bytes())?;
         for nr in &nummern {
             f.write_all(&nr.to_ne_bytes())?;
         }
-        for m in matrizen {
+        for (n, m) in matrizen.into_iter().enumerate() {
+            // Eine feste Matrix (R10 a) steht mit ihrem Master aus dem
+            // Original in der Datei, wie ohne diesen Weg.
+            let aus_original;
+            let m: &[Master] = match fest_an(feste, n) {
+                Some(fm) if m.is_empty() => {
+                    aus_original = fm.master();
+                    &aus_original
+                }
+                _ => m,
+            };
             f.write_all(&(m.len() as u64).to_ne_bytes())?;
             for w in m {
                 f.write_all(&w.to_ne_bytes())?;
@@ -4731,6 +5062,9 @@ pub fn stand_schreiben(g: &Shardgewichte, pfad: &std::path::Path) -> std::io::Re
 /// Ein Stand, der zu einem anderen Ebenenbereich oder einem anderen
 /// Modell gehoert, ergaebe stillschweigend Unsinn.
 pub fn stand_lesen(g: &mut Shardgewichte, pfad: &std::path::Path) -> Result<(), String> {
+    if g.hat_feste() {
+        return Err("erst den Stand lesen, dann die Matrizen ohne Master setzen (nur_matrizen_setzen)".into());
+    }
     let d = std::fs::read(pfad).map_err(|e| format!("{}: {e}", pfad.display()))?;
     let mut i = 0usize;
     let mut nimm = |n: usize| -> Result<&[u8], String> {
@@ -4985,9 +5319,10 @@ fn anwenden_mit(
             index_versatz: *versatz,
         };
         // ⚑ **Parameterisolierung, vor dem Schritt.** Eine Matrix,
-        // die nicht ausgewaehlt ist, bekommt gar nichts; sie zu
-        // sammeln und dann zu verwerfen waere dasselbe Ergebnis mit
-        // mehr Arbeit, aber der Sammler weiss die Auswahl nicht.
+        // die nicht ausgewaehlt ist, bekommt gar nichts. Seit dem
+        // 2026-12-25 sammelt der Sammler sie auch nicht mehr
+        // (`Sammlung::addiere`); die Pruefung bleibt fuer den
+        // Expertenfilter und eine Auswahl, die erst nachher gesetzt wird.
         if !sammlung.auswahl.erlaubt(*k) || !sammlung.experte_erlaubt(*i, *k) {
             continue;
         }
@@ -5097,8 +5432,9 @@ pub fn rueckwaerts_mit(
                     return Err(Shardfehler::ArtPasstNicht { ebene: e });
                 };
                 let f = form.fuer_ebene(ebene);
-                let umgerechnet: Vec<(Vec<i8>, Vec<u8>)> = (0..7)
-                    .map(|n| gewicht_aus_master_als(&master[n], breiten[n], MASTER_FRAC, f))
+                let feste = feste_von(&gew_stand.feste, i);
+                let umgerechnet: Vec<_> = (0..7)
+                    .map(|n| gewicht_oder_fest(fest_an(feste, n), &master[n], |mm| gewicht_aus_master_als(mm, breiten[n], MASTER_FRAC, f)))
                     .collect();
                 let gew = gewichte_der_ebene(&umgerechnet, ebene);
                 let vg = vorgaben_der_ebene(
@@ -5125,9 +5461,10 @@ pub fn rueckwaerts_mit(
                 let Ebenenstand::Dicht(master) = &mut gew_stand.master[i] else {
                     unreachable!("gerade als dicht erkannt")
                 };
+                let feste = feste_von(&gew_stand.feste, i);
                 let mut versatz = 0u64;
                 for (n, (mm, gg)) in master.iter_mut().zip(gradienten.iter()).enumerate() {
-                    let laenge = mm.len() as u64;
+                    let laenge = laenge_oder_fest(fest_an(feste, n), mm);
                     fort.tue(
                         i,
                         Matrixkennung::Dicht(n as u8),
@@ -5146,6 +5483,7 @@ pub fn rueckwaerts_mit(
                 ebene,
                 mlp,
                 &mut gew_stand.master[i],
+                feste_von(&gew_stand.feste, i),
                 e,
                 i,
                 v,
@@ -5204,15 +5542,15 @@ pub fn rueckwaerts_mit(
     }
     let deltas = gew_stand.deltas();
     let delta_scheiben: Vec<&[Master]> = deltas.iter().map(|v| v.as_slice()).collect();
-    let flach: Vec<&[Master]> =
-        gew_stand.master.iter().flat_map(|e| e.matrizen()).collect();
     let bewegte_gewichte = deltas.iter().flat_map(|d| d.iter()).filter(|v| **v != 0).count();
 
     Ok(Shardergebnis {
         eingang: g,
         eingang_frac: m.layers[v.von].scales.residual_in_frac.clone(),
         delta_commitment: trainingsabdruck(&delta_scheiben),
-        abdruck: trainingsabdruck(&flach),
+        // Derselbe Wert wie `trainingsabdruck` ueber alle Master (Probe
+        // `stuecke_geben_denselben_abdruck`), mit den festen Matrizen.
+        abdruck: gew_stand.abdruck(),
         bewegte_gewichte,
         gewichte_gesamt: gew_stand.gewichte_gesamt(),
         aus_der_form,
@@ -5228,6 +5566,7 @@ fn zustand_dicht_rueckwaerts(
     ebene: &crate::model::TransformerLayer,
     mlp: &crate::model::DenseMlp,
     stand: &mut Ebenenstand,
+    feste: &[Option<Festmatrix>],
     e: usize,
     i: usize,
     v: &Shardvorgaben,
@@ -5238,7 +5577,7 @@ fn zustand_dicht_rueckwaerts(
     fort: &mut Fortschreibung<'_>,
     form: Formregel,
 ) -> Result<Vec<Vec<i32>>, Shardfehler> {
-    let mut eingaenge = zustand_dicht_rueckwaerts_gruppe(m, ebene, mlp, stand, e, i, v, &[spur], &[hidden], &[g_aus], tab, fort, form)?;
+    let mut eingaenge = zustand_dicht_rueckwaerts_gruppe(m, ebene, mlp, stand, feste, e, i, v, &[spur], &[hidden], &[g_aus], tab, fort, form)?;
     Ok(eingaenge.pop().expect("eine Folge"))
 }
 
@@ -5261,6 +5600,7 @@ fn zustand_dicht_rueckwaerts_gruppe(
     ebene: &crate::model::TransformerLayer,
     mlp: &crate::model::DenseMlp,
     stand: &mut Ebenenstand,
+    feste: &[Option<Festmatrix>],
     e: usize,
     i: usize,
     v: &Shardvorgaben,
@@ -5304,7 +5644,10 @@ fn zustand_dicht_rueckwaerts_gruppe(
     let mid_bus = sc.residual_mid_frac.iter().copied().max().unwrap_or(0);
     let in_bus = sc.residual_in_frac.iter().copied().max().unwrap_or(0);
     let breiten = breiten_der_ebene(m, is);
-    let w: Vec<(Vec<i8>, Vec<u8>)> = (0..3).map(|n| gewicht_aus_master_als(&mm[n], breiten[4 + n], MASTER_FRAC, f)).collect();
+    // Gate, Up, Down stehen hinter den sechs Matrizen der Zustandsschicht.
+    let w: Vec<_> = (0..3)
+        .map(|n| gewicht_oder_fest(fest_an(feste, 6 + n), &mm[n], |x| gewicht_aus_master_als(x, breiten[4 + n], MASTER_FRAC, f)))
+        .collect();
     let mw = Mlpgewichte {
         gate: &w[0].0,
         gate_skalen: &w[0].1,
@@ -5365,7 +5708,7 @@ fn zustand_dicht_rueckwaerts_gruppe(
         let Mischerstand::Zustand(z) = &*mischer else {
             return Err(Shardfehler::ArtPasstNicht { ebene: e });
         };
-        let zs_master = zustandsschicht_aus_mastern(zs, z, form);
+        let zs_master = zustandsschicht_aus_mastern(zs, z, form, feste);
         let d_aus: Vec<&[Vec<i32>]> = g_attn.iter().map(Vec::as_slice).collect();
         let (eingaenge, gr) =
             crate::zustandstraining::rueckwaerts_gruppe(m, ebene, &zs_master, &zspuren, &d_aus, a_bus, ZUSTAND_ABSTAND, ebene.scales.norm_attn_frac, true);
@@ -5401,12 +5744,12 @@ fn zustand_dicht_rueckwaerts_gruppe(
     let kn = vg.aufmerksamkeit.kennung;
     let mut versatz = 0u64;
     for (nr, (matrix, gg)) in mischer.matrizen_mut().iter_mut().zip(mischer_gradienten).enumerate() {
-        let laenge = matrix.len() as u64;
+        let laenge = laenge_oder_fest(fest_an(feste, nr), matrix);
         fort.tue_i64_eigen(i, Matrixkennung::Zustand(nr as u8), matrix, gg, Schrittkennung { index_versatz: versatz, ..kn }, v.lr_nenner);
         versatz += laenge;
     }
     for (nr, (matrix, gg)) in mm.iter_mut().zip(g_mlp).enumerate() {
-        let laenge = matrix.len() as u64;
+        let laenge = laenge_oder_fest(fest_an(feste, 6 + nr), matrix);
         fort.tue_i64_eigen(i, Matrixkennung::Dicht(4 + nr as u8), matrix, gg, Schrittkennung { index_versatz: versatz, ..kn }, v.lr_nenner);
         versatz += laenge;
     }
@@ -5459,7 +5802,10 @@ pub fn rueckwaerts_gruppe(
                 let is = mlp.gate_proj.shape[0];
                 let breiten = breiten_der_ebene(m, is);
                 let f = form.fuer_ebene(ebene);
-                let umgerechnet: Vec<(Vec<i8>, Vec<u8>)> = (0..7).map(|n| gewicht_aus_master_als(&master[n], breiten[n], MASTER_FRAC, f)).collect();
+                let feste = feste_von(&gew_stand.feste, i);
+                let umgerechnet: Vec<_> = (0..7)
+                    .map(|n| gewicht_oder_fest(fest_an(feste, n), &master[n], |mm| gewicht_aus_master_als(mm, breiten[n], MASTER_FRAC, f)))
+                    .collect();
                 let gew = gewichte_der_ebene(&umgerechnet, ebene);
                 let vg = vorgaben_der_ebene(m, &ebene.scales, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, f);
                 let gr = gradienten_der_ebene_gruppe(gew, &spuren, &hidden, &g_ref, tab, vg);
@@ -5469,9 +5815,10 @@ pub fn rueckwaerts_gruppe(
                 };
                 // Die Summen werden uebernommen, nicht kopiert (2026-12-24).
                 let integer_llm_kernels::trainingsschritt::Ebenengruppengradienten { matrizen, eingaenge } = gr;
+                let feste = feste_von(&gew_stand.feste, i);
                 let mut versatz = 0u64;
                 for (n, (mm, gg)) in master.iter_mut().zip(matrizen).enumerate() {
-                    let laenge = mm.len() as u64;
+                    let laenge = laenge_oder_fest(fest_an(feste, n), mm);
                     fort.tue_i64_eigen(i, Matrixkennung::Dicht(n as u8), mm, gg, Schrittkennung { index_versatz: versatz, ..kn }, v.lr_nenner);
                     versatz += laenge;
                 }
@@ -5486,7 +5833,7 @@ pub fn rueckwaerts_gruppe(
                     };
                     spuren.push(s);
                 }
-                zustand_dicht_rueckwaerts_gruppe(m, ebene, mlp, &mut gew_stand.master[i], e, i, v, &spuren, &hidden, &g_ref, tab, fort, form)?
+                zustand_dicht_rueckwaerts_gruppe(m, ebene, mlp, &mut gew_stand.master[i], feste_von(&gew_stand.feste, i), e, i, v, &spuren, &hidden, &g_ref, tab, fort, form)?
             }
             _ => return Err(Shardfehler::ArtPasstNicht { ebene: e }),
         };
@@ -5672,7 +6019,7 @@ fn gemisch_rueckwaerts(
             let Some(zspur) = spur.zustand.as_deref() else {
                 return Err(Shardfehler::ArtPasstNicht { ebene: e });
             };
-            let zs_master = zustandsschicht_aus_mastern(zs, z, form);
+            let zs_master = zustandsschicht_aus_mastern(zs, z, form, &[]);
             let gr = crate::zustandstraining::rueckwaerts(m, ebene, &zs_master, zspur, &g_attn, a_bus, ZUSTAND_ABSTAND);
             let als_grad = |v: Vec<i64>| -> Vec<i32> { v.into_iter().map(begrenze).collect() };
             (
@@ -5912,6 +6259,22 @@ mod zustandsmischer {
         assert!(stand.matrix_mut(Matrixkennung::Aufmerksamkeit(0)).is_none());
         assert_eq!(stand.matrizen().len(), 7, "sechs des Mischers und der Router");
     }
+
+    /// 📌 **`mischer` meint auch die Achtsamkeit einer dichten Ebene**
+    /// (2026-12-25): `Dicht(0)` bis `Dicht(3)` sind q, k, v, o, die drei
+    /// dahinter der Block; vorher lernte `--auswahl mischer` dort nichts.
+    #[test]
+    fn mischer_auch_in_der_dichten_ebene() {
+        for n in 0..7u8 {
+            let k = Matrixkennung::Dicht(n);
+            assert_eq!(Auswahl::NurMischer.erlaubt(k), n < 4, "Dicht({n})");
+            assert_eq!(Auswahl::NurMlp.erlaubt(k), n >= 4, "Dicht({n})");
+            assert!(!(Auswahl::NurMischer.erlaubt(k) && Auswahl::NurMlp.erlaubt(k)));
+            for a in 0..4u8 {
+                assert_eq!(Auswahl::NurAufmerksamkeit(a).erlaubt(k), a == n, "q, k, v, o: {a} gegen Dicht({n})");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5934,7 +6297,7 @@ mod standdatei {
 
     fn gewichte(master: Vec<Ebenenstand>) -> Shardgewichte {
         let anfang = master.iter().map(|_| gemisch(&[])).collect();
-        Shardgewichte { master, form: Formregel::Einheitlich(Gewichtsform::Int8), anfang, von: 5, bis: 6, nur_experten: Vec::new(), feste_halden: Vec::new() }
+        Shardgewichte { master, form: Formregel::Einheitlich(Gewichtsform::Int8), anfang, von: 5, bis: 6, nur_experten: Vec::new(), feste_halden: Vec::new(), feste: Vec::new(), anfang_quellen: Vec::new() }
     }
 
     fn werte(g: &Shardgewichte) -> Vec<Vec<Master>> {

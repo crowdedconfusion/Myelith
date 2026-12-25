@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-kernels"
-version = "0.104.0"
+version = "0.105.0"
 dependencies = [
  "itertools 0.13.0",
  "objc2",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "integer-llm-runtime"
-version = "0.118.0"
+version = "0.119.0"
 dependencies = [
  "integer-llm-kernels",
  "libc",

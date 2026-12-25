@@ -119,6 +119,7 @@ pub(super) fn kernproben() -> Vec<Kernprobe> {
     umskalieren_proben(&mut z, &mut f);
     router_proben(&mut z, &mut f);
     mischen_proben(&mut z, &mut f);
+    teilsummen_proben(&mut z, &mut f);
     rope_proben(&mut z, &mut f);
     kopieren_proben(&mut z, &mut f);
     aufmerksamkeit_proben(&mut z, &mut f);
@@ -1047,6 +1048,68 @@ fn router_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 (5, roh(&r1)),
                 (6, roh(&r2)),
             ],
+        ));
+    }
+}
+
+/// ⚑ **Die Teilsummen zweier Karten zusammen** (`myl_teilsummen_aus`, R11 Weg
+/// B, 2026-12-25): Modus 2 wie das Umskalieren einer ganzen Zeile (Erwartung
+/// wie im Sammelkern), Modus 3 wie `mische_experten` ueber alle acht Experten
+/// (die Karten je ihre Plaetze, roh in int64) plus geteilter Experte mal Tor.
+fn teilsummen_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
+    use crate::fixed_point::{clamp_i16_from_i64, rshift_round_i64};
+    let umsk = |w: i64, a: i8| -> i16 {
+        let v = if a < 0 { ((w as u64) << (-(a as i32))) as i64 } else { rshift_round_i64(w, a as u8) };
+        clamp_i16_from_i64(v)
+    };
+    let (n, k, frac, teile) = (2048usize, 8usize, 15u8, 2usize);
+    let lut = tafel(z, 2048);
+    let (tor_frac, versatz, sig_ein, sig_aus) = (12u8, 1024i16, 8u8, 15u8);
+    let abst: Vec<i8> = (0..n).map(|_| z.bereich(-3, 20) as i8).collect();
+    let i64b = |v: &[i64]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let i8b = |v: &[i8]| -> Vec<u8> { v.iter().map(|&x| x as u8).collect() };
+    // Modus 2: zwei Teilsummen je Zeile, auch ueber den Rand von int16 hinaus.
+    let teil: Vec<i64> = (0..teile * n).map(|_| z.bereich(-30000, 30000) * z.bereich(0, 40000)).collect();
+    let soll2: Vec<i16> = (0..n).map(|i| umsk(teil[i] + teil[n + i], abst[i])).collect();
+    // Modus 3: acht Experten, Karte c rechnet die Plaetze c, c + 2, ...
+    let ausgaben: Vec<Vec<i16>> = (0..k).map(|_| werte(z, n, 32767)).collect();
+    let mut gewichte: Vec<i32> = (0..k).map(|_| z.bereich(1, 6000) as i32).collect();
+    gewichte[0] = (1 << frac) - gewichte[1..].iter().sum::<i32>();
+    let mut gemisch_teil = vec![0i64; teile * n];
+    for c in 0..teile {
+        for i in 0..n {
+            gemisch_teil[c * n + i] = (c..k).step_by(teile).map(|j| i64::from(ausgaben[j][i]) * i64::from(gewichte[j])).sum();
+        }
+    }
+    let geteilt_teil: Vec<i64> = (0..teile * n).map(|_| z.bereich(-30000, 30000) * z.bereich(0, 3000)).collect();
+    let tor_roh = [z.bereich(-30000, 30000) as i16];
+    let gemischt = crate::moe::mische_experten(&ausgaben, &gewichte, frac);
+    let tor = crate::integer_math::sigmoid_nachschlagen(crate::fixed_point::rescale(i32::from(tor_roh[0]), tor_frac, sig_ein), &lut, versatz, sig_ein, sig_aus);
+    let soll3: Vec<i16> = (0..n)
+        .map(|i| {
+            let g = umsk(geteilt_teil[i] + geteilt_teil[n + i], abst[i]);
+            clamp_i16_from_i64(i64::from(gemischt[i]) + rshift_round_i64(i64::from(g) * tor, sig_aus))
+        })
+        .collect();
+    for (misch, b, soll) in [(2, &teil, soll2), (3, &gemisch_teil, soll3)] {
+        f.push(Kernprobe::eins(
+            format!("Teilsummen zusammen, Modus {misch}"),
+            Allgemein::TeilsummenAus,
+            vec![i64b(b), i64b(&geteilt_teil), i8b(&abst), b16(&tor_roh), b16(&lut), vec![0u8; n * 2]],
+            vec![
+                n as i32,
+                teile as i32,
+                misch,
+                i32::from(frac),
+                i32::from(tor_frac),
+                lut.len() as i32,
+                i32::from(versatz),
+                i32::from(sig_ein),
+                i32::from(sig_aus),
+            ],
+            (ganz(n.div_ceil(256)), 1),
+            (256, 1),
+            vec![(5, b16(&soll))],
         ));
     }
 }

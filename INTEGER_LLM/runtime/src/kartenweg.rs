@@ -148,7 +148,7 @@ fn bereiche_von<T: Copy>(w: &[T], je: usize, bereiche: &[(usize, usize)]) -> Vec
 }
 
 /// **Die Spalten `[s0, s0 + n)` aller Zeilen** (nur int8).
-fn spalten_von(t: &QTensor, s0: usize, n: usize) -> Option<Stueck> {
+pub(crate) fn spalten_von(t: &QTensor, s0: usize, n: usize) -> Option<Stueck> {
     use integer_llm_kernels::linear::Gewichtsmatrix;
     if t.drehung.is_some() {
         return None;

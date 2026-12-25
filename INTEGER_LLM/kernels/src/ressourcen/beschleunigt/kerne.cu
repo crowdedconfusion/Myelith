@@ -7386,6 +7386,50 @@ MYL_KERN void myl_mischen_teil(const myl_i16* ausgaben, const myl_i32* gewichte,
     myl_mischen_teil_rumpf(ausgaben, gewichte, ziel, ziel2, n, k, teil, teile);
 }
 
+// ⚑ **Die Teilsummen der Karten zusammen, als int16** (Stromweg mit Teilung
+// je Ebene, R11 Weg B, 2026-12-25): dieselbe Rechnung wie der Residualkern
+// des Kartenwegs mit `misch == 2` (Ausgangsprojektion: die rohen Summen je
+// Zeile aller Karten zusammen, dann umskaliert wie `aus_schreiben`) und
+// `misch == 3` (Gemisch aus `myl_mischen_teil` und geteilter Experte als
+// Teilsumme, mal Sigmoid seines Tors). Das Ergebnis geht als int16 nach
+// `aus` und nicht in einen Residualstrom: Danach speist die Bauart mit vier
+// Stroemen es ein wie mit einer Karte. Ganze Zahlen addieren sich exakt,
+// also dieselben Zahlen wie der Auftrag, der die ganze Zeile rechnet.
+MYL_GERAET void myl_teilsummen_aus_rumpf(const myl_i64* b, const myl_i64* geteilt, const myl_i8* teil_abst,
+                                         const myl_i16* tor_roh, const myl_i16* sig_lut, myl_i16* aus, int n,
+                                         int teile, int misch, int frac, int tor_frac, int sig_laenge,
+                                         int sig_versatz, int sig_ein, int sig_aus) {
+    const int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= n) {
+        return;
+    }
+    myl_i64 summe = 0;
+    for (int c = 0; c < teile; c++) {
+        summe += b[(myl_i64)c * n + i];
+    }
+    if (misch == 2) {
+        aus[i] = klemmen(umskalieren(summe, (int)teil_abst[i]));
+        return;
+    }
+    myl_i64 gsumme = 0;
+    for (int c = 0; c < teile; c++) {
+        gsumme += geteilt[(myl_i64)c * n + i];
+    }
+    const myl_i32 dom = rescale32((myl_i32)tor_roh[0], tor_frac, sig_ein);
+    const myl_i64 tor = sigmoid_nach(dom, sig_lut, sig_laenge, sig_versatz, sig_aus);
+    const myl_i16 gemischt = klemmen16(rr64(summe, frac));
+    const myl_i16 g = klemmen(umskalieren(gsumme, (int)teil_abst[i]));
+    aus[i] = klemmen16((myl_i64)gemischt + rr64((myl_i64)g * tor, sig_aus));
+}
+
+MYL_KERN void myl_teilsummen_aus(const myl_i64* b, const myl_i64* geteilt, const myl_i8* teil_abst,
+                                 const myl_i16* tor_roh, const myl_i16* sig_lut, myl_i16* aus, int n, int teile,
+                                 int misch, int frac, int tor_frac, int sig_laenge, int sig_versatz, int sig_ein,
+                                 int sig_aus) {
+    myl_teilsummen_aus_rumpf(b, geteilt, teil_abst, tor_roh, sig_lut, aus, n, teile, misch, frac, tor_frac,
+                             sig_laenge, sig_versatz, sig_ein, sig_aus);
+}
+
 // Je Token (`blockIdx.z`) eine Zeile von `zeile` Werten in `tafel` (gebuendelter
 // Vorlauf auf zwei Karten, 2026-12-16: vorher ein Start je Token, bei 60 k
 // Token 2,4 Millionen Starts je Karte).

@@ -1,4 +1,4 @@
-0.27.0
+0.28.0
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,20 +12,19 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.27.0 (2026-12-25)
+## 0.28.0 (2026-12-26)
 
-- **Rechner ohne Grafikkarte sind schneller.** Lange Eingaben werden auf der
-  CPU bis zu rund 50 % schneller eingelesen (ein 4B etwa 80 statt 54 Token je
-  Sekunde), und das Antworten nutzt die Kerne besser. Die Antworten bleiben
+- **Große Gemische, deren Experten nicht ganz auf die Karten passen, lesen
+  lange Eingaben gut doppelt so schnell ein** (am 126B rund 153 statt 67
+  Token je Sekunde bei 5 000 Token, rund 199 Token je Sekunde bei 80 000).
+  Die fehlenden Experten rechnet jetzt wirklich die CPU, und die häufigsten
+  kommen dazu für die Dauer einer Ebene auf die Karten. Die Antworten bleiben
   Bit für Bit dieselben.
-- **Die dichten Modelle lassen sich in vier Bit bauen**
-  (`INTEGER_LLM/scripts/build_vierbit.sh`), mit der ersten und der letzten
-  Ebene in int8. Auf der CPU antworten sie rund die Hälfte schneller als in
-  int8 (ein 4B etwa 9,8 statt 6,7 Token je Sekunde, ein 8B 5,9 statt 3,8) und
-  brauchen ein Drittel weniger Speicher, bei einer Perplexität rund 1 bis
-  1,5 % über int8.
-- **Behoben: Ein großes Gemisch, dessen Experten nicht ganz auf die Karten
-  passen, antwortete nach einer langen Eingabe nur halb so schnell**, weil der
-  Kopf dann auf der CPU rechnete (am 126B 14 statt 31 Token je Sekunde).
-- Ein Training hält auf Wunsch an, bevor der Speicher seiner Einheit voll ist,
-  und schließt mit dem besten Stand bis dahin ab.
+- **Training braucht weniger Speicher.** Wer nur einen Teil der Matrizen
+  lernen lässt (etwa `--auswahl abwaerts`), braucht für die übrigen weder
+  Master noch Anfangsstand; der Anfangsstand kommt aus dem Modell. Bei einem
+  kleinen Hybriden mit acht lernenden Ebenen sinkt der Speicher von 9,0 auf
+  7,1 GB, mit `abwaerts` auf 4,5 GB; so passen mehr Ebenen auf denselben
+  Rechner. Das Trainingsmodul schätzt den Speicher jetzt je Auswahl.
+- **Behoben:** `--auswahl mischer` lernte bei einem rein dichten Modell gar
+  nichts.

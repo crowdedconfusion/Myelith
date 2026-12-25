@@ -644,6 +644,9 @@ pub(super) enum Allgemein {
     TcMm4pK,
     /// Der Zustandsschritt mit 4 Warps je Block (`myl_zustand_spalten_schmal`).
     ZustandSpaltenSchmal,
+    /// Die Teilsummen der Karten zusammen als int16 (`myl_teilsummen_aus`,
+    /// Stromweg mit Teilung je Ebene).
+    TeilsummenAus,
     /// Rueckweg der Rekurrenz eines Zustandskopfes je Paar aus Folge und Kopf.
     ZustandRueck,
 }
@@ -652,7 +655,7 @@ pub(super) enum Allgemein {
 pub(super) type Folgestart = (Allgemein, (u32, u32), (u32, u32));
 
 impl Allgemein {
-    pub(super) const ALLE: [Allgemein; 106] = [
+    pub(super) const ALLE: [Allgemein; 107] = [
         Allgemein::Zustandsschritt,
         Allgemein::Rmsnorm,
         Allgemein::Residual,
@@ -759,6 +762,7 @@ impl Allgemein {
         Allgemein::TcMm4K,
         Allgemein::TcMm4pK,
         Allgemein::ZustandSpaltenSchmal,
+        Allgemein::TeilsummenAus,
     ];
 
     /// Der Name in `kerne.cu`.
@@ -868,6 +872,7 @@ impl Allgemein {
             Allgemein::TcMm8K => c"myl_tc_mm8k",
             Allgemein::TcMm4K => c"myl_tc_mm4k",
             Allgemein::TcMm4pK => c"myl_tc_mm4pk",
+            Allgemein::TeilsummenAus => c"myl_teilsummen_aus",
             Allgemein::ZustandSpaltenSchmal => c"myl_zustand_spalten_schmal",
             Allgemein::ZustandRueck => c"myl_zustand_rueck",
         }

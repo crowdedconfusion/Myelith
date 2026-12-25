@@ -1706,8 +1706,16 @@ impl IntegerModel {
         benutzt: &[usize],
         eingaben: &[Vec<&[i16]>],
         faeden: usize,
+        auf_der_cpu: bool,
     ) -> Vec<Vec<Vec<i16>>> {
-        use integer_llm_kernels::linear::{linear_w8a16_stapel_viele, Ausgangsskala, Stapelauftrag};
+        use integer_llm_kernels::linear::{linear_w8a16_stapel_viele, linear_w8a16_stapel_viele_cpu, Ausgangsskala, Stapelauftrag};
+        // ⚑ **`auf_der_cpu`: am Verteiler der Karten vorbei** (R8,
+        //   2026-12-25). Der Stromweg rechnet hier die Experten, die nicht
+        //   auf seinen Karten liegen, und will die CPU; der Verteiler schickte
+        //   sie sonst ab seiner Schwelle auf die Karten (Gewichte je Aufruf
+        //   hinauf, zwischen die Arbeit des Stromwegs): am 126B mit 5 177
+        //   Token Vorlauf 66,7 statt 125,9 Token/s, dieselben Zahlen.
+        let stapel_viele = if auf_der_cpu { linear_w8a16_stapel_viele_cpu } else { linear_w8a16_stapel_viele };
         if benutzt.is_empty() {
             return Vec::new();
         }
@@ -1741,7 +1749,7 @@ impl IntegerModel {
                 aus: Ausgangsskala::Eine(sc.up_frac),
             });
         }
-        let vorne_aus = linear_w8a16_stapel_viele(&vorne);
+        let vorne_aus = stapel_viele(&vorne);
         drop(vorne);
 
         // 4. Das SiLU-Produkt je Paar aus Experte und Token, verteilt.
@@ -1785,7 +1793,7 @@ impl IntegerModel {
                 }
             })
             .collect();
-        linear_w8a16_stapel_viele(&hinten)
+        stapel_viele(&hinten)
     }
 
     pub(crate) fn moe_gruppiert(
@@ -1843,7 +1851,7 @@ impl IntegerModel {
             .collect();
 
         // 3. gate und up aller benutzten Experten in einem Auftrag.
-        let hinten_aus = self.experten_fuer_gruppen(moe, sc, cfg, acc, &benutzt, &eingaben, faeden);
+        let hinten_aus = self.experten_fuer_gruppen(moe, sc, cfg, acc, &benutzt, &eingaben, faeden, false);
 
         // 6. Je Token die Ausgaben in der Reihenfolge seiner Auswahl, dann
         //    die Mischung wie `mische_experten`.
@@ -4647,7 +4655,6 @@ impl IntegerModel {
 /// der keinen Faden startet. Seitdem raet der Decode ueber den Pool, und
 /// beide Gemische wurden schneller (siehe `moe_vorwaerts`).
 const ANKUENDIGUNGSFAEDEN: usize = 16;
-
 /// **Unter wie vielen Token eine Gemischebene im Buendel Token fuer Token
 /// rechnet** statt je Experte gruppiert (Fund 515).
 ///

@@ -953,10 +953,15 @@ fn eingangsdrehung(t: &QTensor) -> Option<Eingangsdrehung<'_>> {
 }
 
 /// Die Gewichte einer Ebene, aus den umgerechneten Mastern.
-pub(crate) fn gewichte_der_ebene<'a>(
-    umgerechnet: &'a [(Vec<i8>, Vec<u8>)],
+///
+/// Je Matrix ein Paar aus Gewicht und Zeilenshift, eigen oder geliehen
+/// (`Borrow`, seit 2026-12-25: die festen Matrizen des Shardtrainings
+/// verleihen ihre einmal gerechnete Umrechnung).
+pub(crate) fn gewichte_der_ebene<'a, T: std::borrow::Borrow<(Vec<i8>, Vec<u8>)>>(
+    umgerechnet: &'a [T],
     ebene: &'a crate::model::TransformerLayer,
 ) -> Ebenengewichte<'a> {
+    let umgerechnet: [&'a (Vec<i8>, Vec<u8>); 7] = std::array::from_fn(|n| umgerechnet[n].borrow());
     Ebenengewichte {
         aufmerksamkeit: Aufmerksamkeitsgewichte {
             q: &umgerechnet[0].0,
