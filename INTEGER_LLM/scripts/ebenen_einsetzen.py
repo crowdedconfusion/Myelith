@@ -42,6 +42,7 @@ def main() -> int:
     ap.add_argument("spender", type=Path)
     ap.add_argument("ziel", type=Path)
     ap.add_argument("--ebenen", required=True, help="A-B, beide eingeschlossen")
+    ap.add_argument("--nur-experten", type=Path, help="Expertenkarte (expertenkarte.py): aus den Ebenen A-B nur die dort ausgewaehlten Experten")
     a = ap.parse_args()
     m = re.fullmatch(r"(\d+)-(\d+)", a.ebenen)
     if not m or int(m[1]) > int(m[2]):
@@ -53,9 +54,22 @@ def main() -> int:
         return 1
     basis = json.loads((a.basis / "weights_manifest.json").read_text())
     spender = json.loads((a.spender / "weights_manifest.json").read_text())
+    auswahl = None
+    if a.nur_experten:
+        karte = json.loads(a.nur_experten.read_text())
+        auswahl = {int(e): set(v["auswahl"]) for e, v in karte["ebenen"].items()}
+    EXPERTE = re.compile(r"^model_layers_(\d+)_mlp_experts_(\d+)_")
+
     def im_bereich(name: str) -> bool:
         e = EBENE.match(name)
-        return bool(e) and von <= int(e[1]) <= bis
+        if not (bool(e) and von <= int(e[1]) <= bis):
+            return False
+        if auswahl is None:
+            return True
+        # ⚑ Expertengenau (Expertentraining): nur die ausgewaehlten Experten
+        #   vom Spender, alles andere der Ebene von der Basis.
+        x = EXPERTE.match(name)
+        return bool(x) and int(x[2]) in auswahl.get(int(x[1]), set())
     fehlend = sorted(n for n in basis if im_bereich(n) and n not in spender)
     neu = sorted(n for n in spender if im_bereich(n) and n not in basis)
     if fehlend or neu:
@@ -90,7 +104,7 @@ def main() -> int:
     for d in os.listdir(a.basis):
         if d in verknuepft or d in ("weights_manifest.json", "theta_v.json") or (a.basis / d).is_dir():
             continue
-        if EBENE.match(d) and von <= int(EBENE.match(d)[1]) <= bis and (a.spender / d).exists():
+        if im_bereich(d) and (a.spender / d).exists():
             verknuepfen(a.spender / d, a.ziel / d)
         else:
             verknuepfen(a.basis / d, a.ziel / d)

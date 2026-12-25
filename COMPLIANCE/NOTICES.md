@@ -123,11 +123,11 @@ The artefacts are integer-converted derivative works of the base weights.
 | `datasets` | Kalibrierung, Messung | Apache-2.0 | `INTEGER_LLM/calibrate/requirements.txt` | vom Einrichtungsskript geholt / fetched by the setup script |
 | `huggingface_hub` | Gewichte herunterladen | Apache-2.0 | `INTEGER_LLM/calibrate/requirements.txt` | vom Einrichtungsskript geholt / fetched by the setup script |
 | `numpy` | Kalibrierung | BSD-3-Clause | `INTEGER_LLM/calibrate/requirements.txt` | vom Einrichtungsskript geholt / fetched by the setup script |
-| `pypdf` | Trainingskorpus aus PDF (Rad liegt unter TRAINING/material/raeder) | BSD-3-Clause | `TRAINING/material/requirements.txt` | mitgeliefert / shipped |
+| `pypdf` | Trainingskorpus aus PDF (Rad liegt unter TRAINING/lerninhalte/material/raeder) | BSD-3-Clause | `TRAINING/lerninhalte/material/requirements.txt` | mitgeliefert / shipped |
 | `safetensors` | Gewichte lesen und schreiben | Apache-2.0 | `INTEGER_LLM/calibrate/requirements.txt` | vom Einrichtungsskript geholt / fetched by the setup script |
 | `torch` | Kalibrierung, Sprechmodell | BSD-3-Clause | `INTEGER_LLM/calibrate/requirements.txt` | vom Einrichtungsskript geholt / fetched by the setup script |
 | `transformers` | Kalibrierung (Gleitkomma-Referenz) | Apache-2.0 | `INTEGER_LLM/calibrate/requirements.txt` | vom Einrichtungsskript geholt / fetched by the setup script |
-| `typing_extensions` | Abhaengigkeit von pypdf (Rad liegt unter TRAINING/material/raeder) | PSF-2.0 | `TRAINING/material/requirements.txt` | mitgeliefert / shipped |
+| `typing_extensions` | Abhaengigkeit von pypdf (Rad liegt unter TRAINING/lerninhalte/material/raeder) | PSF-2.0 | `TRAINING/lerninhalte/material/requirements.txt` | mitgeliefert / shipped |
 
 ## 5. Rust-Kisten / Rust crates
 

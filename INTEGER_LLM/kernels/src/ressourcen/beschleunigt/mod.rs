@@ -980,6 +980,18 @@ fn bytes_i16_mut(v: &mut [i16]) -> &mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, std::mem::size_of_val(v)) }
 }
 
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn bytes_i64(v: &[i64]) -> &[u8] {
+    // SAFETY: wie `bytes_i16`.
+    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+}
+
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+fn bytes_i64_mut(v: &mut [i64]) -> &mut [u8] {
+    // SAFETY: wie `bytes_i16`; jedes Bitmuster ist ein gueltiges `i64`.
+    unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, std::mem::size_of_val(v)) }
+}
+
 // ── Der Kopf, dauerhaft auf den Karten (12.99i, Stufe 1) ─────────────
 
 /// **Der Kopf eines Modells, dauerhaft auf den Karten** (12.99i, Stufe 1,
@@ -1010,6 +1022,15 @@ fn bytes_i16_mut(v: &mut [i16]) -> &mut [u8] {
 pub struct Kopfkarte {
     #[cfg(any(feature = "cuda", feature = "rocm"))]
     stuecke: Vec<Kopfstueck>,
+    /// ⛔️ **Ein Aufruf von [`Kopfkarte::rechnen`] zur Zeit** (2026-12-24):
+    /// Jedes Stueck hat einen Eingabe- und einen Ausgabepuffer auf seiner
+    /// Karte, und ein Aufruf laedt hinauf, startet und holt spaeter ab. Zwei
+    /// Faeden zugleich ueberschrieben sich dazwischen die Puffer: Im
+    /// Training (der Kopf je Position ueber den Fadenpool) wichen 15 von 16
+    /// Positionen von der CPU ab, nacheinander keine. Die Inferenz ruft ihn
+    /// nacheinander und war nicht betroffen.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    sperre: std::sync::Mutex<()>,
     zeilen: usize,
     spalten: usize,
 }
@@ -1141,6 +1162,7 @@ impl Kopfkarte {
             let summe: u64 = karten.iter().map(|k| k.gewicht.max(1) as u64).sum();
             let mut kopf = Kopfkarte {
                 stuecke: Vec::new(),
+                sperre: std::sync::Mutex::new(()),
                 zeilen,
                 spalten,
             };
@@ -1202,6 +1224,8 @@ impl Kopfkarte {
         }
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
+            // Vom Hinaufladen bis zum Abholen gehoeren die Puffer diesem Aufruf.
+            let _ganz = self.sperre.lock().unwrap_or_else(|e| e.into_inner());
             let mut aus = vec![0i32; self.zeilen];
             let mut rest: &mut [i32] = &mut aus;
             let mut teile: Vec<(&Kopfstueck, &mut [i32])> = Vec::with_capacity(self.stuecke.len());
@@ -2317,10 +2341,61 @@ impl Zustandskarte {
                 self.karte.aktivieren()?;
                 self.karte.runter(&mut roh, self.werte)?;
             }
+            // ⚑ Als Bytes kopiert (2026-12-25; vorher Wert fuer Wert aus
+            //   little-endian, dieselben Zahlen auf jeder Maschine mit CUDA
+            //   oder ROCm, siehe `bytes_i16`).
             for (z, stueck) in zustaende.iter_mut().zip(roh.chunks_exact(n)) {
-                for (w, b) in z.werte_mut().iter_mut().zip(stueck.as_chunks::<8>().0) {
-                    *w = i64::from_le_bytes(*b);
+                bytes_i64_mut(z.werte_mut()).copy_from_slice(stueck);
+            }
+            Ok(())
+        }
+    }
+
+    /// **Einen Stand in die vorhandenen Puffer** (2026-12-25, Merkpunkte des
+    /// Stromwegs): die Zustaende und, wo eins auf der Karte liegt, das
+    /// Faltungsfenster in seinen Kanalbereichen hinauf, ohne neu zu belegen.
+    /// Die Adressen bleiben, also gelten aufgenommene Ablaeufe weiter;
+    /// vorher wurde der Zustand beim Zurueckgehen auf einen Merkpunkt
+    /// freigegeben und beim naechsten Schritt neu belegt und hochgeladen.
+    pub fn ueberschreiben(
+        &self,
+        zustaende: &[crate::zustandsschicht::Zustand],
+        fenster: &crate::faltung::Faltungsfenster,
+    ) -> Result<(), String> {
+        if zustaende.len() != self.koepfe
+            || zustaende
+                .iter()
+                .any(|z| z.schluessel_dim != self.sd || z.wert_dim != self.wd)
+        {
+            return Err("die Zustaende passen nicht zur Karte".into());
+        }
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        {
+            let _ = fenster;
+            Err("ohne Karte uebersetzt".into())
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            let mut roh: Vec<u8> = Vec::with_capacity(self.koepfe * self.sd * self.wd * 8);
+            for z in zustaende {
+                roh.extend_from_slice(bytes_i64(z.werte()));
+            }
+            let mut roh_f: Vec<u8> = Vec::new();
+            if let Some((_, bereiche)) = self.fenster.as_ref() {
+                let breite = crate::faltung::KERN - 1;
+                for &(a, n) in bereiche {
+                    if a + n > fenster.kanaele {
+                        return Err("ein Kanalbereich liegt ausserhalb des Fensters".into());
+                    }
+                    roh_f.extend_from_slice(bytes_i16(&fenster.werte()[a * breite..(a + n) * breite]));
                 }
+            }
+            let _tor = weg::tor(self.karte.nummer);
+            let _sperre = self.karte.sperre.lock().unwrap_or_else(|e| e.into_inner());
+            self.karte.aktivieren()?;
+            self.karte.hoch(self.werte, &roh)?;
+            if let Some((z, _)) = self.fenster.as_ref() {
+                self.karte.hoch(*z, &roh_f)?;
             }
             Ok(())
         }

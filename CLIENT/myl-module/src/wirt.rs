@@ -547,7 +547,7 @@ mod tests {
         std::fs::write(o.join("bin/beispiel"), skript).unwrap();
         let (geheim, oeffentlich) = schluessel_erzeugen().unwrap();
         signieren(&o, &geheim).unwrap();
-        let v = Vertrauensliste { schluessel: vec![Vertrauter { name: "P".into(), oeffentlich, nativ: true, widerrufen: false }] };
+        let v = Vertrauensliste { schluessel: vec![Vertrauter { name: "P".into(), oeffentlich, nativ: true, widerrufen: false }], unsignierte_erlauben: false };
         let g = crate::signatur::pruefen(&o, &v, &Versionsstand::default()).unwrap();
         (o, g)
     }

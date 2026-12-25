@@ -509,25 +509,76 @@ pub fn schritt_normiert_je_zeile(
     if zeilenbreite == 0 || !master.len().is_multiple_of(zeilenbreite) {
         return schritt_normiert(master, summe, kennung, lr_nenner);
     }
-    let g_max = summe.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+    // Das Betragsmaximum verteilt (2026-12-24; dieselbe Zahl, vorher in einem
+    // Faden ueber alle Summen der Matrix).
+    let faeden = crate::linear::kerngrenze().max(1);
+    let g_max = if summe.len() < (1 << 18) || faeden < 2 {
+        summe.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+    } else {
+        let je = summe.len().div_ceil(faeden);
+        let teil: &[i64] = summe;
+        std::thread::scope(|bereich| {
+            let griffe: Vec<_> = teil.chunks(je).map(|c| bereich.spawn(move || c.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0))).collect();
+            griffe.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).max().unwrap_or(0)
+        })
+    };
+    schritt_normiert_je_zeile_bezug(master, summe, zeilenbreite, kennung, lr_nenner, g_max)
+}
+
+/// Wie [`schritt_normiert_je_zeile`], aber mit einem **von aussen
+/// gegebenen** Bezug `g_bezug` statt des Betragsmaximums dieser Matrix.
+///
+/// # ⚑ Wozu (Expertentraining, 2026-12-21)
+///
+/// Je Matrix normiert bewegt sich die Zeile mit dem groessten Gradienten
+/// **jeder** Matrix um `1/lr_nenner`, auch wenn der Gradient der ganzen
+/// Matrix verschwindend klein ist. Bei wenigen ausgewaehlten Experten,
+/// die der Router nur selten waehlt, ist das Rauschen in voller Groesse:
+/// gemessen (Pilot 3) leere Antworten und Kommaketten. Mit einem
+/// **gemeinsamen** Bezug ueber alle lernenden Matrizen bewegt sich nur
+/// die Matrix mit dem groessten Gradienten voll, alle anderen anteilig.
+///
+/// `g_bezug` muss mindestens das Betragsmaximum von `summe` sein, sonst
+/// waere der Schritt groesser als vorgesehen; das wird geprueft.
+pub fn schritt_normiert_je_zeile_bezug(
+    master: &mut [Master],
+    summe: &[i64],
+    zeilenbreite: usize,
+    kennung: Schrittkennung,
+    lr_nenner: i64,
+    g_bezug: u64,
+) -> Option<u64> {
+    assert_eq!(master.len(), summe.len(), "schritt_normiert_je_zeile_bezug: Laengen passen nicht");
+    assert!(lr_nenner > 0, "schritt_normiert_je_zeile_bezug: Lernraten-Nenner muss > 0 sein");
+    assert!(
+        zeilenbreite > 0 && master.len().is_multiple_of(zeilenbreite),
+        "schritt_normiert_je_zeile_bezug: Zeilenbreite passt nicht"
+    );
+    let g_max = g_bezug;
     if g_max == 0 {
+        assert!(summe.iter().all(|v| *v == 0), "schritt_normiert_je_zeile_bezug: Bezug kleiner als der Gradient");
         return None;
     }
     let teiler = (g_max as i128) * (lr_nenner as i128);
-    for (z, (mzeile, szeile)) in master
-        .chunks_mut(zeilenbreite)
-        .zip(summe.chunks(zeilenbreite))
-        .enumerate()
-    {
+    // ⚑ **Ueber die Zeilen verteilt** (2026-12-24): Jede Zeile ist fuer sich,
+    //   und der Wuerfel haengt nur am festen Index des Gewichts; wer welche
+    //   Zeile rechnet, aendert keine Zahl. Bis dahin lief diese Schleife auf
+    //   einem Faden, am kleinen Hybriden der groessere Teil von
+    //   `sammlung_anwenden`.
+    //   Die Zusicherung „Bezug nicht kleiner als der Gradient“ prueft jede
+    //   Zeile selbst (vorher vorab ueber alle Summen in einem Faden).
+    crate::backward::zeilen_verteilt(master, zeilenbreite, |z, mzeile| {
+        let ab = z * zeilenbreite;
+        let szeile = &summe[ab..ab + zeilenbreite];
+        assert!(szeile.iter().all(|v| v.unsigned_abs() <= g_max), "schritt_normiert_je_zeile_bezug: Bezug kleiner als der Gradient");
         let w_max = mzeile.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
         if w_max == 0 {
             // Eine Zeile aus lauter Nullen hat keine eigene Skala; sie
             // zu bewegen hiesse, eine zu erfinden. Dieselbe Ueberlegung
             // wie fuer die Matrix in `schritt_normiert`.
-            continue;
+            return;
         }
         let ziel = (w_max as i128) << FEIN_BITS;
-        let ab = z * zeilenbreite;
         for (i, (w, f)) in mzeile.iter_mut().zip(szeile.iter()).enumerate() {
             let index = kennung.index_versatz + (ab + i) as u64;
             let fein = ((*f as i128) * ziel / teiler) as i64;
@@ -536,7 +587,7 @@ pub fn schritt_normiert_je_zeile(
                 .saturating_add(stufen)
                 .clamp(Master::MIN as i64, Master::MAX as i64) as Master;
         }
-    }
+    });
     Some(g_max)
 }
 
@@ -944,6 +995,25 @@ mod zeilennormierung {
 #[cfg(test)]
 mod normierung {
     use super::*;
+
+    /// ⚑ Gemeinsamer Bezug: mit dem eigenen Maximum bitgleich zum
+    /// gewohnten Schritt, mit einem zehnfach groesseren Bezug bewegt
+    /// sich die Matrix weniger (Expertentraining).
+    #[test]
+    fn gemeinsamer_bezug_daempft_kleine_gradienten() {
+        let kn = Schrittkennung { ebene: 1, schritt: 3, index_versatz: 0 };
+        let start: Vec<Master> = (0..64).map(|i| (i * 7919 % 2000) - 1000).collect();
+        let summe: Vec<i64> = (0..64).map(|i| (i as i64 - 30) * 1_000_003).collect();
+        let g = summe.iter().map(|v| v.unsigned_abs()).max().unwrap();
+        let (mut a, mut b, mut c) = (start.clone(), start.clone(), start.clone());
+        let mut sa = summe.clone();
+        schritt_normiert_je_zeile(&mut a, &mut sa, 16, kn, 64);
+        schritt_normiert_je_zeile_bezug(&mut b, &summe, 16, kn, 64, g);
+        assert_eq!(a, b, "eigener Bezug: bitgleich");
+        schritt_normiert_je_zeile_bezug(&mut c, &summe, 16, kn, 64, g * 10);
+        let weg = |x: &[Master]| x.iter().zip(&start).map(|(p, q)| (*p as i64 - *q as i64).abs()).sum::<i64>();
+        assert!(weg(&c) * 5 < weg(&a), "zehnfacher Bezug bewegt deutlich weniger: {} gegen {}", weg(&c), weg(&a));
+    }
 
     /// ⚑ **Zwei Modelle, dieselbe Bewegung.**
     ///
@@ -1681,20 +1751,88 @@ mod tests {
 /// will, muss nachrechnen können, und nachrechnen heisst dasselbe
 /// herausbekommen.
 pub fn trainingsabdruck(matrizen: &[&[Master]]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
+    let mut r = Abdruckrechner::neu();
     for m in matrizen {
-        h.update((m.len() as u64).to_le_bytes());
-        for w in *m {
-            h.update(w.to_le_bytes());
+        r.matrix(m);
+    }
+    r.fertig()
+}
+
+/// **Der Abdruck Matrix fuer Matrix** (2026-12-24): derselbe Wert wie
+/// [`trainingsabdruck`] ueber dieselben Matrizen in derselben Reihenfolge, ohne
+/// dass alle zugleich im Speicher liegen muessen (etwa die Deltas eines
+/// Standes, die erst beim Hashen entstehen).
+///
+/// ⚑ **In Stuecken gefuettert, dieselben Bytes.** Bis dahin bekam der Hash
+/// jedes Gewicht einzeln (vier Byte je Aufruf); am kleinen Hybriden waren das
+/// zwei Abdruecke ueber je 0,86 Milliarden Gewichte je Schritt und der groesste
+/// Teil von `sammlung_anwenden`. SHA-256 ist ein Strom: Wie die Bytes in
+/// Aufrufe zerfallen, aendert den Wert nicht (Probe
+/// `stuecke_geben_denselben_abdruck`).
+pub struct Abdruckrechner {
+    h: sha2::Sha256,
+    puffer: Vec<u8>,
+}
+
+impl Abdruckrechner {
+    const STUECK: usize = 1 << 16;
+
+    pub fn neu() -> Self {
+        use sha2::Digest;
+        Self { h: sha2::Sha256::new(), puffer: Vec::with_capacity(4 * Self::STUECK) }
+    }
+
+    /// Die naechste Matrix: ihre Laenge, dann ihre Gewichte, wie bisher.
+    pub fn matrix(&mut self, m: &[Master]) {
+        use sha2::Digest;
+        self.h.update((m.len() as u64).to_le_bytes());
+        for stueck in m.chunks(Self::STUECK) {
+            self.puffer.clear();
+            for w in stueck {
+                self.puffer.extend_from_slice(&w.to_le_bytes());
+            }
+            self.h.update(&self.puffer);
         }
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+
+    pub fn fertig(self) -> String {
+        use sha2::Digest;
+        self.h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 #[cfg(test)]
 mod abdruck_tests {
     use super::*;
+
+    /// ⚑ **In Stuecken derselbe Abdruck wie Gewicht fuer Gewicht**
+    /// (2026-12-24): die alte Rechnung als Bezug, ueber Matrizen, die
+    /// kuerzer, gleich lang und laenger als ein Stueck sind.
+    #[test]
+    fn stuecke_geben_denselben_abdruck() {
+        use sha2::{Digest, Sha256};
+        let alt = |matrizen: &[&[Master]]| -> String {
+            let mut h = Sha256::new();
+            for m in matrizen {
+                h.update((m.len() as u64).to_le_bytes());
+                for w in *m {
+                    h.update(w.to_le_bytes());
+                }
+            }
+            h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let a: Vec<Master> = (0..7).map(|i| i * 3 - 9).collect();
+        let b: Vec<Master> = (0..(1 << 16)).map(|i| (i as Master).wrapping_mul(2_654_435_761u32 as Master)).collect();
+        let c: Vec<Master> = (0..(1 << 17) + 5).map(|i| (i as Master) ^ 0x5a5a_5a5a).collect();
+        let leer: Vec<Master> = Vec::new();
+        let alle: [&[Master]; 4] = [&a, &b, &leer, &c];
+        assert_eq!(trainingsabdruck(&alle), alt(&alle));
+        let mut r = Abdruckrechner::neu();
+        for m in alle {
+            r.matrix(m);
+        }
+        assert_eq!(r.fertig(), alt(&alle));
+    }
 
     #[test]
     fn derselbe_zustand_ergibt_denselben_abdruck() {

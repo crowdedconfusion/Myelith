@@ -65,7 +65,16 @@ impl Clone for Zustandsspeicher {
     /// ⛔️ **Mit dem Stand der Karte**, wo der Zustand dort liegt; der Klon
     /// selbst haelt nichts auf einer Karte.
     fn clone(&self) -> Self {
-        let mut zustaende = self.zustaende.clone();
+        // ⚑ Was auf einer Karte liegt, ist hier veraltet und wird gleich
+        //   ueberschrieben: dort ein leerer Zustand statt einer Kopie
+        //   (2026-12-25).
+        let auf_karte = self.auf_karte();
+        let mut zustaende: Vec<Zustand> = self
+            .zustaende
+            .iter()
+            .zip(&auf_karte)
+            .map(|(z, &dort)| if dort { Zustand::leer(z.schluessel_dim, z.wert_dim) } else { z.clone() })
+            .collect();
         let mut fenster = self.fenster.clone();
         for (p, teile) in self.karten.iter().enumerate() {
             for (kopf0, k) in teile {
@@ -86,9 +95,112 @@ impl Clone for Zustandsspeicher {
             karte_aus: self.karte_aus,
         }
     }
+
+    /// ⚑ **Zurueck auf einen Merkpunkt, in die vorhandenen Puffer**
+    /// (2026-12-25, `KVCache::zurueck_auf`): Liegt eine Ebene hier auf einer
+    /// Karte, geht der Stand der Quelle in deren Puffer
+    /// (`Zustandskarte::ueberschreiben`), die Adressen bleiben und mit ihnen
+    /// die aufgenommenen Ablaeufe des Stromwegs. Vorher galt `*self =
+    /// quelle.clone()`: alles kopiert, die Karten freigegeben und beim
+    /// naechsten Schritt neu belegt und hochgeladen. Passt etwas nicht
+    /// (andere Form, eine Karte scheitert), wie vorher.
+    fn clone_from(&mut self, quelle: &Self) {
+        let passt = self.plaetze == quelle.plaetze
+            && self.koepfe == quelle.koepfe
+            && self.zustaende.len() == quelle.zustaende.len()
+            && self.fenster.len() == quelle.fenster.len()
+            && quelle.karten.iter().all(Vec::is_empty)
+            && self
+                .zustaende
+                .iter()
+                .zip(&quelle.zustaende)
+                .all(|(a, b)| a.schluessel_dim == b.schluessel_dim && a.wert_dim == b.wert_dim);
+        if !passt {
+            *self = quelle.clone();
+            return;
+        }
+        for p in 0..self.fenster.len() {
+            let mut dort = vec![false; self.koepfe];
+            let mut gut = true;
+            for (kopf0, k) in &self.karten[p] {
+                let von = p * self.koepfe + kopf0;
+                if k.ueberschreiben(&quelle.zustaende[von..von + k.koepfe()], &quelle.fenster[p]).is_err() {
+                    gut = false;
+                    break;
+                }
+                dort[*kopf0..kopf0 + k.koepfe()].iter_mut().for_each(|a| *a = true);
+            }
+            if !gut {
+                // Die Karte gibt ihren Stand nicht ab, er wird ersetzt.
+                self.karten[p].clear();
+                dort.iter_mut().for_each(|a| *a = false);
+            }
+            for (kopf, &auf) in dort.iter().enumerate() {
+                if !auf {
+                    let i = p * self.koepfe + kopf;
+                    self.zustaende[i] = quelle.zustaende[i].clone();
+                }
+            }
+            self.fenster[p] = quelle.fenster[p].clone();
+        }
+        self.laenge = quelle.laenge;
+        self.ngramm = quelle.ngramm.clone();
+    }
 }
 
 impl Zustandsspeicher {
+    /// Je Kopf: liegt er auf einer Karte (dann ist die Kopie hier veraltet)?
+    fn auf_karte(&self) -> Vec<bool> {
+        let mut dort = vec![false; self.zustaende.len()];
+        for (p, teile) in self.karten.iter().enumerate() {
+            for (kopf0, k) in teile {
+                let von = p * self.koepfe + kopf0;
+                dort[von..von + k.koepfe()].iter_mut().for_each(|a| *a = true);
+            }
+        }
+        dort
+    }
+
+    /// ⚑ **Der Klon in einen vorhandenen Speicher** (2026-12-25, Merkpunkte):
+    /// dieselben Zahlen wie [`Clone::clone`], aber in die Puffer von `ziel`
+    /// (etwa ein verworfener Merkpunkt derselben Form), ohne neue
+    /// Speicherseiten; beim Stromweg kommen rund 127 MB je Merkpunkt von den
+    /// Karten. `false`: die Form passt nicht oder eine Karte gab nichts her;
+    /// dann ist `ziel` unbrauchbar und der Aufrufer klont neu.
+    pub fn kopie_in(&self, ziel: &mut Self) -> bool {
+        let passt = ziel.plaetze == self.plaetze
+            && ziel.koepfe == self.koepfe
+            && ziel.zustaende.len() == self.zustaende.len()
+            && ziel.fenster.len() == self.fenster.len()
+            && ziel.karten.iter().all(Vec::is_empty)
+            && ziel
+                .zustaende
+                .iter()
+                .zip(&self.zustaende)
+                .all(|(a, b)| a.schluessel_dim == b.schluessel_dim && a.wert_dim == b.wert_dim);
+        if !passt {
+            return false;
+        }
+        for ((z, q), dort) in ziel.zustaende.iter_mut().zip(&self.zustaende).zip(self.auf_karte()) {
+            if !dort {
+                *z = q.clone();
+            }
+        }
+        ziel.fenster = self.fenster.clone();
+        for (p, teile) in self.karten.iter().enumerate() {
+            for (kopf0, k) in teile {
+                let von = p * self.koepfe + kopf0;
+                if k.herunter(&mut ziel.zustaende[von..von + k.koepfe()]).and_then(|_| k.fenster_lesen(&mut ziel.fenster[p])).is_err() {
+                    return false;
+                }
+            }
+        }
+        ziel.laenge = self.laenge;
+        ziel.ngramm = self.ngramm.clone();
+        ziel.karte_aus = self.karte_aus;
+        true
+    }
+
     /// **Legt den Speicher an**, nach der Ebenenliste.
     ///
     /// `rekurrent[i]` sagt, ob Ebene `i` rekurrent mischt.

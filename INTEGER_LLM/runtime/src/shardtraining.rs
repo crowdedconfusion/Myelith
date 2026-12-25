@@ -71,12 +71,12 @@
 
 use integer_llm_kernels::optimierer::{
     ausserhalb_der_form, delta, sammle, sammle_roh, schritt, schritt_aus_summe,
-    schritt_normiert_je_zeile,
+    schritt_normiert_je_zeile, schritt_normiert_je_zeile_bezug,
     trainingsabdruck, Master, Schrittkennung, MASTER_FRAC,
 };
 use integer_llm_kernels::backward::silu_grad_aus_lut;
 use integer_llm_kernels::trainingsschritt::{
-    gewicht_aus_master, gewicht_aus_master_als, gradienten_der_ebene_aus_gradient, vierbit_aus_master, vorwaerts_der_ebene,
+    gewicht_aus_master, gewicht_aus_master_als, gradienten_der_ebene_aus_gradient, vierbit_aus_master,
     Ebenenspur, Gewichtsform,
     Ebenentabellen,
 };
@@ -134,6 +134,18 @@ pub struct Shardgewichte {
     anfang: Vec<Ebenenstand>,
     von: usize,
     bis: usize,
+    /// ⚑ **Nur diese Experten bekommen Master** (Expertentraining,
+    /// 2026-12-21), je Ebene des Bereichs; `None` = alle. Die uebrigen
+    /// rechnen vorwaerts und rueckwaerts aus dem Original (dieselben Zahlen
+    /// wie ein unveraenderter Master), sammeln keine Summen und belegen
+    /// keinen Speicher fuer Master. So passen mittlere Ebenen in den Speicher.
+    nur_experten: Vec<Option<std::collections::BTreeSet<u16>>>,
+    /// ⚑ **Die umgerechneten Gewichte der festen Experten** (2026-12-22), je
+    /// Ebene des Bereichs: Experten ausserhalb von `nur_experten` aendern
+    /// sich nie, ihre Umrechnung aus dem Original wird deshalb einmal je Lauf
+    /// gemacht statt in jedem Aufruf (vorher rund 13 s je Vorwaertslauf und
+    /// je Messgruppe am 35B). Dieselbe Umrechnung, also dieselben Zahlen.
+    feste_halden: Vec<Expertenhalde>,
 }
 
 /// **Wie aus einem Master das Gewicht der Rechnung wird**, je Matrix.
@@ -274,7 +286,7 @@ type QuantisierterExperte = (Vec<i8>, Vec<u8>, Vec<i8>, Vec<u8>, Vec<i8>, Vec<u8
 /// Master nicht aendern, ist das Ergebnis dasselbe; der Aufrufer legt die
 /// Halde deshalb genau dort an, wo sie sich nicht aendern, und wirft sie vor
 /// der naechsten Fortschreibung weg.
-pub(crate) type Expertenhalde = std::collections::BTreeMap<u16, QuantisierterExperte>;
+pub(crate) type Expertenhalde = std::collections::BTreeMap<u16, std::sync::Arc<QuantisierterExperte>>;
 
 /// **Fuellt die Halde fuer viele Experten auf mehreren Faeden** (2026-12-18):
 /// je Experte dieselbe Umrechnung wie [`experte_aus_halde`]; die Experten
@@ -297,15 +309,22 @@ fn halde_fuellen(
     let faeden = integer_llm_kernels::linear::kerngrenze();
     let fertig = integer_llm_kernels::fadenpool::verteilen(fehlend.len(), faeden, |i| {
         let nr = fehlend[i];
-        let mm = &experten[&nr];
         let ex = &moe.experts[nr as usize];
+        let ersatz;
+        let mm = match experten.get(&nr) {
+            Some(mm) => mm,
+            None => {
+                ersatz = original_master(ex);
+                &ersatz
+            }
+        };
         let (gw, gs) = gewicht_wie_quelle(&ex.gate_proj, &mm[0], hs, form.fuer(&ex.gate_proj));
         let (uw, us) = gewicht_wie_quelle(&ex.up_proj, &mm[1], hs, form.fuer(&ex.up_proj));
         let (dw, ds) = gewicht_wie_quelle(&ex.down_proj, &mm[2], is, form.fuer(&ex.down_proj));
         (gw, gs, uw, us, dw, ds)
     });
     for (nr, q) in fehlend.into_iter().zip(fertig) {
-        halde.insert(nr, q);
+        halde.insert(nr, std::sync::Arc::new(q));
     }
 }
 
@@ -314,19 +333,34 @@ fn halde_fuellen(
 fn experte_aus_halde<'h>(
     halde: &'h mut Expertenhalde,
     nr: u16,
-    mm: &[Vec<Master>; 3],
+    mm: Option<&[Vec<Master>; 3]>,
     moe: &crate::model::MoeLayer,
     hs: usize,
     is: usize,
     form: Formregel,
 ) -> &'h QuantisierterExperte {
-    halde.entry(nr).or_insert_with(|| {
+    let eintrag: &'h std::sync::Arc<QuantisierterExperte> = halde.entry(nr).or_insert_with(|| {
         let ex = &moe.experts[nr as usize];
+        let ersatz;
+        let mm = match mm {
+            Some(mm) => mm,
+            None => {
+                ersatz = original_master(ex);
+                &ersatz
+            }
+        };
         let (gw, gs) = gewicht_wie_quelle(&ex.gate_proj, &mm[0], hs, form.fuer(&ex.gate_proj));
         let (uw, us) = gewicht_wie_quelle(&ex.up_proj, &mm[1], hs, form.fuer(&ex.up_proj));
         let (dw, ds) = gewicht_wie_quelle(&ex.down_proj, &mm[2], is, form.fuer(&ex.down_proj));
-        (gw, gs, uw, us, dw, ds)
-    })
+        std::sync::Arc::new((gw, gs, uw, us, dw, ds))
+    });
+    eintrag
+}
+
+/// Der Master eines Experten, wie er aus dem Original entstuende; fuer
+/// Experten ohne eigenen Master (siehe `Shardgewichte::nur_experten`).
+fn original_master(ex: &crate::model::DenseMlp) -> [Vec<Master>; 3] {
+    [master_aus_gewicht(&ex.gate_proj), master_aus_gewicht(&ex.up_proj), master_aus_gewicht(&ex.down_proj)]
 }
 
 pub enum Ebenenstand {
@@ -348,6 +382,18 @@ pub enum Ebenenstand {
         /// durchlaufen, wenn der Abdruck entsteht; eine Hashtabelle gäbe
         /// dabei eine Reihenfolge, die an Adressen hängt.
         experten: std::collections::BTreeMap<u16, [Vec<Master>; 3]>,
+    },
+    /// ⚑ **Eine Zustandsschicht mit dichtem Block** (2026-12-24, die kleinen
+    /// Hybriden wie `parrot-2b`): der Mischer wie in einer Gemischebene
+    /// (immer [`Mischerstand::Zustand`]), der Block wie in einer dichten.
+    /// Gate, Up und Down tragen die Kennungen `Dicht(4)` bis `Dicht(6)` wie
+    /// im dichten Block, damit `NurMlp` und `NurAbwaerts` dieselben Matrizen
+    /// meinen.
+    ZustandDicht {
+        /// Die Zustandsschicht.
+        mischer: Mischerstand,
+        /// Gate, Up, Down.
+        mlp: Box<[Vec<Master>; 3]>,
     },
 }
 
@@ -492,9 +538,96 @@ pub struct Sammlung {
     /// viel: ein Schritt, Haltemenge +529 %, waehrend q, k und v allein sie
     /// senkten.
     nenner_mischer: Option<i64>,
+    /// ⚑ **Nur ausgewaehlte Experten** (Expertentraining, ESFT, 2026-12-20):
+    /// je Ebene im Shard die Nummern der Experten, die lernen duerfen. Ist es
+    /// gesetzt, bewegt ein Schritt **nur** diese Experten; Router, geteilter
+    /// Experte, Mischer und alle uebrigen Experten bleiben, wie sie sind.
+    experten_filter: Option<std::collections::BTreeMap<usize, std::collections::BTreeSet<u16>>>,
+    /// ⚑ **Gemeinsamer Bezug** (Expertentraining, 2026-12-21): normiert
+    /// alle lernenden Matrizen gegen **ein** Betragsmaximum des Gradienten
+    /// statt je Matrix; siehe `schritt_normiert_je_zeile_bezug`.
+    gemeinsamer_bezug: bool,
+    /// ⚑ **Verlust nur auf der Antwort** (Expertentraining, 2026-12-21):
+    /// je Folge des Aufrufs die erste Position, deren Token zum Verlust
+    /// zaehlt. Davor bekommt der Kopf keinen Gradienten (Systemauftrag und
+    /// Frage tragen dann nichts bei). 📌 **Leer heisst: alle Positionen**
+    /// wie bisher. Nur Stufe V2 (`vierstrom_ebenen_lernen`) liest es.
+    verlust_ab: Vec<usize>,
+    /// ⚑ **Gewicht der Entscheidungstoken** (Expertentraining, Pilot 9,
+    /// 2026-12-22): je Folge des Aufrufs die Tokenbereiche `[a, b)` des Kerns
+    /// (aus dem Lernziel der Mappe) und ein ganzzahliges Gewicht. Sagt eine
+    /// Position ein Kerntoken voraus, geht ihr Gradient am Kopf mal Gewicht
+    /// in den Rueckweg (wie ein Verlustgewicht; der Rueckweg ist linear in
+    /// ihm). 📌 Gemessen an Pilot 8: Die Entscheidungstoken sind rund 5 %
+    /// der Antworttoken und gingen im mittleren Verlust unter. Gewicht 1 oder
+    /// leer heisst: wie bisher. Nur Stufe V2 liest es.
+    kern_spannen: Vec<Vec<(usize, usize)>>,
+    kern_gewicht: i32,
+    /// ⚑ **Ein zweites Gewicht fuer die Anfangsbereiche** (2026-12-23): Die
+    /// Haltung einer Antwort (Ja oder Nein am Anfang) brauchte ein anderes
+    /// Gewicht als die Namen. Mit einem Gewicht fuer alle lernte entweder
+    /// der Anfang zu langsam (8: Rang 1 kaum bewegt) oder die Namen
+    /// verrutschten (Anfang allein mit 32). Je Folge die Bereiche, die mit
+    /// `kern_gewicht_anfang` zaehlen; leer heisst: wie bisher.
+    kern_anfang: Vec<Vec<(usize, usize)>>,
+    kern_gewicht_anfang: i32,
 }
 
 impl Sammlung {
+    /// Je Folge des naechsten Aufrufs die Kernbereiche und ihr Gewicht (siehe
+    /// Feld); Gewicht 1 oder leer heisst ungewichtet.
+    pub fn kern_setzen(&mut self, spannen: Vec<Vec<(usize, usize)>>, gewicht: i32) {
+        self.kern_spannen = spannen;
+        self.kern_gewicht = gewicht;
+    }
+
+    /// Je Folge die Anfangsbereiche und ihr eigenes Gewicht (siehe Feld).
+    pub fn kern_anfang_setzen(&mut self, spannen: Vec<Vec<(usize, usize)>>, gewicht: i32) {
+        self.kern_anfang = spannen;
+        self.kern_gewicht_anfang = gewicht;
+    }
+
+    /// Das Gewicht der Position, die in Folge `f` das Token `ziel` voraussagt:
+    /// das Anfangsgewicht in einem Anfangsbereich, sonst das Kerngewicht in
+    /// einem Kernbereich, sonst 1.
+    pub fn kerngewicht(&self, f: usize, ziel: usize) -> i32 {
+        let in_bereich = |b: &Vec<Vec<(usize, usize)>>| b.get(f).is_some_and(|sp| sp.iter().any(|&(a, e)| a <= ziel && ziel < e));
+        if self.kern_gewicht_anfang > 1 && in_bereich(&self.kern_anfang) {
+            return self.kern_gewicht_anfang;
+        }
+        if self.kern_gewicht > 1 && in_bereich(&self.kern_spannen) { self.kern_gewicht } else { 1 }
+    }
+
+    /// Je Folge des naechsten Aufrufs die erste Position, deren Token zum
+    /// Verlust zaehlt (siehe Feld); leer heisst alle.
+    pub fn verlust_ab_setzen(&mut self, ab: Vec<usize>) {
+        self.verlust_ab = ab;
+    }
+
+    /// Die erste zaehlende Position der Folge `f` (0 = alle).
+    pub fn verlust_ab(&self, f: usize) -> usize {
+        self.verlust_ab.get(f).copied().unwrap_or(0)
+    }
+
+    /// Ein Bezug fuer alle lernenden Matrizen (siehe Feld).
+    pub fn gemeinsamer_bezug_setzen(&mut self, an: bool) {
+        self.gemeinsamer_bezug = an;
+    }
+
+    /// Beschraenkt die Schritte auf diese Experten (je Ebene im Shard).
+    pub fn experten_filter_setzen(&mut self, filter: std::collections::BTreeMap<usize, std::collections::BTreeSet<u16>>) {
+        self.experten_filter = Some(filter);
+    }
+
+    /// Ob eine Matrix der Ebene `i` (im Shard) nach dem Expertenfilter lernen darf.
+    pub fn experte_erlaubt(&self, i: usize, k: Matrixkennung) -> bool {
+        match (&self.experten_filter, k) {
+            (None, _) => true,
+            (Some(f), Matrixkennung::Experte(e, _)) => f.get(&i).is_some_and(|m| m.contains(&e)),
+            (Some(_), _) => false,
+        }
+    }
+
     pub fn neu() -> Self {
         Self::default()
     }
@@ -710,9 +843,18 @@ impl Sammlung {
         if !self.normiert || self.summen.contains_key(&(i, k)) {
             return self.addiere_i64(i, k, versatz, &grad, nenner);
         }
-        for g in grad.iter_mut() {
-            *g = 0i64.saturating_sub(*g);
-        }
+        // Verteilt negiert (2026-12-24; in einem Faden rund 30 ms je Block).
+        let faeden = integer_llm_kernels::linear::kerngrenze().max(1);
+        let je = grad.len().div_ceil(faeden).max(1 << 16);
+        std::thread::scope(|bereich| {
+            for stueck in grad.chunks_mut(je) {
+                bereich.spawn(move || {
+                    for g in stueck.iter_mut() {
+                        *g = 0i64.saturating_sub(*g);
+                    }
+                });
+            }
+        });
         self.summen.insert((i, k), (versatz, grad));
     }
 
@@ -794,6 +936,7 @@ impl Clone for Ebenenstand {
                 geteilt: geteilt.clone(),
                 experten: experten.clone(),
             },
+            Self::ZustandDicht { mischer, mlp } => Self::ZustandDicht { mischer: mischer.clone(), mlp: mlp.clone() },
         }
     }
 }
@@ -819,6 +962,8 @@ impl Ebenenstand {
             (Self::Gemisch { experten, .. }, Matrixkennung::Experte(nr, n)) => {
                 experten.get_mut(&nr).and_then(|drei| drei.get_mut(n as usize))
             }
+            (Self::ZustandDicht { mischer: Mischerstand::Zustand(z), .. }, Matrixkennung::Zustand(n)) => z.get_mut(n as usize),
+            (Self::ZustandDicht { mlp, .. }, Matrixkennung::Dicht(n @ 4..=6)) => mlp.get_mut(n as usize - 4),
             _ => None,
         }
     }
@@ -848,6 +993,10 @@ impl Ebenenstand {
                 }
                 aus
             }
+            // Erst der Mischer, dann der Block, wie bei jeder Ebene.
+            Self::ZustandDicht { mischer, mlp } => {
+                mischer.matrizen().iter().chain(mlp.iter()).map(|v| v.as_slice()).collect()
+            }
         }
     }
 
@@ -871,6 +1020,7 @@ impl Ebenenstand {
                 }
                 aus
             }
+            Self::ZustandDicht { mischer, mlp } => mischer.matrizen_mut().iter_mut().chain(mlp.iter_mut()).collect(),
         }
     }
 
@@ -895,7 +1045,7 @@ impl Ebenenstand {
     /// und eine Null saehe aus wie „kein Experte beruehrt".
     pub fn beruehrte_experten(&self) -> Option<usize> {
         match self {
-            Self::Dicht { .. } => None,
+            Self::Dicht { .. } | Self::ZustandDicht { .. } => None,
             Self::Gemisch { experten, .. } => Some(experten.len()),
         }
     }
@@ -910,7 +1060,7 @@ impl Ebenenstand {
     /// dichten Ebene.
     pub fn expertennummern(&self) -> Vec<u16> {
         match self {
-            Self::Dicht(_) => Vec::new(),
+            Self::Dicht(_) | Self::ZustandDicht { .. } => Vec::new(),
             Self::Gemisch { experten, .. } => experten.keys().copied().collect(),
         }
     }
@@ -923,8 +1073,8 @@ impl Ebenenstand {
     /// Laenge null, und das faellt erst im naechsten Schritt auf.
     pub fn experten_setzen(&mut self, nummern: &[u16]) -> Result<(), String> {
         match self {
-            Self::Dicht(_) if nummern.is_empty() => Ok(()),
-            Self::Dicht(_) => Err("eine dichte Ebene hat keine Experten, der Stand nennt welche".into()),
+            Self::Dicht(_) | Self::ZustandDicht { .. } if nummern.is_empty() => Ok(()),
+            Self::Dicht(_) | Self::ZustandDicht { .. } => Err("eine dichte Ebene hat keine Experten, der Stand nennt welche".into()),
             Self::Gemisch { experten, .. } => {
                 experten.retain(|nr, _| nummern.contains(nr));
                 for nr in nummern {
@@ -937,6 +1087,18 @@ impl Ebenenstand {
 }
 
 impl Shardgewichte {
+    /// Beschraenkt die Master auf diese Experten, je Ebene des Bereichs
+    /// (lokal ab `von`); eine Ebene ohne Eintrag bekommt keinen Experten-Master.
+    pub fn nur_experten_setzen(&mut self, filter: &std::collections::BTreeMap<usize, std::collections::BTreeSet<u16>>) {
+        self.nur_experten = (0..self.master.len()).map(|i| Some(filter.get(&i).cloned().unwrap_or_default())).collect();
+        self.feste_halden.clear();
+    }
+
+    /// Die erlaubten Experten der Ebene `i` (lokal), `None` = alle.
+    pub(crate) fn nur(&self, i: usize) -> Option<std::collections::BTreeSet<u16>> {
+        self.nur_experten.get(i).cloned().flatten()
+    }
+
     /// Die Form, mit der dieser Bereich trainiert.
     pub fn form(&self) -> Gewichtsform {
         match self.form {
@@ -978,14 +1140,10 @@ impl Shardgewichte {
         let bereich: Vec<&crate::model::TransformerLayer> = m.layers.iter().take(bis).skip(von).collect();
         // ⚑ **Zustandsebenen traegt der Gemischweg seit dem 2026-10-02**
         //   (T5): vorwaerts ueber denselben Rumpf wie die Inferenz, rueckwaerts
-        //   ueber `zustandstraining`. Mit einem dichten Block gibt es noch
-        //   kein Modell und deshalb noch keinen Weg.
-        if let Some(e) = bereich
-            .iter()
-            .find(|e| matches!(e.mischer, crate::model::Mischer::Zustand(_)) && matches!(e.ffn, Feedforward::Dense(_)))
-        {
-            return Err(Shardfehler::ZustandsschichtNichtGetragen { ebene: e.layer_idx });
-        }
+        //   ueber `zustandstraining`. **Mit dichtem Block seit dem 2026-12-24**
+        //   ([`Ebenenstand::ZustandDicht`]): Hier stand die Abweisung mit dem
+        //   Vermerk, solche Modelle gebe es nicht; die kleinen Hybriden
+        //   (`parrot-2b` und ein 27B derselben Bauart) sind solche.
         // ⚑ **Fund 508 geschlossen (2026-10-02):** Tor am Ausgang der
         //   Achtsamkeit und Teildrehung rechnet der Trainingspfad selbst,
         //   vorwaerts Wert fuer Wert wie die Inferenz (das Tor ueber dieselbe
@@ -1038,9 +1196,26 @@ impl Shardgewichte {
         let mut master = Vec::with_capacity(bis - von);
         for ebene in m.layers.iter().take(bis).skip(von) {
             master.push(match &ebene.ffn {
-                Feedforward::Dense(_) => Ebenenstand::Dicht(Box::new(
-                    master_der_ebene(ebene).expect("dichte Ebene hat sieben Matrizen"),
-                )),
+                Feedforward::Dense(mlp) => match &ebene.mischer {
+                    crate::model::Mischer::Zustand(zs) => Ebenenstand::ZustandDicht {
+                        mischer: Mischerstand::Zustand(Box::new([
+                            master_aus_gewicht(&zs.in_proj_qkv),
+                            master_aus_gewicht(&zs.in_proj_z),
+                            master_aus_gewicht(&zs.in_proj_b),
+                            master_aus_gewicht(&zs.in_proj_a),
+                            master_aus_gewicht(&zs.out_proj),
+                            master_aus_gewicht(&zs.conv1d),
+                        ])),
+                        mlp: Box::new([
+                            master_aus_gewicht(&mlp.gate_proj),
+                            master_aus_gewicht(&mlp.up_proj),
+                            master_aus_gewicht(&mlp.down_proj),
+                        ]),
+                    },
+                    crate::model::Mischer::Achtsamkeit(_) => Ebenenstand::Dicht(Box::new(
+                        master_der_ebene(ebene).expect("dichte Ebene hat sieben Matrizen"),
+                    )),
+                },
                 // ⚑ **Die Experten bleiben leer**, siehe [`Ebenenstand`]:
                 // Sie kommen dazu, wenn der Router sie wählt.
                 Feedforward::Moe(moe) => Ebenenstand::Gemisch {
@@ -1087,7 +1262,7 @@ impl Shardgewichte {
         // geprueft. Die Schranke bleibt als Fehlerart bestehen, denn
         // sie ist der Ort, an dem die naechste solche Luecke gemeldet
         // wird.
-        Ok(Self { anfang: master.clone(), master, von, bis, form })
+        Ok(Self { anfang: master.clone(), master, von, bis, form, nur_experten: Vec::new(), feste_halden: Vec::new() })
     }
 
     /// Eine Kopie des Standes, für Messungen, die nichts verändern
@@ -1103,6 +1278,8 @@ impl Shardgewichte {
             von: self.von,
             bis: self.bis,
             form: self.form,
+            nur_experten: self.nur_experten.clone(),
+            feste_halden: self.feste_halden.clone(),
         }
     }
 
@@ -1140,6 +1317,75 @@ impl Shardgewichte {
     /// steht dann in der einen Liste und in der anderen nicht, und die
     /// Abdrücke gehen auseinander. Das ist richtig so: Verschiedene
     /// Experten heisst verschiedene Arbeit.
+    /// Der Abdruck von [`Self::deltas`] und die Zahl der bewegten Gewichte,
+    /// Matrix fuer Matrix gerechnet (2026-12-24): dieselben Werte wie
+    /// `trainingsabdruck(&deltas())`, ohne alle Deltas zugleich anzulegen.
+    pub fn delta_abdruck(&self) -> (String, usize) {
+        let mut r = integer_llm_kernels::optimierer::Abdruckrechner::neu();
+        let mut bewegte = 0usize;
+        let leer: Vec<Master> = Vec::new();
+        for (a, b) in self.anfang.iter().zip(self.master.iter()) {
+            let av = a.matrizen();
+            for (i, y) in b.matrizen().into_iter().enumerate() {
+                let x = av.get(i).copied().unwrap_or(&leer);
+                let d = if x.len() == y.len() { delta(x, y) } else { y.to_vec() };
+                bewegte += d.iter().filter(|v| **v != 0).count();
+                r.matrix(&d);
+            }
+        }
+        (r.fertig(), bewegte)
+    }
+
+    /// Wie viele Master sich bewegt haben, gezaehlt wie in
+    /// [`Self::delta_abdruck`], ohne Abdruck und verteilt auf die Kerne der
+    /// CPU (2026-12-24).
+    pub fn bewegte_gewichte(&self) -> usize {
+        let leer: Vec<Master> = Vec::new();
+        const STUECK: usize = 1 << 20;
+        let mut stuecke: Vec<(&[Master], &[Master])> = Vec::new();
+        for (a, b) in self.anfang.iter().zip(self.master.iter()) {
+            let av = a.matrizen();
+            for (i, y) in b.matrizen().into_iter().enumerate() {
+                let x: &[Master] = av.get(i).copied().unwrap_or(&leer);
+                let y: &[Master] = y;
+                if x.len() == y.len() {
+                    stuecke.extend(x.chunks(STUECK).zip(y.chunks(STUECK)));
+                } else {
+                    stuecke.extend(y.chunks(STUECK).map(|c| (&[][..], c)));
+                }
+            }
+        }
+        let faeden = integer_llm_kernels::linear::kerngrenze().clamp(1, stuecke.len().max(1));
+        let zaehle = |(x, y): &(&[Master], &[Master])| -> usize {
+            if x.is_empty() {
+                y.iter().filter(|v| **v != 0).count()
+            } else {
+                x.iter().zip(y.iter()).filter(|(a, b)| a != b).count()
+            }
+        };
+        std::thread::scope(|bereich| {
+            let griffe: Vec<_> = (0..faeden)
+                .map(|t| {
+                    let (stuecke, zaehle) = (&stuecke, &zaehle);
+                    bereich.spawn(move || stuecke.iter().skip(t).step_by(faeden).map(zaehle).sum::<usize>())
+                })
+                .collect();
+            griffe.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).sum()
+        })
+    }
+
+    /// Der Abdruck ueber alle Master in kanonischer Reihenfolge, derselbe
+    /// Wert wie `Sammelergebnis::abdruck` nach dem Anwenden (2026-12-24).
+    pub fn abdruck(&self) -> String {
+        let mut r = integer_llm_kernels::optimierer::Abdruckrechner::neu();
+        for e in &self.master {
+            for mm in e.matrizen() {
+                r.matrix(mm);
+            }
+        }
+        r.fertig()
+    }
+
     pub fn deltas(&self) -> Vec<Vec<Master>> {
         self.anfang
             .iter()
@@ -1214,7 +1460,7 @@ impl Shardgewichte {
             let ebene = self.von + i;
             let vorher: Vec<Vec<Master>> = match (self.anfang.get(i), jetzt) {
                 // Dichte Ebene: die Listen sind gleich lang.
-                (Some(a), Ebenenstand::Dicht(_)) => {
+                (Some(a), Ebenenstand::Dicht(_) | Ebenenstand::ZustandDicht { .. }) => {
                     a.matrizen().iter().map(|s| s.to_vec()).collect()
                 }
                 (Some(Ebenenstand::Gemisch { mischer, router, geteilt, .. }),
@@ -1312,6 +1558,9 @@ pub struct Gemischebenenspur {
     pub norm_mitte_spur: Vec<integer_llm_kernels::rmsnorm::Rmsnormspur>,
     /// Was das Gemisch je Position getan hat.
     pub gemisch: Vec<Gemischteil>,
+    /// Bei einer Zustandsschicht mit dichtem Block statt `gemisch`: die
+    /// Zwischenwerte des Blocks je Position.
+    pub dicht: Vec<integer_llm_kernels::mlp::Mlpspur>,
     /// Der Ausgang der Ebene je Position.
     pub y: Vec<Vec<i16>>,
 }
@@ -1528,33 +1777,47 @@ pub fn vorwaerts(
     v: &Shardvorgaben,
     hidden: &[Vec<i16>],
 ) -> Result<Shardmitschnitt, Shardfehler> {
+    Ok(vorwaerts_gruppe(m, g, v, &[hidden])?.pop().expect("eine Folge"))
+}
+
+/// **Der Vorwaertslauf eines Bereichs fuer eine Gruppe von Folgen**
+/// (2026-12-24): je Ebene die Gewichte einmal aus den Mastern, dichte Ebenen
+/// ueber `trainingsschritt::vorwaerts_der_ebene_gruppe`, Zustandsebenen mit
+/// dichtem Block ueber [`zustand_dicht_vorwaerts_gruppe`] (der Block jeweils
+/// fuer alle Positionen aller Folgen auf einmal, auf der Karte, wenn das
+/// Training sie eingeschaltet hat), Gemischebenen Folge fuer Folge. Je Folge
+/// derselbe Mitschnitt wie Folge fuer Folge; [`vorwaerts`] ist die Gruppe aus
+/// einer Folge.
+pub fn vorwaerts_gruppe(
+    m: &IntegerModel,
+    g: &mut Shardgewichte,
+    v: &Shardvorgaben,
+    hidden: &[&[Vec<i16>]],
+) -> Result<Vec<Shardmitschnitt>, Shardfehler> {
+    use integer_llm_kernels::trainingsschritt::vorwaerts_der_ebene_gruppe;
     let form = g.form;
     if v.von >= v.bis || v.bis > m.num_layers || g.von != v.von || g.bis != v.bis {
-        return Err(Shardfehler::BereichUngueltig {
-            von: v.von,
-            bis: v.bis,
-            ebenen: m.num_layers,
-        });
+        return Err(Shardfehler::BereichUngueltig { von: v.von, bis: v.bis, ebenen: m.num_layers });
     }
     let grad_lut = silu_grad_aus_lut(&m.silu_lut);
-    let mut mitschnitt = Shardmitschnitt {
-        eingaenge: Vec::with_capacity(v.bis - v.von),
-        spuren: Vec::with_capacity(v.bis - v.von),
-        ausgang: Vec::new(),
-    };
-    let mut strom: Vec<Vec<i16>> = hidden.to_vec();
+    let tab = Ebenentabellen { cos: &m.cos_lut, sin: &m.sin_lut, exp: &m.exp_lut, rsqrt: &m.rsqrt_lut, silu: &m.silu_lut, silu_grad: &grad_lut };
+    let mut mitschnitte: Vec<Shardmitschnitt> = hidden
+        .iter()
+        .map(|_| Shardmitschnitt { eingaenge: Vec::with_capacity(v.bis - v.von), spuren: Vec::with_capacity(v.bis - v.von), ausgang: Vec::new() })
+        .collect();
+    let mut stroeme: Vec<Vec<Vec<i16>>> = hidden.iter().map(|h| h.to_vec()).collect();
 
     for (i, e) in (v.von..v.bis).enumerate() {
         let ebene = &m.layers[e];
-        let tab = Ebenentabellen {
-            cos: &m.cos_lut,
-            sin: &m.sin_lut,
-            exp: &m.exp_lut,
-            rsqrt: &m.rsqrt_lut,
-            silu: &m.silu_lut,
-            silu_grad: &grad_lut,
-        };
-        let spur = match &ebene.ffn {
+        let spuren: Vec<Ebenenmitschnitt> = match &ebene.ffn {
+            // ⚑ Eine Zustandsschicht mit dichtem Block (2026-12-24).
+            Feedforward::Dense(mlp) if matches!(g.master[i], Ebenenstand::ZustandDicht { .. }) => {
+                let refs: Vec<&[Vec<i16>]> = stroeme.iter().map(Vec::as_slice).collect();
+                zustand_dicht_vorwaerts_gruppe(m, ebene, mlp, &g.master[i], e, v, &refs, tab, form)?
+                    .into_iter()
+                    .map(|s| Ebenenmitschnitt::Gemisch(Box::new(s)))
+                    .collect()
+            }
             Feedforward::Dense(mlp) => {
                 let is = mlp.gate_proj.shape[0];
                 let breiten = breiten_der_ebene(m, is);
@@ -1566,30 +1829,215 @@ pub fn vorwaerts(
                     .map(|n| gewicht_aus_master_als(&master[n], breiten[n], MASTER_FRAC, f))
                     .collect();
                 let gew = gewichte_der_ebene(&umgerechnet, ebene);
-                let vg = vorgaben_der_ebene(
-                    m, &ebene.scales, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, f,
-                );
-                Ebenenmitschnitt::Dicht(Box::new(vorwaerts_der_ebene(
-                    gew,
-                    &strom,
-                    vorspannungen_der_ebene(ebene),
-                    tab,
-                    vg,
-                )))
+                let vg = vorgaben_der_ebene(m, &ebene.scales, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, f);
+                let refs: Vec<&[Vec<i16>]> = stroeme.iter().map(Vec::as_slice).collect();
+                let uhr_d = std::time::Instant::now();
+                let r: Vec<_> = vorwaerts_der_ebene_gruppe(gew, &refs, vorspannungen_der_ebene(ebene), tab, vg)
+                    .into_iter()
+                    .map(|s| Ebenenmitschnitt::Dicht(Box::new(s)))
+                    .collect();
+                if std::env::var_os("MYL_V2_ZEIT").is_some() {
+                    eprintln!("[V2 Zeit] vorwaerts dichte Ebene {e}: {} ms", uhr_d.elapsed().as_millis());
+                }
+                r
             }
-            Feedforward::Moe(moe) => Ebenenmitschnitt::Gemisch(Box::new(
-                gemisch_vorwaerts(m, ebene, moe, &mut g.master[i], e, v, &strom, tab, form)?,
-            )),
+            Feedforward::Moe(moe) => {
+                // ⚑ Nur die Experten der Karte bekommen Master (2026-12-24,
+                //   `ebenen_training`); die uebrigen rechnen aus dem Original.
+                let nur = g.nur(i);
+                let mut aus = Vec::with_capacity(stroeme.len());
+                for strom in &stroeme {
+                    aus.push(Ebenenmitschnitt::Gemisch(Box::new(gemisch_vorwaerts(m, ebene, moe, &mut g.master[i], e, v, strom, tab, form, nur.as_ref())?)));
+                }
+                aus
+            }
         };
-        let y = match &spur {
-            Ebenenmitschnitt::Dicht(s) => s.y.clone(),
-            Ebenenmitschnitt::Gemisch(s) => s.y.clone(),
-        };
-        mitschnitt.eingaenge.push(std::mem::replace(&mut strom, y));
-        mitschnitt.spuren.push(spur);
+        for ((ms, strom), spur) in mitschnitte.iter_mut().zip(stroeme.iter_mut()).zip(spuren) {
+            let y = match &spur {
+                Ebenenmitschnitt::Dicht(s) => s.y.clone(),
+                Ebenenmitschnitt::Gemisch(s) => s.y.clone(),
+            };
+            ms.eingaenge.push(std::mem::replace(strom, y));
+            ms.spuren.push(spur);
+        }
     }
-    mitschnitt.ausgang = strom;
-    Ok(mitschnitt)
+    for (ms, strom) in mitschnitte.iter_mut().zip(stroeme) {
+        ms.ausgang = strom;
+    }
+    Ok(mitschnitte)
+}
+
+/// Der Vorwaertslauf einer **Zustandsschicht mit dichtem Block fuer eine
+/// Gruppe von Folgen** (2026-12-24, [`Ebenenstand::ZustandDicht`]).
+///
+/// ⚑ **Dieselben Schritte wie [`gemisch_vorwaerts`] mit Zustandsschicht**
+/// (erste Normierung, Mischer ab leerem Zustand ueber denselben Rumpf wie die
+/// Inferenz, Residual, zweite Normierung, zweite Residualaddition) je Folge,
+/// die Gewichte einmal aus den Mastern, der Block fuer alle Positionen aller
+/// Folgen auf einmal ([`integer_llm_kernels::trainingsschritt::mlp_block_stapel`]
+/// ohne Drehung, dieselbe Rechnung wie die Inferenz). Die Spur ist je Folge
+/// eine [`Gemischebenenspur`] mit `dicht` statt `gemisch`.
+///
+/// 📌 **Neben `gemisch_vorwaerts` und nicht hineingezogen**: Den gemeinsamen
+/// Teil herauszuloesen hiesse, den Gemischweg zu aendern, und den belegt nur
+/// ein Lauf an einem Modell mit 30 Milliarden Gewichten. Die Probe
+/// `zustand_dicht_wie_die_inferenz` (in `ebenen_training`) haelt diesen Weg
+/// Wert fuer Wert gegen die Inferenz.
+#[allow(clippy::too_many_arguments)]
+fn zustand_dicht_vorwaerts_gruppe(
+    m: &IntegerModel,
+    ebene: &crate::model::TransformerLayer,
+    mlp: &crate::model::DenseMlp,
+    stand: &Ebenenstand,
+    e: usize,
+    v: &Shardvorgaben,
+    hidden: &[&[Vec<i16>]],
+    tab: Ebenentabellen<'_>,
+    form: Formregel,
+) -> Result<Vec<Gemischebenenspur>, Shardfehler> {
+    use integer_llm_kernels::fixed_point::rescale_i64;
+    use integer_llm_kernels::trainingsschritt::mlp_block_mit_spur;
+
+    let Ebenenstand::ZustandDicht { mischer: Mischerstand::Zustand(z), mlp: mm } = stand else {
+        return Err(Shardfehler::ArtPasstNicht { ebene: e });
+    };
+    let crate::model::Mischer::Zustand(zs) = &ebene.mischer else {
+        return Err(Shardfehler::ArtPasstNicht { ebene: e });
+    };
+    let sc = &ebene.scales;
+    let cfg = &m.config;
+    let hs = m.hidden_size;
+    let is = mlp.gate_proj.shape[0];
+    let f = form.fuer_ebene(ebene);
+    let vg = vorgaben_der_ebene(m, sc, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, f);
+    let (a_vorgaben, m_vorgaben) = vg.bloecke();
+    let acc_attn = vg.acc_attn();
+    let acc_mlp = vg.acc_mlp();
+    let aus_frac = vg.aus_frac;
+    let zs_master = zustandsschicht_aus_mastern(zs, z, form);
+    let zeitspur = std::env::var_os("MYL_V2_ZEIT").is_some();
+    let uhr_v = std::time::Instant::now();
+    // ⚑ **Die Folgen gleichzeitig** (2026-12-24): Normierung, Zustandsschicht
+    //   und zweite Normierung rechnet jede Folge fuer sich (vorher eine nach
+    //   der anderen, die Rekurrenz einer Folge nutzte nur so viele Faeden wie
+    //   Koepfe). Jede Spur ist dieselbe Rechnung, in der Reihenfolge der Folgen.
+    let eine_folge = |folge: &[Vec<i16>]| -> Gemischebenenspur {
+        let mut spur = Gemischebenenspur::default();
+        // 1. Erste Normierung je Position.
+        for h in folge.iter() {
+            let mut ns = integer_llm_kernels::rmsnorm::Rmsnormspur::Leer;
+            let n = integer_llm_kernels::rmsnorm::rmsnorm_i16_mit_spur(
+                h,
+                &sc.residual_in_frac,
+                &ebene.input_layernorm_gamma.data,
+                &ebene.input_layernorm_gamma.shifts,
+                tab.rsqrt,
+                cfg.rsqrt_input_shift,
+                cfg.rsqrt_output_frac,
+                m.inv_n_q20,
+                a_vorgaben.act_frac,
+                Some(&mut ns),
+            );
+            spur.norm_ein.push(n);
+            spur.norm_ein_spur.push(ns);
+        }
+
+        // 2. Die Zustandsschicht aus den Mastern, ab leerem Zustand.
+        let zeilen: Vec<&[i16]> = spur.norm_ein.iter().map(Vec::as_slice).collect();
+        let (mischer_aus, zspur) = m.zustandsschicht_mit_spur(ebene, &zs_master, &zeilen, &acc_attn);
+        spur.zustand = Some(Box::new(zspur));
+
+        // 3. Residual und zweite Normierung je Position.
+        for (nr, h) in folge.iter().enumerate() {
+            let o_aus = &mischer_aus[nr];
+            let mut residual = vec![0i16; hs];
+            for i in 0..hs {
+                let r = rescale_i64(i64::from(h[i]), sc.residual_in_frac[i], acc_attn[i]);
+                let summe = r + i64::from(o_aus[i]);
+                residual[i] = klemme_i16(rescale_i64(summe, acc_attn[i], sc.residual_mid_frac[i]));
+            }
+            let mut ns = integer_llm_kernels::rmsnorm::Rmsnormspur::Leer;
+            let norm = integer_llm_kernels::rmsnorm::rmsnorm_i16_mit_spur(
+                &residual,
+                &sc.residual_mid_frac,
+                &ebene.post_attention_layernorm_gamma.data,
+                &ebene.post_attention_layernorm_gamma.shifts,
+                tab.rsqrt,
+                cfg.rsqrt_input_shift,
+                cfg.rsqrt_output_frac,
+                m.inv_n_q20,
+                m_vorgaben.act_frac,
+                Some(&mut ns),
+            );
+            spur.residual.push(residual);
+            spur.norm_mitte.push(norm);
+            spur.norm_mitte_spur.push(ns);
+        }
+        spur
+    };
+    let faeden = integer_llm_kernels::linear::kerngrenze().clamp(1, hidden.len().max(1));
+    let mut spuren: Vec<Gemischebenenspur> = if faeden < 2 {
+        hidden.iter().map(|f| eine_folge(f)).collect()
+    } else {
+        let je = hidden.len().div_ceil(faeden);
+        std::thread::scope(|bereich| {
+            let griffe: Vec<_> = hidden
+                .chunks(je)
+                .map(|teil| {
+                    let eine_folge = &eine_folge;
+                    bereich.spawn(move || teil.iter().map(|f| eine_folge(f)).collect::<Vec<_>>())
+                })
+                .collect();
+            griffe.into_iter().flat_map(|g| g.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+        })
+    };
+    let t_folgen = uhr_v.elapsed().as_millis();
+    // 4. Der dichte Block fuer alle Positionen aller Folgen: ohne Drehung
+    //    gebuendelt (auf der Karte, wenn sich das lohnt; dieselben Zahlen wie
+    //    je Position), mit Drehung je Position.
+    let breiten = breiten_der_ebene(m, is);
+    let uhr_b = std::time::Instant::now();
+    let w: Vec<(Vec<i8>, Vec<u8>)> = (0..3).map(|n| gewicht_aus_master_als(&mm[n], breiten[4 + n], MASTER_FRAC, f)).collect();
+    let t_umrechnen = uhr_b.elapsed().as_millis();
+    let drehung = crate::trainingsschleife::mlpdrehungen(mlp);
+    let bloecke: Vec<(Vec<i16>, integer_llm_kernels::mlp::Mlpspur)> = if drehung.ist_leer() {
+        let ein: Vec<&[i16]> = spuren.iter().flat_map(|s| s.norm_mitte.iter().map(Vec::as_slice)).collect();
+        integer_llm_kernels::trainingsschritt::mlp_block_stapel(&ein, [(&w[0].0, &w[0].1), (&w[1].0, &w[1].1), (&w[2].0, &w[2].1)], m_vorgaben, &acc_mlp, tab.silu)
+    } else {
+        spuren
+            .iter()
+            .flat_map(|s| s.norm_mitte.iter())
+            .map(|norm| {
+                let mut ms = integer_llm_kernels::mlp::Mlpspur::default();
+                let b = mlp_block_mit_spur(norm, &w[0].0, &w[0].1, &w[1].0, &w[1].1, &w[2].0, &w[2].1, drehung, tab.silu, m_vorgaben, &acc_mlp, &mut ms);
+                (b, ms)
+            })
+            .collect()
+    };
+
+    let t_block = uhr_b.elapsed().as_millis();
+    // 5. Zweite Residualaddition, je Folge.
+    let mut bloecke = bloecke.into_iter();
+    for spur in spuren.iter_mut() {
+        for nr in 0..spur.residual.len() {
+            let (block, ms) = bloecke.next().expect("ein Block je Position");
+            let residual = &spur.residual[nr];
+            let mut y = vec![0i16; hs];
+            for i in 0..hs {
+                let r = rescale_i64(i64::from(residual[i]), sc.residual_mid_frac[i], acc_mlp[i]);
+                let summe = r + i64::from(block[i]);
+                y[i] = klemme_i16(rescale_i64(summe, acc_mlp[i], aus_frac[i]));
+            }
+            spur.dicht.push(ms);
+            spur.y.push(y);
+        }
+    }
+    if zeitspur {
+        eprintln!("[V2 Zeit] vorwaerts Ebene {e}: Folgen {t_folgen} ms, Block und Rest {} ms (umrechnen {t_umrechnen}, Block bis {t_block})", uhr_v.elapsed().as_millis() - t_folgen);
+        let zz: Vec<u64> = crate::model::ZUSTAND_TEILZEIT.iter().map(|z| z.swap(0, std::sync::atomic::Ordering::Relaxed) / 1000).collect();
+        eprintln!("[V2 Zeit] Zustandsschicht davon (Summe ueber Faeden): Projektionen {} | Faltung {} | Vorbereitung {} | Rekurrenz {} | Ausgangstor {} | Mitschnitt {} | out_proj {} ms", zz[0], zz[1], zz[2], zz[3], zz[4], zz[5], zz[6]);
+    }
+    Ok(spuren)
 }
 
 /// Der Vorwärtslauf **einer** Gemischebene über die ganze Folge.
@@ -1616,6 +2064,7 @@ fn gemisch_vorwaerts(
     hidden: &[Vec<i16>],
     tab: Ebenentabellen<'_>,
     form: Formregel,
+    nur: Option<&std::collections::BTreeSet<u16>>,
 ) -> Result<Gemischebenenspur, Shardfehler> {
     use integer_llm_kernels::fixed_point::rescale_i64;
     use integer_llm_kernels::trainingsschritt::vorwaerts_der_aufmerksamkeit;
@@ -1733,11 +2182,24 @@ fn gemisch_vorwaerts(
             m_vorgaben.act_frac,
             Some(&mut ns),
         );
-
-        // Der Router, aus dem Master.
-        let (block, gemischteil) =
-            gemischblock_vorwaerts(m, moe, &norm, (&rw, &rs), experten, &mut halde, geteilt_gew.as_ref(), m_vorgaben, &acc_mlp, tab, exp_shift, form);
-
+        spur.residual.push(residual);
+        spur.norm_mitte.push(norm);
+        spur.norm_mitte_spur.push(ns);
+    }
+    // ⚑ **Der Gemischblock fuer alle Positionen je Experte gebuendelt**, wenn
+    //   das Training die Karte eingeschaltet hat (2026-12-24, wie im Weg mit
+    //   vier Stroemen; dieselben Zahlen wie je Position, Probe `v2_gleich_v1b`).
+    let bloecke: Vec<(Vec<i16>, Gemischteil)> = if KARTE_RUECKWAERTS.load(std::sync::atomic::Ordering::Relaxed) {
+        gemischbloecke_vorwaerts_stapel(
+            m, moe, &spur.norm_mitte, (&rw, &rs), experten, &mut halde, geteilt_gew.as_ref(), m_vorgaben, &acc_mlp, tab, exp_shift, form, nur,
+        )
+    } else {
+        spur.norm_mitte
+            .iter()
+            .map(|norm| gemischblock_vorwaerts(m, moe, norm, (&rw, &rs), experten, &mut halde, geteilt_gew.as_ref(), m_vorgaben, &acc_mlp, tab, exp_shift, form, nur))
+            .collect()
+    };
+    for (residual, (block, gemischteil)) in spur.residual.iter().zip(bloecke) {
         let mut y = vec![0i16; hs];
         for i in 0..hs {
             let r = rescale_i64(i64::from(residual[i]), sc.residual_mid_frac[i], acc_mlp[i]);
@@ -1747,10 +2209,6 @@ fn gemisch_vorwaerts(
             // nächsten Ebene.
             y[i] = klemme_i16(rescale_i64(summe, acc_mlp[i], aus_frac[i]));
         }
-
-        spur.residual.push(residual);
-        spur.norm_mitte.push(norm);
-        spur.norm_mitte_spur.push(ns);
         spur.gemisch.push(gemischteil);
         spur.y.push(y);
     }
@@ -1781,6 +2239,7 @@ pub(crate) fn gemischblock_vorwaerts(
     tab: Ebenentabellen<'_>,
     exp_shift: u8,
     form: Formregel,
+    nur: Option<&std::collections::BTreeSet<u16>>,
 ) -> (Vec<i16>, Gemischteil) {
     use integer_llm_kernels::mlp::{mlp_int_mit_spur, Mlpspur};
     use integer_llm_kernels::moe::{mische_experten, route_top_k};
@@ -1800,7 +2259,7 @@ pub(crate) fn gemischblock_vorwaerts(
     );
 
     // ⚑ **Erst hier kommt ein Experte zu seinem Master.**
-    for i in &routing.experten {
+    for i in routing.experten.iter().filter(|i| nur.is_none_or(|n| n.contains(i))) {
         experten.entry(*i).or_insert_with(|| {
             let ex = &moe.experts[*i as usize];
             [
@@ -1814,7 +2273,7 @@ pub(crate) fn gemischblock_vorwaerts(
     let mut teile: Vec<Mlpspur> = Vec::with_capacity(routing.experten.len());
     let mut ausgaben: Vec<Vec<i16>> = Vec::with_capacity(routing.experten.len());
     for i in &routing.experten {
-        let (gw, gs, uw, us, dw, ds) = experte_aus_halde(halde, *i, &experten[i], moe, hs, is, form);
+        let (gw, gs, uw, us, dw, ds) = experte_aus_halde(halde, *i, experten.get(i), moe, hs, is, form);
         let mut sp = Mlpspur::default();
         let aus = mlp_int_mit_spur(
             norm, gw, uw, dw, hs, is, gs, us, ds, tab.silu,
@@ -1862,6 +2321,20 @@ pub(crate) fn gemischblock_vorwaerts(
     )
 }
 
+/// Teilzeiten des Gemischs vorwaerts in Mikrosekunden (nur Anzeige):
+/// Router, Halde, Experten, geteilter Experte.
+static GEMISCH_TEILZEIT: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// Teilzeiten des Mischers rueckwaerts in Mikrosekunden (nur Anzeige):
+/// Einspeisen, Mischer, Torblock.
+static RUECK_TEILZEIT: [std::sync::atomic::AtomicU64; 3] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
 /// **Der Gemischblock fuer viele Positionen vorwaerts**, je Experte
 /// gebuendelt (2026-12-18): dieselben Zahlen wie [`gemischblock_vorwaerts`]
 /// je Position (Probe `v2_gleich_v1b`: V2 rechnet so, V1b je Position). Der
@@ -1884,6 +2357,7 @@ pub(crate) fn gemischbloecke_vorwaerts_stapel(
     tab: Ebenentabellen<'_>,
     exp_shift: u8,
     form: Formregel,
+    nur: Option<&std::collections::BTreeSet<u16>>,
 ) -> Vec<(Vec<i16>, Gemischteil)> {
     use integer_llm_kernels::linear::{linear_w8a16_stapel_viele, Ausgangsskala, Gewichtsmatrix, Stapelauftrag};
     use integer_llm_kernels::mlp::{silu_produkt, Mlpspur};
@@ -1894,6 +2368,11 @@ pub(crate) fn gemischbloecke_vorwaerts_stapel(
     let (rw, rs) = router_gewicht;
     let n = xs.len();
     let mv = m_vorgaben;
+    let mut uhr_g = std::time::Instant::now();
+    let gz = |i: usize, u: &mut std::time::Instant| {
+        GEMISCH_TEILZEIT[i].fetch_add(u.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        *u = std::time::Instant::now();
+    };
     // Der Router je Position.
     let mut routen: Vec<(Vec<i32>, integer_llm_kernels::moe::Routing)> = xs
         .iter()
@@ -1907,6 +2386,9 @@ pub(crate) fn gemischbloecke_vorwaerts_stapel(
     for (p, (_, r)) in routen.iter().enumerate() {
         for (k, e) in r.experten.iter().enumerate() {
             je_experte.entry(*e).or_default().push((p, k));
+            if nur.is_some_and(|n| !n.contains(e)) {
+                continue;
+            }
             experten.entry(*e).or_insert_with(|| {
                 let ex = &moe.experts[*e as usize];
                 [master_aus_gewicht(&ex.gate_proj), master_aus_gewicht(&ex.up_proj), master_aus_gewicht(&ex.down_proj)]
@@ -1945,25 +2427,29 @@ pub(crate) fn gemischbloecke_vorwaerts_stapel(
             .map(|(((a, gate), up), h)| (a, Mlpspur { gate, up, h }))
             .collect::<Vec<_>>()
     };
+    gz(0, &mut uhr_g);
     // Je Position und gewaehltem Experten: Ausgabe und Spur, sobald gerechnet.
     type Expertenergebnis = Option<(Vec<i16>, Mlpspur)>;
     let nummern: Vec<u16> = je_experte.keys().copied().collect();
     halde_fuellen(halde, &nummern, experten, moe, hs, is, form);
+    gz(1, &mut uhr_g);
     let mut ausgaben: Vec<Vec<Expertenergebnis>> = routen.iter().map(|(_, r)| (0..r.experten.len()).map(|_| None).collect()).collect();
     for (e, liste) in &je_experte {
-        let (gw, gs, uw, us, dw, ds) = experte_aus_halde(halde, *e, &experten[e], moe, hs, is, form);
+        let (gw, gs, uw, us, dw, ds) = experte_aus_halde(halde, *e, experten.get(e), moe, hs, is, form);
         let ein: Vec<&[i16]> = liste.iter().map(|&(p, _)| xs[p].as_slice()).collect();
         let erg = mlp_stapel(&ein, (gw, gs), (uw, us), (dw, ds), is, mv.gate_frac, mv.up_frac, mv.down_in_frac);
         for (&(p, k), a) in liste.iter().zip(erg) {
             ausgaben[p][k] = Some(a);
         }
     }
+    gz(2, &mut uhr_g);
     // Der geteilte Experte fuer alle Positionen auf einmal.
     let geteilt_alle: Option<Vec<(Vec<i16>, Mlpspur)>> = geteilt_gew.map(|(ge, w)| {
         let ein: Vec<&[i16]> = xs.iter().map(Vec::as_slice).collect();
         mlp_stapel(&ein, (&w[0].0, &w[0].1), (&w[1].0, &w[1].1), (&w[2].0, &w[2].1), ge.zwischen, ge.gate_frac, ge.up_frac, ge.down_in_frac)
     });
     let mut geteilt_iter = geteilt_alle.map(|v| v.into_iter());
+    gz(3, &mut uhr_g);
     let mut aus = Vec::with_capacity(n);
     for (p, (logits, routing)) in routen.drain(..).enumerate() {
         let (ausg, teile): (Vec<Vec<i16>>, Vec<Mlpspur>) = ausgaben[p].iter_mut().map(|a| a.take().expect("jeder Experte gerechnet")).unzip();
@@ -2022,6 +2508,7 @@ pub(crate) fn gemischblock_rueckwaerts(
     g_router: &mut [i64],
     g_experten: &mut std::collections::BTreeMap<u16, [Vec<i64>; 3]>,
     g_geteilt: &mut Option<[Vec<i64>; 4]>,
+    nur: Option<&std::collections::BTreeSet<u16>>,
 ) -> Vec<i32> {
     use integer_llm_kernels::trainingsschritt::{begrenze, gradienten_des_gemisches, Expertengewichte};
     let hs = m.hidden_size;
@@ -2029,12 +2516,12 @@ pub(crate) fn gemischblock_rueckwaerts(
     let m_bus = m_vorgaben.aus_frac;
     let (rw, rs) = router_gewicht;
     for i in &teil.experten {
-        let _ = experte_aus_halde(halde, *i, &experten[i], moe, hs, is, form);
+        let _ = experte_aus_halde(halde, *i, experten.get(i), moe, hs, is, form);
     }
     let ew: Vec<Expertengewichte<'_>> = teil
         .experten
         .iter()
-        .map(|i| &halde[i])
+        .map(|i| &*halde[i])
         .map(|(g, gs, u, us, d, ds)| Expertengewichte {
             gate: g,
             gate_skalen: gs,
@@ -2098,7 +2585,7 @@ pub(crate) fn gemischblock_rueckwaerts(
         }
     }
     let eingang_mlp: Vec<i32> = eingang_mlp.into_iter().map(begrenze).collect();
-    for (i, mg) in &gr.experten {
+    for (i, mg) in gr.experten.iter().filter(|(i, _)| nur.is_none_or(|n| n.contains(i))) {
         let ziel = g_experten
             .entry(*i)
             .or_insert_with(|| [vec![0i64; hs * is], vec![0i64; hs * is], vec![0i64; hs * is]]);
@@ -2227,6 +2714,145 @@ fn mlp_rueckwaerts_stapel(
 /// `Ok(None)`, wenn die Karte nicht rechnet (geprueft vor jeder Summe); der
 /// Aufrufer rechnet dann je Position auf der CPU. `Err` heisst: Die Karte fiel
 /// mitten im Rueckweg aus, die Summen sind halb; der Lauf bricht ab.
+/// Ein Experte fuer [`mlp_rueckwaerts_stapel_viele`]: seine Stuecke, seine
+/// Gewichte (Gate, Up, Down), seine Summen und ob sie neu sind.
+type Expertenaufgabe<'a> = (Vec<Mlpstueck<'a>>, [(&'a [i8], &'a [u8]); 3], [Vec<i64>; 3], bool, Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>);
+
+/// **Wie [`mlp_rueckwaerts_stapel`] fuer viele Experten auf einer Karte**,
+/// gebuendelt (2026-12-24): Down aller Experten in einem Gang
+/// (`rueckweg::matrizen_rueckwaerts`), die Produktregel je Experte auf der CPU,
+/// dann Gate und Up aller Experten in einem zweiten Gang. Dieselben Zahlen je
+/// Experte; vorher je Experte drei Gaenge mit Sperre, Starts und Warten (am 35B
+/// mit vier Stroemen rund 590 je Ebene). Gibt je Experte `dL/dx` je Stueck.
+fn mlp_rueckwaerts_stapel_viele(
+    karte: usize,
+    aufgaben: &mut [Expertenaufgabe<'_>],
+    v: integer_llm_kernels::trainingsschritt::Mlpvorgaben,
+    silu_lut: &[i16],
+    grad_lut: &[i16],
+) -> Result<Vec<Vec<Vec<i32>>>, String> {
+    use integer_llm_kernels::backward::{silu_backward, silu_grad_frac};
+    use integer_llm_kernels::fixed_point::{rescale, rescale_i64};
+    use integer_llm_kernels::integer_math::silu_nachschlagen;
+    use integer_llm_kernels::ressourcen::beschleunigt::rueckweg::{matrizen_rueckwaerts, Rueckauftrag};
+    use integer_llm_kernels::trainingsschritt::begrenze;
+    let (hs, is) = (v.hidden_size, v.intermediate_size);
+    // 1. Down fuer alle Experten.
+    let eingaben: Vec<(Vec<i32>, Vec<i16>)> = aufgaben
+        .iter()
+        .map(|(stuecke, _, _, _, _)| {
+            let mut g = Vec::with_capacity(stuecke.len() * hs);
+            let mut h = Vec::with_capacity(stuecke.len() * is);
+            for (gg, _, sp) in stuecke {
+                g.extend_from_slice(gg);
+                h.extend_from_slice(&sp.h);
+            }
+            (g, h)
+        })
+        .collect();
+    let g_hs = {
+        let mut auftraege: Vec<Rueckauftrag<'_>> = aufgaben
+            .iter_mut()
+            .zip(&eingaben)
+            .map(|((_, gew, summen, neu, bleibend), (g, h))| Rueckauftrag {
+                bleibend: bleibend.clone(),
+                w: gew[2].0,
+                shifts: gew[2].1,
+                zeilen: hs,
+                spalten: is,
+                g,
+                x: h,
+                g_frac: v.aus_frac,
+                gx_frac: v.down_in_frac,
+                begrenzt: true,
+                ueberschreiben: *neu,
+                summe: &mut summen[2],
+            })
+            .collect();
+        matrizen_rueckwaerts(karte, &mut auftraege)?
+    };
+    drop(eingaben);
+    // 2. Die Produktregel und Silu je Experte und Stueck.
+    let signale: Vec<(Vec<i32>, Vec<i32>, Vec<i16>)> = aufgaben
+        .iter()
+        .zip(&g_hs)
+        .map(|((stuecke, _, _, _, _), g_h)| {
+            let n = stuecke.len();
+            let mut g_gate_alle = Vec::with_capacity(n * is);
+            let mut g_up_alle = Vec::with_capacity(n * is);
+            let mut x_alle = Vec::with_capacity(n * hs);
+            for (k, (_, x, sp)) in stuecke.iter().enumerate() {
+                let mut g_aktiv = Vec::with_capacity(is);
+                for ((gh, gate_i), up_i) in g_h[k * is..(k + 1) * is].iter().zip(&sp.gate).zip(&sp.up) {
+                    let dom = rescale(i32::from(*gate_i), v.gate_frac, v.silu_in_frac);
+                    let aktiv = silu_nachschlagen(dom, silu_lut, v.silu_lut_offset, v.silu_in_frac, v.silu_out_frac);
+                    let gh = i64::from(*gh);
+                    g_aktiv.push(begrenze(rescale_i64(gh * i64::from(*up_i), v.down_in_frac + v.up_frac, v.down_in_frac)));
+                    g_up_alle.push(begrenze(rescale_i64(gh * aktiv, v.down_in_frac + v.silu_out_frac, v.down_in_frac)));
+                }
+                g_gate_alle.extend(silu_backward(
+                    &g_aktiv,
+                    &sp.gate,
+                    grad_lut,
+                    v.gate_frac,
+                    v.silu_in_frac,
+                    v.silu_lut_offset,
+                    silu_grad_frac(v.silu_in_frac, v.silu_out_frac),
+                    v.down_in_frac,
+                    v.down_in_frac,
+                ));
+                x_alle.extend_from_slice(x);
+            }
+            (g_gate_alle, g_up_alle, x_alle)
+        })
+        .collect();
+    drop(g_hs);
+    // 3. Gate und Up fuer alle Experten, je Experte zwei Auftraege.
+    let gx = {
+        let mut auftraege: Vec<Rueckauftrag<'_>> = Vec::with_capacity(2 * aufgaben.len());
+        for ((_, gew, summen, neu, bleibend), (g_gate, g_up, x)) in aufgaben.iter_mut().zip(&signale) {
+            let [s_gate, s_up, _] = summen;
+            auftraege.push(Rueckauftrag {
+                bleibend: bleibend.clone(),
+                w: gew[0].0,
+                shifts: gew[0].1,
+                zeilen: is,
+                spalten: hs,
+                g: g_gate,
+                x,
+                g_frac: v.down_in_frac,
+                gx_frac: v.act_frac,
+                begrenzt: true,
+                ueberschreiben: *neu,
+                summe: s_gate,
+            });
+            auftraege.push(Rueckauftrag {
+                bleibend: bleibend.clone(),
+                w: gew[1].0,
+                shifts: gew[1].1,
+                zeilen: is,
+                spalten: hs,
+                g: g_up,
+                x,
+                g_frac: v.down_in_frac,
+                gx_frac: v.act_frac,
+                begrenzt: true,
+                ueberschreiben: *neu,
+                summe: s_up,
+            });
+        }
+        matrizen_rueckwaerts(karte, &mut auftraege)?
+    };
+    Ok(aufgaben
+        .iter()
+        .enumerate()
+        .map(|(e, (stuecke, _, _, _, _))| {
+            let (gx_gate, gx_up) = (&gx[2 * e], &gx[2 * e + 1]);
+            (0..stuecke.len()).map(|k| (0..hs).map(|j| begrenze(i64::from(gx_gate[k * hs + j]) + i64::from(gx_up[k * hs + j]))).collect()).collect()
+        })
+        .collect())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemischbloecke_rueckwaerts_stapel(
     m: &IntegerModel,
@@ -2247,6 +2873,7 @@ pub(crate) fn gemischbloecke_rueckwaerts_stapel(
     g_experten: &mut std::collections::BTreeMap<u16, [Vec<i64>; 3]>,
     g_geteilt: &mut Option<[Vec<i64>; 4]>,
     karte: usize,
+    nur: Option<&std::collections::BTreeSet<u16>>,
 ) -> Result<Option<Vec<Vec<i32>>>, String> {
     use integer_llm_kernels::ressourcen::beschleunigt::rueckweg::matrix_rueckwaerts;
     use integer_llm_kernels::trainingsschritt::begrenze;
@@ -2259,6 +2886,8 @@ pub(crate) fn gemischbloecke_rueckwaerts_stapel(
     if matrix_rueckwaerts(karte, &[1], &[0], 1, 1, &[1], &[1], 0, 0, true, false, &mut probe).is_err() {
         return Ok(None);
     }
+    let zeitspur = std::env::var_os("MYL_V2_ZEIT").is_some();
+    let uhr_g = std::time::Instant::now();
     let gemische: Vec<_> = (0..n)
         .map(|p| {
             integer_llm_kernels::backward::moe_backward(
@@ -2286,18 +2915,31 @@ pub(crate) fn gemischbloecke_rueckwaerts_stapel(
     //   einer wie bei acht Karten. Eine weitere Karte rechnet ohne Einstellung
     //   mit (`beschleunigt::rueckweg::bereite_karten`).
     let nummern: Vec<u16> = je_experte.keys().copied().collect();
+    let t_moe = uhr_g.elapsed().as_millis();
     halde_fuellen(halde, &nummern, experten, moe, hs, is, form);
+    let t_halde = uhr_g.elapsed().as_millis();
     let n_karten = integer_llm_kernels::ressourcen::beschleunigt::rueckweg::bereite_karten().max(1);
     // Je Karte: (Experte, seine Summen, ob sie neu sind).
     type Kartenauftrag = (u16, [Vec<i64>; 3], bool);
     let mut verteilt: Vec<Vec<Kartenauftrag>> = (0..n_karten).map(|_| Vec::new()).collect();
     for (idx, e) in nummern.iter().enumerate() {
+        // ⚑ **Ein Experte ausserhalb von `nur` bekommt leere Summen**
+        //   (2026-12-22): die Karte rechnet dann nur `dL/dx` (den Weg zum
+        //   Eingang, den die lernenden Experten darunter brauchen), ohne den
+        //   Kern fuer `dL/dW` und ohne dessen Herunterladen. Frueher wurden
+        //   die Summen voll gerechnet und unten verworfen; dieselben Zahlen.
+        let lernt = nur.is_none_or(|n| n.contains(e));
         // Neu (null), wenn es den Experten in den Summen noch nicht gab.
         let (summe, neu) = match g_experten.remove(e) {
+            _ if !lernt => ([Vec::new(), Vec::new(), Vec::new()], true),
             Some(alt) => (alt, false),
             None => ([nullfeld_gross(hs * is), nullfeld_gross(hs * is), nullfeld_gross(hs * is)], true),
         };
-        verteilt[idx % n_karten].push((*e, summe, neu));
+        // ⚑ Je Experte immer dieselbe Karte (nach Nummer, 2026-12-24): Die
+        //   Kartenhalde behaelt feste Experten, also soll jeder dort rechnen,
+        //   wo er schon liegt.
+        let _ = idx;
+        verteilt[*e as usize % n_karten].push((*e, summe, neu));
     }
     let halde_ref = &*halde;
     let (gemische_ref, je_experte_ref) = (&gemische, &je_experte);
@@ -2309,16 +2951,27 @@ pub(crate) fn gemischbloecke_rueckwaerts_stapel(
             .enumerate()
             .map(|(kk, meine)| {
                 bereich.spawn(move || -> Kartenteil {
-                    let mut aus = Vec::with_capacity(meine.len());
-                    for (e, mut summe, neu) in meine {
-                        let (gw, gs, uw, us, dw, ds) = &halde_ref[&e];
-                        let liste = &je_experte_ref[&e];
-                        let stuecke: Vec<Mlpstueck<'_>> =
-                            liste.iter().map(|&(p, k)| (&gemische_ref[p].je_ausgabe[k][..], &xs[p][..], &teile[p].teile[k])).collect();
-                        let ein = mlp_rueckwaerts_stapel(karte + kk, &stuecke, [(gw, gs), (uw, us), (dw, ds)], m_vorgaben, tab.silu, tab.silu_grad, &mut summe[..], neu)?;
-                        aus.push((e, summe, ein));
-                    }
-                    Ok(aus)
+                    // ⚑ Alle Experten dieser Karte gebuendelt (2026-12-24,
+                    //   `mlp_rueckwaerts_stapel_viele`), dieselben Zahlen.
+                    let nummern: Vec<u16> = meine.iter().map(|(e, _, _)| *e).collect();
+                    let mut aufgaben: Vec<Expertenaufgabe<'_>> = meine
+                        .into_iter()
+                        .map(|(e, summe, neu)| {
+                            let (gw, gs, uw, us, dw, ds) = &*halde_ref[&e];
+                            let liste = &je_experte_ref[&e];
+                            let stuecke: Vec<Mlpstueck<'_>> =
+                                liste.iter().map(|&(p, k)| (&gemische_ref[p].je_ausgabe[k][..], &xs[p][..], &teile[p].teile[k])).collect();
+                            let gew: [(&[i8], &[u8]); 3] = [(gw, gs), (uw, us), (dw, ds)];
+                            // ⚑ Ein fester Experte (ausserhalb des Filters) aendert
+                            //   sich nie; sein Eintrag der Halde haelt ihn, und die
+                            //   Karte darf ihn behalten (`Kartenhalde`).
+                            let bleibend: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> =
+                                if nur.is_some_and(|m| !m.contains(&e)) { Some(halde_ref[&e].clone()) } else { None };
+                            (stuecke, gew, summe, neu, bleibend)
+                        })
+                        .collect();
+                    let eingaenge = mlp_rueckwaerts_stapel_viele(karte + kk, &mut aufgaben, m_vorgaben, tab.silu, tab.silu_grad)?;
+                    Ok(nummern.into_iter().zip(aufgaben).zip(eingaenge).map(|((e, (_, _, summe, _, _)), ein)| (e, summe, ein)).collect())
                 })
             })
             .collect();
@@ -2329,9 +2982,12 @@ pub(crate) fn gemischbloecke_rueckwaerts_stapel(
             for (&(p, k), v) in je_experte[&e].iter().zip(ein) {
                 eingang_je[p][k] = v;
             }
-            g_experten.insert(e, summe);
+            if nur.is_none_or(|n| n.contains(&e)) {
+                g_experten.insert(e, summe);
+            }
         }
     }
+    let t_karte = uhr_g.elapsed().as_millis();
     let (rw, rs) = router_gewicht;
     // Der Router fuer alle Positionen als ein Stapel auf der Karte: je Position
     // `linear_backward`, dessen Gewichtsgradient je Wert begrenzt wird
@@ -2401,7 +3057,32 @@ pub(crate) fn gemischbloecke_rueckwaerts_stapel(
             }
         }
     }
+    if zeitspur {
+        eprintln!(
+            "[V2 Zeit] Gemischblock rueckwaerts: {n} Positionen, {} Experten (lernend {}), moe_backward bis {t_moe} ms, Halde bis {t_halde} ms, Karten bis {t_karte} ms, Ende {} ms",
+            nummern.len(),
+            nummern.iter().filter(|e| nur.is_none_or(|m| m.contains(e))).count(),
+            uhr_g.elapsed().as_millis()
+        );
+        let [hoch, kerne, runter, _, auftraege] = integer_llm_kernels::ressourcen::beschleunigt::rueckweg::zeit_nehmen();
+        eprintln!("[V2 Zeit]   Karte (Summe ueber Faeden): hinauf {} ms, Kerne {} ms, herunter {} ms, {auftraege} Auftraege", hoch / 1000, kerne / 1000, runter / 1000);
+    }
     Ok(Some(aus.into_iter().map(|v| v.into_iter().map(begrenze).collect()).collect()))
+}
+
+/// **Teilzeiten des allgemeinen Rueckwegs** in Mikrosekunden (nur Anzeige,
+/// `ebenen_training` mit `MYL_EBENEN_ZEIT=1`): dichte Ebene mit Achtsamkeit,
+/// Block der Zustandsebene mit dichtem Block, ihre Zustandsschicht samt
+/// Normierungen.
+static EBENEN_TEILZEIT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn ebenen_teilzeit_dazu(k: usize, seit: std::time::Instant) {
+    EBENEN_TEILZEIT[k].fetch_add(seit.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Die Teilzeiten des allgemeinen Rueckwegs bisher, in Mikrosekunden.
+pub fn ebenen_teilzeiten() -> [u64; 3] {
+    std::array::from_fn(|k| EBENEN_TEILZEIT[k].load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Ob der Rueckweg des Gemischblocks auf der Karte rechnet (Werkzeug
@@ -2558,6 +3239,11 @@ fn mischerhaelfte_vorwaerts(
 
 /// Wie [`mischerhaelfte_vorwaerts`], mit schon umgerechneten Gewichten; die
 /// Torbloecke aller Positionen als ein Stapel.
+/// Teilzeiten des Mischers vorwaerts in Mikrosekunden (nur Anzeige unter
+/// `MYL_V2_ZEIT`): Torblock, Achtsamkeit, Zustandsschicht.
+static MISCHER_TEILZEIT: [std::sync::atomic::AtomicU64; 3] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
 fn mischerhaelfte_vorwaerts_mit(
     m: &IntegerModel,
     e: usize,
@@ -2569,12 +3255,16 @@ fn mischerhaelfte_vorwaerts_mit(
     let (ebene, ve) = (&m.layers[e], &vs.ebenen[e]);
     let t_frac = m.sigmoid_aus_frac - 1;
     let n_pos = x.len();
+    let uhr = std::time::Instant::now();
     let (mut eins, mut t1s, mut spur1) = (Vec::with_capacity(n_pos), Vec::with_capacity(n_pos), Vec::with_capacity(n_pos));
     for (ein, t1, sp) in m.torblock_mit_spur_stapel(&ve.vor_mischer, &x.iter().map(Vec::as_slice).collect::<Vec<_>>()) {
         eins.push(ein);
         t1s.push(t1.ok_or(Shardfehler::ArtPasstNicht { ebene: e })?);
         spur1.push(sp);
     }
+    MISCHER_TEILZEIT[0].fetch_add(uhr.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    let uhr = std::time::Instant::now();
+    let achtsam = matches!(gewichte, Mischergewichte::Achtsamkeit(_));
     let (y, mischspur) = match (gewichte, &ebene.mischer) {
         (Mischergewichte::Achtsamkeit(umg), crate::model::Mischer::Achtsamkeit(_)) => {
             let umg = std::sync::Arc::clone(umg);
@@ -2599,6 +3289,7 @@ fn mischerhaelfte_vorwaerts_mit(
         }
         _ => return Err(Shardfehler::ArtPasstNicht { ebene: e }),
     };
+    MISCHER_TEILZEIT[if achtsam { 1 } else { 2 }].fetch_add(uhr.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
     let mitten = (0..n_pos)
         .map(|p| {
             integer_llm_kernels::vierstrom::einspeisen(
@@ -2624,7 +3315,7 @@ fn mischerhaelfte_rueckwaerts(
     a_vorgaben: integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben,
     mit_eingang: bool,
 ) -> Mischerrueckweg {
-    let (mut dx, mut rest, mg) = mischerhaelften_rueckwaerts(m, e, vec![h], &[dx_mitte.to_vec()], a_vorgaben, mit_eingang);
+    let (mut dx, mut rest, mg) = mischerhaelften_rueckwaerts(m, e, vec![h], &[dx_mitte.to_vec()], a_vorgaben, mit_eingang, true);
     let mg32 = mg.into_iter().map(|v| v.into_iter().map(integer_llm_kernels::trainingsschritt::begrenze).collect()).collect();
     (dx.pop().expect("eine Folge"), rest.pop().expect("eine Folge"), mg32)
 }
@@ -2652,6 +3343,7 @@ fn mischerhaelften_rueckwaerts(
     dx_mitten: &[Vec<Vec<i32>>],
     a_vorgaben: integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben,
     mit_eingang: bool,
+    mit_gewichten: bool,
 ) -> Mischerrueckwege {
     use integer_llm_kernels::trainingsschritt::begrenze;
     use integer_llm_kernels::vierstrom_rueckweg::einspeisen_rueckwaerts;
@@ -2682,6 +3374,8 @@ fn mischerhaelften_rueckwaerts(
         teile.push((spur1, eins, g_aus, rest, dt1s));
         mischspuren.push(mischspur);
     }
+    RUECK_TEILZEIT[0].fetch_add(uhr_mischer.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    let uhr_kern = std::time::Instant::now();
     // 2. Der Mischer rueckwaerts: Zustand fuer die Gruppe, Aufmerksamkeit je Folge.
     let ist_zustand = matches!(mischspuren.first(), Some(Mischspur::Zustand(..)));
     let mischer_eingang: Vec<Vec<Vec<i32>>>;
@@ -2697,7 +3391,7 @@ fn mischerhaelften_rueckwaerts(
         let zsm = zsm.expect("mindestens eine Folge");
         let refs: Vec<&crate::model::Zustandsspur> = zspuren.iter().map(|b| &**b).collect();
         let d_aus: Vec<&[Vec<i32>]> = teile.iter().map(|t| t.2.as_slice()).collect();
-        let (eingaenge, gr) = crate::zustandstraining::rueckwaerts_gruppe(m, ebene, &zsm, &refs, &d_aus, a_bus, ZUSTAND_ABSTAND, G_FRAC);
+        let (eingaenge, gr) = crate::zustandstraining::rueckwaerts_gruppe(m, ebene, &zsm, &refs, &d_aus, a_bus, ZUSTAND_ABSTAND, G_FRAC, mit_gewichten);
         mischer_eingang = eingaenge;
         mischer_gradienten = vec![gr.in_proj_qkv, gr.in_proj_z, gr.in_proj_b, gr.in_proj_a, gr.out_proj, gr.faltung];
     } else {
@@ -2727,6 +3421,7 @@ fn mischerhaelften_rueckwaerts(
             crate::trainingsschleife::tor_vorgaben(m),
             a_rueck,
             G_FRAC,
+            mit_gewichten,
         );
         mischer_gradienten = vec![a_grad.q, a_grad.k, a_grad.v, a_grad.o];
         mischer_eingang = a_grad.eingaenge;
@@ -2739,6 +3434,8 @@ fn mischerhaelften_rueckwaerts(
             teile.len()
         );
     }
+    RUECK_TEILZEIT[1].fetch_add(uhr_kern.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    let uhr_tor = std::time::Instant::now();
     // 3. Torblock vor dem Mischer je Folge und Position, ueber den Fadenpool
     //    verteilt (je Position unabhaengig; innen rechnet der Pool dann der
     //    Reihe nach, siehe `fadenpool::rechnen`).
@@ -2759,6 +3456,7 @@ fn mischerhaelften_rueckwaerts(
     } else {
         dxs.resize(teile.len(), None);
     }
+    RUECK_TEILZEIT[2].fetch_add(uhr_tor.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
     let reste = teile.into_iter().map(|(_, _, _, rest, _)| rest).collect();
     (dxs, reste, mischer_gradienten)
 }
@@ -2843,6 +3541,34 @@ pub fn vierstrom_ebenen_lernen(
     vierstrom_ebenen_innen(m, gew, v, folgen, eingaenge, mit_mischer, fort, None)
 }
 
+/// Ein Eintrag des Routing-Mitschnitts: (Ebene, Folge im Aufruf, Position,
+/// die gewaehlten Experten in Auswahlreihenfolge).
+pub type Routingeintrag = (usize, usize, usize, Vec<u16>);
+
+/// ⚑ **Der Routing-Mitschnitt des gebuendelten Vorwaertswegs** (Pilot 9,
+/// 2026-12-22): Ist er eingeschaltet ([`routing_mitschnitt_beginnen`]), legt
+/// der Vorwaertsweg der Stufe V2 je Ebene, Folge und Position die gewaehlten
+/// Experten ab. Fuer die Expertenkarte aus den Entscheidungsstellen; aendert
+/// keine Zahl. Der Mitschnitt je Token (`expertenmitschnitt`) rechnet ueber
+/// den Decodeweg und ist fuer viele Folgen zu langsam.
+static ROUTING: std::sync::Mutex<Option<Vec<Routingeintrag>>> = std::sync::Mutex::new(None);
+
+/// Schaltet den Routing-Mitschnitt ein (leer).
+pub fn routing_mitschnitt_beginnen() {
+    *ROUTING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+}
+
+/// Gibt den bisherigen Mitschnitt zurueck und schaltet ihn aus.
+pub fn routing_mitschnitt_nehmen() -> Vec<Routingeintrag> {
+    ROUTING.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+}
+
+fn routing_aufzeichnen(e: usize, f: usize, p: usize, experten: &[u16]) {
+    if let Some(v) = ROUTING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        v.push((e, f, p, experten.to_vec()));
+    }
+}
+
 /// Der Rumpf von [`vierstrom_ebenen_lernen`]; mit `eingangsgradient` legt er
 /// je Folge den Gradienten nach dem Eingang der Ebene `gew.von` ab (je
 /// Position, auf `G_FRAC = 16` nach dem reellen Wert), dazu seinen Anteil
@@ -2912,11 +3638,12 @@ fn vierstrom_ebenen_innen(
     //   der groesste Posten. Nur bei `Sofort` wird nach jeder Fortschreibung
     //   verworfen.
     let sofort = matches!(fort, Fortschreibung::Sofort);
-    let mut halden: Vec<Expertenhalde> = (0..ebenen.len()).map(|_| Expertenhalde::new()).collect();
+    // Die festen Experten aus frueheren Aufrufen (nur mit Expertenfilter).
+    let mut halden: Vec<Expertenhalde> = (0..ebenen.len()).map(|i| gew.feste_halden.get(i).cloned().unwrap_or_default()).collect();
     let zeitspur = std::env::var_os("MYL_V2_ZEIT").is_some();
-    let mut zeit = [0u128; 8];
+    let mut zeit = [0u128; 9];
     let mut uhr = std::time::Instant::now();
-    let messe = |stelle: usize, uhr: &mut std::time::Instant, zeit: &mut [u128; 8]| {
+    let messe = |stelle: usize, uhr: &mut std::time::Instant, zeit: &mut [u128; 9]| {
         if zeitspur {
             zeit[stelle] += uhr.elapsed().as_micros();
             *uhr = std::time::Instant::now();
@@ -2942,6 +3669,7 @@ fn vierstrom_ebenen_innen(
         for (i, (e, _, moe, ve, _, vg)) in ebenen.iter().enumerate() {
             let (a_vorgaben, m_vorgaben) = vg.bloecke();
             let exp_shift = moe.router_frac.saturating_sub(m.config.exp_input_frac);
+            let nur = gew.nur(i);
             let Ebenenstand::Gemisch { mischer, router, geteilt, experten } = &mut gew.master[i] else {
                 return Err(Shardfehler::ArtPasstNicht { ebene: *e });
             };
@@ -2955,7 +3683,7 @@ fn vierstrom_ebenen_innen(
             let (mut ein2_alle, mut t2_je, mut spur2_je) = (Vec::new(), Vec::with_capacity(fs.len()), Vec::with_capacity(fs.len()));
             uhr = std::time::Instant::now();
             let mischer_gew = mischergewichte(m, *e, mischer, form)?;
-            messe(0, &mut uhr, &mut zeit);
+            messe(8, &mut uhr, &mut zeit);
             for x in xs.iter() {
                 uhr = std::time::Instant::now();
                 let (haelfte, mitten) = mischerhaelfte_vorwaerts_mit(m, *e, x, &mischer_gew, a_vorgaben)?;
@@ -2976,6 +3704,7 @@ fn vierstrom_ebenen_innen(
             let vor_block = std::time::Instant::now();
             let mut bloecke_teile = gemischbloecke_vorwaerts_stapel(
                 m, moe, &ein2_alle, (&rw, &rs), experten, &mut halden[i], geteilt_gew.as_ref(), m_vorgaben, &ve.gemisch_aus_fracs, tab, exp_shift, form,
+                nur.as_ref(),
             )
             .into_iter();
             if zeitspur {
@@ -2987,8 +3716,9 @@ fn vierstrom_ebenen_innen(
             for (k, ((haelfte, mitten), (t2s, spur2))) in haelften.into_iter().zip(mitten_je).zip(t2_je.into_iter().zip(spur2_je)).enumerate() {
                 let mut neu = Vec::with_capacity(mitten.len());
                 let (mut ein2s, mut bloecke, mut teile) = (Vec::with_capacity(mitten.len()), Vec::with_capacity(mitten.len()), Vec::with_capacity(mitten.len()));
-                for (xm, t2) in mitten.iter().zip(&t2s) {
+                for (p, (xm, t2)) in mitten.iter().zip(&t2s).enumerate() {
                     let (block, teil) = bloecke_teile.next().expect("ein Block je Position");
+                    routing_aufzeichnen(*e, fs[k], p, &teil.experten);
                     neu.push(integer_llm_kernels::vierstrom::einspeisen(xm, &ve.vor_gemisch.ein_fracs, t2, t_frac, &block, &ve.gemisch_aus_fracs, ziel));
                     ein2s.push(ein2_iter.next().expect("ein Eingang je Position"));
                     bloecke.push(block);
@@ -3007,12 +3737,31 @@ fn vierstrom_ebenen_innen(
         let auftraege: Vec<(usize, usize)> = (0..fs.len()).flat_map(|k| (0..n_pos[k]).map(move |p| (k, p))).collect();
         let vorn: Vec<(Vec<i32>, crate::model::vierstrom::Torblockspur)> =
             auftraege.iter().map(|&(k, p)| m.vierstrom_kopf_logits(&xs[k][p], LOGIT_FRAC)).collect();
+        // ⚑ Verlust nur auf der Antwort: Position `p` sagt Token `p + 1`
+        //   voraus; liegt das vor der ersten zaehlenden Position, ist der
+        //   Gradient null (und wird nicht gerechnet).
+        let ab_je: Vec<usize> = match &*fort {
+            Fortschreibung::Sammeln(sm) => fs.iter().map(|&f| sm.verlust_ab(f)).collect(),
+            _ => vec![0; fs.len()],
+        };
+        // Das Gewicht je Auftrag (Entscheidungstoken, siehe `Sammlung::kern_setzen`).
+        let gewicht_je: Vec<i32> = match &*fort {
+            Fortschreibung::Sammeln(sm) => auftraege.iter().map(|&(k, p)| sm.kerngewicht(fs[k], p + 1)).collect(),
+            _ => vec![1; auftraege.len()],
+        };
         let hinten: Vec<Vec<i32>> = if nur_messen && eingangsgradient.is_none() {
             Vec::new()
         } else {
             integer_llm_kernels::fadenpool::verteilen(auftraege.len(), integer_llm_kernels::linear::kerngrenze(), |a| {
                 let (k, p) = auftraege[a];
-                m.vierstrom_kopf_rueckwaerts(&vorn[a].0, &vorn[a].1, folgen[fs[k]][p + 1], LOGIT_FRAC, PROB_FRAC, G_FRAC)
+                if p + 1 < ab_je[k] {
+                    return vec![0i32; xs[k][p].len()];
+                }
+                let dx = m.vierstrom_kopf_rueckwaerts(&vorn[a].0, &vorn[a].1, folgen[fs[k]][p + 1], LOGIT_FRAC, PROB_FRAC, G_FRAC);
+                match gewicht_je[a] {
+                    1 => dx,
+                    w => dx.into_iter().map(|v| v.saturating_mul(w)).collect(),
+                }
             })
         };
         let mut vorn_iter = vorn.into_iter();
@@ -3042,6 +3791,7 @@ fn vierstrom_ebenen_innen(
             let m_bus = m_vorgaben.aus_frac;
             let n = moe.experts.len();
             let gv = Gemischvorgaben { anzahl_experten: n, gewicht_frac: m.config.prob_frac_bits, logit_zusatz_bits: 6 };
+            let nur = gew.nur(i);
             let Ebenenstand::Gemisch { mischer, router, geteilt, experten } = &mut gew.master[i] else {
                 return Err(Shardfehler::ArtPasstNicht { ebene: *e });
             };
@@ -3075,7 +3825,7 @@ fn vierstrom_ebenen_innen(
             let auf_karte = if KARTE_RUECKWAERTS.load(std::sync::atomic::Ordering::Relaxed) {
                 gemischbloecke_rueckwaerts_stapel(
                     m, moe, experten, halde, form, &g_bloecke, &ein2_alle, &teile_alle, (&rw, &rs), geteilt_gew.as_ref(), &ve.gemisch_aus_fracs,
-                    m_vorgaben, gv, tab, &mut g_router, &mut g_experten, &mut g_geteilt, 0,
+                    m_vorgaben, gv, tab, &mut g_router, &mut g_experten, &mut g_geteilt, 0, nur.as_ref(),
                 )
                 .unwrap_or_else(|f| panic!("Ebene {e}: die Karte fiel mitten im Rueckweg aus ({f}); die Summen sind halb, den Lauf neu starten"))
             } else {
@@ -3087,7 +3837,7 @@ fn vierstrom_ebenen_innen(
                     .map(|p| {
                         gemischblock_rueckwaerts(
                             m, moe, experten, halde, form, &g_bloecke[p], &ein2_alle[p], &teile_alle[p], (&rw, &rs), geteilt_gew.as_ref(),
-                            &ve.gemisch_aus_fracs, m_vorgaben, gv, tab, &mut g_router, &mut g_experten, &mut g_geteilt,
+                            &ve.gemisch_aus_fracs, m_vorgaben, gv, tab, &mut g_router, &mut g_experten, &mut g_geteilt, nur.as_ref(),
                         )
                     })
                     .collect(),
@@ -3112,7 +3862,7 @@ fn vierstrom_ebenen_innen(
             messe(3, &mut uhr, &mut zeit);
             // 4. Die Mischerhaelften der Gruppe rueckwaerts (Zustand auf einmal).
             let mit_eingang = i > 0 || eingangsgradient.is_some();
-            let (dx_ein_je, dx_rest_je, mischer_gradienten) = mischerhaelften_rueckwaerts(m, *e, haelften, &dx_mitten_je, a_vorgaben, mit_eingang);
+            let (dx_ein_je, dx_rest_je, mischer_gradienten) = mischerhaelften_rueckwaerts(m, *e, haelften, &dx_mitten_je, a_vorgaben, mit_eingang, mit_mischer);
             for (k, (dx_ein, dx_rest)) in dx_ein_je.into_iter().zip(dx_rest_je).enumerate() {
                 if i == 0 && eingangsgradient.is_some() {
                     rest_unten[k] = dx_rest;
@@ -3170,12 +3920,34 @@ fn vierstrom_ebenen_innen(
             }
         }
     }
+    // Die festen Experten fuer die naechsten Aufrufe behalten: nur mit
+    // Expertenfilter und nur die ausserhalb davon (die lernenden aendern sich).
+    if gew.feste_halden.len() < halden.len() {
+        gew.feste_halden.resize_with(halden.len(), Expertenhalde::new);
+    }
+    for (i, halde) in halden.into_iter().enumerate() {
+        if let Some(nur) = gew.nur(i) {
+            for (nr, q) in halde {
+                if !nur.contains(&nr) {
+                    gew.feste_halden[i].entry(nr).or_insert(q);
+                }
+            }
+        }
+    }
     if zeitspur {
         let ms = |i: usize| zeit[i] / 1000;
         eprintln!(
-            "[V2 Zeit] Mischer vorwaerts {} ms | Gemisch vorwaerts {} ms (Block {}) | Kopf {} ms | Gemisch rueckwaerts {} ms (Block {}) | Mischer rueckwaerts {} ms | Fortschreibung {} ms",
-            ms(0), ms(1), ms(6), ms(2), ms(3), ms(7), ms(4), ms(5)
+            "[V2 Zeit] Mischergewichte {} ms | Mischer vorwaerts {} ms | Gemisch vorwaerts {} ms (Block {}) | Kopf {} ms | Gemisch rueckwaerts {} ms (Block {}) | Mischer rueckwaerts {} ms | Fortschreibung {} ms",
+            ms(8), ms(0), ms(1), ms(6), ms(2), ms(3), ms(7), ms(4), ms(5)
         );
+        let tz: Vec<u64> = MISCHER_TEILZEIT.iter().map(|z| z.swap(0, std::sync::atomic::Ordering::Relaxed) / 1000).collect();
+        eprintln!("[V2 Zeit] Mischer vorwaerts davon: Torblock {} ms | Achtsamkeit {} ms | Zustandsschicht {} ms", tz[0], tz[1], tz[2]);
+        let zz: Vec<u64> = crate::model::ZUSTAND_TEILZEIT.iter().map(|z| z.swap(0, std::sync::atomic::Ordering::Relaxed) / 1000).collect();
+        eprintln!("[V2 Zeit] Zustandsschicht davon: Projektionen {} | Faltung {} | Vorbereitung {} | Rekurrenz {} | Ausgangstor {} | Mitschnitt {} | out_proj {} ms", zz[0], zz[1], zz[2], zz[3], zz[4], zz[5], zz[6]);
+        let gt: Vec<u64> = GEMISCH_TEILZEIT.iter().map(|z| z.swap(0, std::sync::atomic::Ordering::Relaxed) / 1000).collect();
+        eprintln!("[V2 Zeit] Gemischblock vorwaerts davon: Router {} | Halde {} | Experten {} | geteilt {} ms", gt[0], gt[1], gt[2], gt[3]);
+        let rt: Vec<u64> = RUECK_TEILZEIT.iter().map(|z| z.swap(0, std::sync::atomic::Ordering::Relaxed) / 1000).collect();
+        eprintln!("[V2 Zeit] Mischer rueckwaerts davon: Einspeisen {} | Mischer {} | Torblock {} ms", rt[0], rt[1], rt[2]);
         let [hoch, kerne, runter, addiert, aufrufe] = integer_llm_kernels::ressourcen::beschleunigt::rueckweg::zeit_nehmen();
         if aufrufe > 0 {
             eprintln!(
@@ -3375,7 +4147,7 @@ fn vierstrom_letzte_ebene_innen(
             let (ein2, t2, spur2) = m.torblock_mit_spur(&ve.vor_gemisch, x_mitte);
             let t2 = t2.ok_or(Shardfehler::ArtPasstNicht { ebene: e })?;
             let (block, teil) =
-                gemischblock_vorwaerts(m, moe, &ein2, (&rw, &rs), experten, &mut halde, geteilt_gew.as_ref(), m_vorgaben, acc_mlp, tab, exp_shift, form);
+                gemischblock_vorwaerts(m, moe, &ein2, (&rw, &rs), experten, &mut halde, geteilt_gew.as_ref(), m_vorgaben, acc_mlp, tab, exp_shift, form, None);
             let x_neu = integer_llm_kernels::vierstrom::einspeisen(
                 x_mitte, &ve.vor_gemisch.ein_fracs, &t2, t_frac, &block, &ve.gemisch_aus_fracs, &vs.schluss.ein_fracs,
             );
@@ -3388,7 +4160,7 @@ fn vierstrom_letzte_ebene_innen(
             let g_block: Vec<i32> = eg.d_aus.iter().map(|&d| begrenze(rescale_i64(i64::from(d), G_FRAC, m_bus))).collect();
             let eingang_mlp = gemischblock_rueckwaerts(
                 m, moe, experten, &mut halde, form, &g_block, &ein2, &teil, (&rw, &rs), geteilt_gew.as_ref(), acc_mlp, m_vorgaben, gv,
-                tab, &mut g_router, &mut g_experten, &mut g_geteilt,
+                tab, &mut g_router, &mut g_experten, &mut g_geteilt, None,
             );
             if let Some((_, t1s, _, a_spur, g_attn, _)) = mischerteil.as_mut() {
                 // Eingang des Gemischs → Torblock vor dem Gemisch → plus die
@@ -3432,6 +4204,7 @@ fn vierstrom_letzte_ebene_innen(
                     crate::trainingsschleife::tor_vorgaben(m),
                     integer_llm_kernels::trainingsschritt::Aufmerksamkeitsvorgaben { aus_frac: G_FRAC, ..a_vorgaben },
                     a_vorgaben.act_frac,
+                    true,
                 );
                 Some(vec![a_grad.q, a_grad.k, a_grad.v, a_grad.o])
             }
@@ -4110,7 +4883,21 @@ pub fn zeilenbreiten_dicht(
     is: usize,
 ) -> std::collections::BTreeMap<Matrixkennung, usize> {
     let b = breiten_der_ebene(m, is);
-    (0..7u8).map(|n| (Matrixkennung::Dicht(n), b[n as usize])).collect()
+    let mut aus: std::collections::BTreeMap<Matrixkennung, usize> = (0..7u8).map(|n| (Matrixkennung::Dicht(n), b[n as usize])).collect();
+    // ⚑ **Und die Zustandsschicht, falls das Modell eine hat** (2026-12-24,
+    //   die Hybriden mit dichtem Block), aus den Tensoren wie im Gemischweg.
+    if let Some(zs) = m.layers.iter().find_map(|l| match &l.mischer {
+        crate::model::Mischer::Zustand(zs) => Some(zs),
+        _ => None,
+    }) {
+        for (n, t) in [&zs.in_proj_qkv, &zs.in_proj_z, &zs.in_proj_b, &zs.in_proj_a, &zs.out_proj, &zs.conv1d]
+            .into_iter()
+            .enumerate()
+        {
+            aus.insert(Matrixkennung::Zustand(n as u8), t.cols());
+        }
+    }
+    aus
 }
 
 pub fn sammlung_anwenden(
@@ -4118,8 +4905,68 @@ pub fn sammlung_anwenden(
     gew_stand: &mut Shardgewichte,
     v: &Shardvorgaben,
 ) -> Sammelergebnis {
+    anwenden_mit(sammlung, sammlung.summen.clone(), gew_stand, v, true)
+}
+
+/// Wie [`sammlung_anwenden`], die Sammlung aber verbraucht (2026-12-24): ohne
+/// die Summen vorher zu kopieren (am kleinen Hybriden rund 7 GB in i64 je
+/// Schritt). Dieselben Zahlen.
+pub fn sammlung_anwenden_eigen(mut sammlung: Sammlung, gew_stand: &mut Shardgewichte, v: &Shardvorgaben) -> Sammelergebnis {
+    let summen = std::mem::take(&mut sammlung.summen);
+    anwenden_mit(&sammlung, summen, gew_stand, v, true)
+}
+
+/// Wie [`sammlung_anwenden_eigen`], **ohne die beiden Abdruecke**
+/// (2026-12-24): `delta_commitment` und `abdruck` bleiben leer, die bewegten
+/// Gewichte zaehlt [`Shardgewichte::bewegte_gewichte`]. Fuer ein Training,
+/// das den Abdruck nur am Ende braucht ([`Shardgewichte::abdruck`] gibt dort
+/// denselben Wert); am kleinen Hybriden kosteten die Abdruecke 3,5 von 5,4 s
+/// je Schritt.
+pub fn sammlung_anwenden_ohne_abdruck(mut sammlung: Sammlung, gew_stand: &mut Shardgewichte, v: &Shardvorgaben) -> Sammelergebnis {
+    let summen = std::mem::take(&mut sammlung.summen);
+    anwenden_mit(&sammlung, summen, gew_stand, v, false)
+}
+
+/// Ob ein Master die Uebertragungsform verlaesst ([`ausserhalb_der_form`]),
+/// verteilt auf die Kerne der CPU (2026-12-24).
+fn verlaesst_die_form(mm: &[Master]) -> bool {
+    let faeden = integer_llm_kernels::linear::kerngrenze().max(1);
+    if mm.len() < (1 << 18) || faeden < 2 {
+        return ausserhalb_der_form(mm).is_some();
+    }
+    let je = mm.len().div_ceil(faeden);
+    std::thread::scope(|bereich| {
+        let griffe: Vec<_> = mm.chunks(je).map(|c| bereich.spawn(move || ausserhalb_der_form(c).is_some())).collect();
+        // Alle Griffe einsammeln (kein Abbruch beim ersten Treffer).
+        let mut ausserhalb = false;
+        for h in griffe {
+            ausserhalb |= h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+        }
+        ausserhalb
+    })
+}
+
+fn anwenden_mit(
+    sammlung: &Sammlung,
+    mut summen: std::collections::BTreeMap<(usize, Matrixkennung), (u64, Vec<i64>)>,
+    gew_stand: &mut Shardgewichte,
+    v: &Shardvorgaben,
+    abdruecke: bool,
+) -> Sammelergebnis {
     let mut aus_der_form: Option<usize> = None;
-    let mut summen = sammlung.summen.clone();
+    let uhr_an = std::time::Instant::now();
+    // ⚑ Gemeinsamer Bezug: das Betragsmaximum ueber alle Matrizen, die
+    // diesen Schritt wirklich lernen (Auswahl und Expertenfilter).
+    let bezug: Option<u64> = (sammlung.normiert && sammlung.gemeinsamer_bezug).then(|| {
+        summen
+            .iter()
+            .filter(|((i, k), _)| sammlung.auswahl.erlaubt(*k) && sammlung.experte_erlaubt(*i, *k))
+            .flat_map(|(_, (_, s))| s.iter().map(|v| v.unsigned_abs()))
+            .max()
+            .unwrap_or(0)
+    });
+    let t_bezug = uhr_an.elapsed().as_millis();
+    let (mut t_schritt, mut t_form) = (0u128, 0u128);
     for ((i, k), (versatz, summe)) in summen.iter_mut() {
         let ebene_global = v.von + i;
         let Some(mm) = gew_stand.master[*i].matrix_mut(*k) else {
@@ -4141,30 +4988,55 @@ pub fn sammlung_anwenden(
         // die nicht ausgewaehlt ist, bekommt gar nichts; sie zu
         // sammeln und dann zu verwerfen waere dasselbe Ergebnis mit
         // mehr Arbeit, aber der Sammler weiss die Auswahl nicht.
-        if !sammlung.auswahl.erlaubt(*k) {
+        if !sammlung.auswahl.erlaubt(*k) || !sammlung.experte_erlaubt(*i, *k) {
             continue;
         }
+        let uhr_s = std::time::Instant::now();
         if sammlung.normiert {
             // ⚑ **Je Zeile, wenn die Breite bekannt ist** (Fund 206).
             // `schritt_normiert_je_zeile` faellt bei Breite 0 selbst auf
             // die Matrixnormierung zurueck, also steht hier kein zweiter
             // Zweig, der auseinanderlaufen koennte.
-            schritt_normiert_je_zeile(mm, summe, sammlung.zeilenbreite(*k), kn, sammlung.nenner_fuer(*k, v.lr_nenner));
+            let breite = sammlung.zeilenbreite(*k);
+            match bezug {
+                Some(g) if breite > 0 && mm.len().is_multiple_of(breite) => {
+                    schritt_normiert_je_zeile_bezug(mm, summe, breite, kn, sammlung.nenner_fuer(*k, v.lr_nenner), g);
+                }
+                _ => {
+                    schritt_normiert_je_zeile(mm, summe, breite, kn, sammlung.nenner_fuer(*k, v.lr_nenner));
+                }
+            }
         } else {
             schritt_aus_summe(mm, summe, kn);
         }
-        if aus_der_form.is_none() && ausserhalb_der_form(mm).is_some() {
+        t_schritt += uhr_s.elapsed().as_millis();
+        let uhr_f = std::time::Instant::now();
+        if aus_der_form.is_none() && verlaesst_die_form(mm) {
             aus_der_form = Some(ebene_global);
         }
+        t_form += uhr_f.elapsed().as_millis();
     }
+    let uhr_ab = std::time::Instant::now();
 
-    let deltas = gew_stand.deltas();
-    let delta_scheiben: Vec<&[Master]> = deltas.iter().map(|v| v.as_slice()).collect();
-    let flach: Vec<&[Master]> = gew_stand.master.iter().flat_map(|e| e.matrizen()).collect();
-    let bewegte = deltas.iter().flat_map(|d| d.iter()).filter(|v| **v != 0).count();
+    // ⚑ **Beide Abdruecke zugleich, die Deltas Matrix fuer Matrix**
+    //   (2026-12-24): dieselben Werte wie `trainingsabdruck` ueber
+    //   `deltas()` und ueber alle Master, ohne alle Deltas zugleich anzulegen.
+    let gew_ref = &*gew_stand;
+    let ((delta_commitment, bewegte), abdruck) = if abdruecke {
+        std::thread::scope(|bereich| {
+            let deltas = bereich.spawn(move || gew_ref.delta_abdruck());
+            let abdruck = gew_ref.abdruck();
+            (deltas.join().unwrap_or_else(|p| std::panic::resume_unwind(p)), abdruck)
+        })
+    } else {
+        ((String::new(), gew_ref.bewegte_gewichte()), String::new())
+    };
+    if std::env::var_os("MYL_V2_ZEIT").is_some() {
+        eprintln!("[V2 Zeit] anwenden: Bezug {t_bezug} ms, Schritte {t_schritt} ms, Formpruefung {t_form} ms, Abdruecke {} ms", uhr_ab.elapsed().as_millis());
+    }
     Sammelergebnis {
-        delta_commitment: trainingsabdruck(&delta_scheiben),
-        abdruck: trainingsabdruck(&flach),
+        delta_commitment,
+        abdruck,
         bewegte_gewichte: bewegte,
         gewichte_gesamt: gew_stand.gewichte_gesamt(),
         aus_der_form,
@@ -4204,6 +5076,7 @@ pub fn rueckwaerts_mit(
     let grad_lut = silu_grad_aus_lut(&m.silu_lut);
     let mut g = g_aus.to_vec();
     let mut aus_der_form: Option<usize> = None;
+    let sammeln = matches!(*fort, Fortschreibung::Sammeln(_));
 
     for (i, e) in (v.von..v.bis).enumerate().rev() {
         let ebene = &m.layers[e];
@@ -4217,6 +5090,7 @@ pub fn rueckwaerts_mit(
         };
         g = match (&ebene.ffn, &mitschnitt.spuren[i]) {
             (Feedforward::Dense(mlp), Ebenenmitschnitt::Dicht(spur)) => {
+                let uhr = std::time::Instant::now();
                 let is = mlp.gate_proj.shape[0];
                 let breiten = breiten_der_ebene(m, is);
                 let Ebenenstand::Dicht(master) = &gew_stand.master[i] else {
@@ -4264,12 +5138,13 @@ pub fn rueckwaerts_mit(
                     );
                     versatz += laenge;
                 }
+                ebenen_teilzeit_dazu(0, uhr);
                 gr.eingang
             }
-            (Feedforward::Moe(moe), Ebenenmitschnitt::Gemisch(spur)) => gemisch_rueckwaerts(
+            (Feedforward::Dense(mlp), Ebenenmitschnitt::Gemisch(spur)) => zustand_dicht_rueckwaerts(
                 m,
                 ebene,
-                moe,
+                mlp,
                 &mut gew_stand.master[i],
                 e,
                 i,
@@ -4281,15 +5156,52 @@ pub fn rueckwaerts_mit(
                 fort,
                 form,
             )?,
+            (Feedforward::Moe(moe), Ebenenmitschnitt::Gemisch(spur)) => {
+                let nur = gew_stand.nur(i);
+                gemisch_rueckwaerts(
+                    m,
+                    ebene,
+                    moe,
+                    &mut gew_stand.master[i],
+                    e,
+                    i,
+                    v,
+                    spur,
+                    &mitschnitt.eingaenge[i],
+                    &g,
+                    tab,
+                    fort,
+                    form,
+                    nur.as_ref(),
+                )?
+            }
             _ => return Err(Shardfehler::ArtPasstNicht { ebene: e }),
         };
-        if aus_der_form.is_none()
+        if !sammeln
+            && aus_der_form.is_none()
             && gew_stand.master[i].matrizen().iter().any(|mm| ausserhalb_der_form(mm).is_some())
         {
             aus_der_form = Some(e);
         }
     }
 
+    // ⚑ **Beim Sammeln bleiben die Master stehen** (2026-12-24): kein Delta,
+    //   kein Abdruck, keine Formpruefung. Bis dahin bildete jeder Aufruf, also
+    //   jede Folge, Deltas und zwei Abdruecke ueber alle Master (am kleinen
+    //   Hybriden ueber 15 Ebenen rund 660 MB je Folge, knapp die Haelfte des
+    //   Rueckwegs auf der Karte); gelesen hat sie kein Aufrufer, der sammelt.
+    //   Abdruck und Bewegung liefert dort `sammlung_anwenden`.
+    if sammeln {
+        return Ok(Shardergebnis {
+            eingang: g,
+            eingang_frac: m.layers[v.von].scales.residual_in_frac.clone(),
+            delta_commitment: String::new(),
+            abdruck: String::new(),
+            bewegte_gewichte: 0,
+            gewichte_gesamt: gew_stand.gewichte_gesamt(),
+            aus_der_form: None,
+        });
+    }
     let deltas = gew_stand.deltas();
     let delta_scheiben: Vec<&[Master]> = deltas.iter().map(|v| v.as_slice()).collect();
     let flach: Vec<&[Master]> =
@@ -4305,6 +5217,281 @@ pub fn rueckwaerts_mit(
         gewichte_gesamt: gew_stand.gewichte_gesamt(),
         aus_der_form,
     })
+}
+
+/// Der Rueckwaertslauf einer **Zustandsschicht mit dichtem Block** fuer eine
+/// Folge (2026-12-24, [`Ebenenstand::ZustandDicht`]): die Gruppe aus einer
+/// Folge ([`zustand_dicht_rueckwaerts_gruppe`]), eine Rechnung fuer beide.
+#[allow(clippy::too_many_arguments)]
+fn zustand_dicht_rueckwaerts(
+    m: &IntegerModel,
+    ebene: &crate::model::TransformerLayer,
+    mlp: &crate::model::DenseMlp,
+    stand: &mut Ebenenstand,
+    e: usize,
+    i: usize,
+    v: &Shardvorgaben,
+    spur: &Gemischebenenspur,
+    hidden: &[Vec<i16>],
+    g_aus: &[Vec<i32>],
+    tab: Ebenentabellen<'_>,
+    fort: &mut Fortschreibung<'_>,
+    form: Formregel,
+) -> Result<Vec<Vec<i32>>, Shardfehler> {
+    let mut eingaenge = zustand_dicht_rueckwaerts_gruppe(m, ebene, mlp, stand, e, i, v, &[spur], &[hidden], &[g_aus], tab, fort, form)?;
+    Ok(eingaenge.pop().expect("eine Folge"))
+}
+
+/// Der Rueckwaertslauf einer **Zustandsschicht mit dichtem Block fuer eine
+/// Gruppe von Folgen** (2026-12-24, [`Ebenenstand::ZustandDicht`]).
+///
+/// ⚑ **Der Rahmen wie in [`gemisch_rueckwaerts`]** (zweite Residualaddition,
+/// zweite Normierung, Zustandsschicht ueber `zustandstraining`, erste
+/// Normierung, erste Residualaddition), der Block fuer alle Positionen aller
+/// Folgen auf einmal ([`mlp_rueckwaerts_gruppe`]: auf den Karten, wenn sie
+/// eingeschaltet sind, sonst je Position auf der CPU, dieselben Zahlen), die
+/// Zustandsschicht als Gruppe (`zustandstraining::rueckwaerts_gruppe`). `dL/dW`
+/// je Matrix als exakte Summe ueber die Gruppe (je Produkt begrenzt), wie die
+/// Gruppen im Gemischweg. Fortgeschrieben wird in der kanonischen Reihenfolge
+/// des Standes, erst die sechs Matrizen der Zustandsschicht, dann Gate, Up,
+/// Down, mit fortlaufendem Indexversatz.
+#[allow(clippy::too_many_arguments)]
+fn zustand_dicht_rueckwaerts_gruppe(
+    m: &IntegerModel,
+    ebene: &crate::model::TransformerLayer,
+    mlp: &crate::model::DenseMlp,
+    stand: &mut Ebenenstand,
+    e: usize,
+    i: usize,
+    v: &Shardvorgaben,
+    spuren: &[&Gemischebenenspur],
+    hidden: &[&[Vec<i16>]],
+    g_aus: &[&[Vec<i32>]],
+    tab: Ebenentabellen<'_>,
+    fort: &mut Fortschreibung<'_>,
+    form: Formregel,
+) -> Result<Vec<Vec<Vec<i32>>>, Shardfehler> {
+    use integer_llm_kernels::fixed_point::rescale_i64;
+    use integer_llm_kernels::trainingsschritt::{begrenze, je_position_verteilt, mlp_rueckwaerts_gruppe, normrueckwaerts, Mlpgewichte};
+
+    let Ebenenstand::ZustandDicht { mischer, mlp: mm } = stand else {
+        return Err(Shardfehler::ArtPasstNicht { ebene: e });
+    };
+    let crate::model::Mischer::Zustand(zs) = &ebene.mischer else {
+        return Err(Shardfehler::ArtPasstNicht { ebene: e });
+    };
+    if spuren.len() != hidden.len() || g_aus.len() != hidden.len() {
+        return Err(Shardfehler::ArtPasstNicht { ebene: e });
+    }
+    let mut zspuren: Vec<&crate::model::Zustandsspur> = Vec::with_capacity(spuren.len());
+    for ((spur, h), g) in spuren.iter().zip(hidden).zip(g_aus) {
+        let Some(zspur) = spur.zustand.as_deref() else {
+            return Err(Shardfehler::ArtPasstNicht { ebene: e });
+        };
+        if spur.dicht.len() != h.len() || g.len() != h.len() {
+            return Err(Shardfehler::ArtPasstNicht { ebene: e });
+        }
+        zspuren.push(zspur);
+    }
+    let sc = &ebene.scales;
+    let is = mlp.gate_proj.shape[0];
+    let f = form.fuer_ebene(ebene);
+    let vg = vorgaben_der_ebene(m, sc, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, f);
+    let (a_vorgaben, m_vorgaben) = vg.bloecke();
+    let aus_frac = vg.aus_frac;
+    let a_bus = a_vorgaben.aus_frac;
+    let m_bus = m_vorgaben.aus_frac;
+    let mid_bus = sc.residual_mid_frac.iter().copied().max().unwrap_or(0);
+    let in_bus = sc.residual_in_frac.iter().copied().max().unwrap_or(0);
+    let breiten = breiten_der_ebene(m, is);
+    let w: Vec<(Vec<i8>, Vec<u8>)> = (0..3).map(|n| gewicht_aus_master_als(&mm[n], breiten[4 + n], MASTER_FRAC, f)).collect();
+    let mw = Mlpgewichte {
+        gate: &w[0].0,
+        gate_skalen: &w[0].1,
+        up: &w[1].0,
+        up_skalen: &w[1].1,
+        down: &w[2].0,
+        down_skalen: &w[2].1,
+        drehung: crate::trainingsschleife::mlpdrehungen(mlp),
+    };
+
+    // ⚑ **Der dichte Block fuer alle Positionen aller Folgen auf einmal.**
+    let uhr_block = std::time::Instant::now();
+    let g_bloecke: Vec<Vec<i32>> = g_aus
+        .iter()
+        .flat_map(|ga| ga.iter())
+        .map(|g_y| g_y.iter().enumerate().map(|(k, x)| begrenze(rescale_i64(i64::from(*x), aus_frac[k], m_bus))).collect())
+        .collect();
+    let g_ref: Vec<&[i32]> = g_bloecke.iter().map(Vec::as_slice).collect();
+    let x_ref: Vec<&[i16]> = spuren.iter().flat_map(|s| s.norm_mitte.iter().map(Vec::as_slice)).collect();
+    let sp_ref: Vec<&integer_llm_kernels::mlp::Mlpspur> = spuren.iter().flat_map(|s| s.dicht.iter()).collect();
+    let (eingaenge_mlp, g_mlp) = mlp_rueckwaerts_gruppe(&g_ref, &x_ref, &sp_ref, &mw, tab.silu, tab.silu_grad, m_vorgaben);
+    drop(g_bloecke);
+    ebenen_teilzeit_dazu(1, uhr_block);
+
+    // Die zweite Normierung, dann beide Zweige der ersten Addition, je Position.
+    let uhr_mischer = std::time::Instant::now();
+    // ⚑ Je Position unabhaengig, also verteilt auf die Faeden (2026-12-24;
+    //   in einem Faden rund 115 ms je Normierung am kleinen Hybriden).
+    let laengen: Vec<usize> = hidden.iter().map(|h| h.len()).collect();
+    let anfaenge: Vec<usize> = laengen.iter().scan(0usize, |a, n| { let b = *a; *a += n; Some(b) }).collect();
+    let g_residual: Vec<Vec<Vec<i32>>> = je_position_verteilt(&laengen, |s, nr| {
+        let (spur, g_y, ein) = (spuren[s], &g_aus[s][nr], &eingaenge_mlp[anfaenge[s] + nr]);
+        let g_norm = normrueckwaerts(
+            ein,
+            &spur.residual[nr],
+            &sc.residual_mid_frac,
+            &ebene.post_attention_layernorm_gamma.data,
+            &ebene.post_attention_layernorm_gamma.shifts,
+            &spur.norm_mitte_spur[nr],
+            m.inv_n_q20,
+            m_vorgaben.act_frac,
+            mid_bus,
+        );
+        g_y.iter()
+            .zip(g_norm.iter())
+            .enumerate()
+            .map(|(k, (a, b))| begrenze(rescale_i64(i64::from(*a), aus_frac[k], sc.residual_mid_frac[k]) + rescale_i64(i64::from(*b), mid_bus, sc.residual_mid_frac[k])))
+            .collect()
+    });
+    drop(eingaenge_mlp);
+
+    // Durch die Zustandsschicht, alle Folgen als eine Gruppe, auf demselben Bus
+    // wie im Gemischweg.
+    let g_attn: Vec<Vec<Vec<i32>>> = je_position_verteilt(&laengen, |s, nr| {
+        g_residual[s][nr].iter().enumerate().map(|(k, x)| begrenze(rescale_i64(i64::from(*x), sc.residual_mid_frac[k], a_bus))).collect()
+    });
+    let (mischer_eingaenge, mischer_gradienten) = {
+        let Mischerstand::Zustand(z) = &*mischer else {
+            return Err(Shardfehler::ArtPasstNicht { ebene: e });
+        };
+        let zs_master = zustandsschicht_aus_mastern(zs, z, form);
+        let d_aus: Vec<&[Vec<i32>]> = g_attn.iter().map(Vec::as_slice).collect();
+        let (eingaenge, gr) =
+            crate::zustandstraining::rueckwaerts_gruppe(m, ebene, &zs_master, &zspuren, &d_aus, a_bus, ZUSTAND_ABSTAND, ebene.scales.norm_attn_frac, true);
+        (eingaenge, [gr.in_proj_qkv, gr.in_proj_z, gr.in_proj_b, gr.in_proj_a, gr.out_proj, gr.faltung])
+    };
+
+    // Durch die erste Normierung und die erste Residualaddition, je Position.
+    let eingaenge: Vec<Vec<Vec<i32>>> = je_position_verteilt(&laengen, |s, nr| {
+        let (spur, h, m_ein, g_res) = (spuren[s], hidden[s], &mischer_eingaenge[s], &g_residual[s]);
+        let g_norm = normrueckwaerts(
+            &m_ein[nr],
+            &h[nr],
+            &sc.residual_in_frac,
+            &ebene.input_layernorm_gamma.data,
+            &ebene.input_layernorm_gamma.shifts,
+            &spur.norm_ein_spur[nr],
+            m.inv_n_q20,
+            a_vorgaben.act_frac,
+            in_bus,
+        );
+        g_res[nr]
+            .iter()
+            .zip(g_norm.iter())
+            .enumerate()
+            .map(|(k, (a, b))| begrenze(rescale_i64(i64::from(*a), sc.residual_mid_frac[k], sc.residual_in_frac[k]) + rescale_i64(i64::from(*b), in_bus, sc.residual_in_frac[k])))
+            .collect()
+    });
+    ebenen_teilzeit_dazu(2, uhr_mischer);
+    let uhr_fort = std::time::Instant::now();
+
+    // ⚑ Der Schritt, in kanonischer Reihenfolge mit fortlaufendem Versatz;
+    //   exakte Summen ueber die Gruppe (beim Sammeln ungekappt).
+    let kn = vg.aufmerksamkeit.kennung;
+    let mut versatz = 0u64;
+    for (nr, (matrix, gg)) in mischer.matrizen_mut().iter_mut().zip(mischer_gradienten).enumerate() {
+        let laenge = matrix.len() as u64;
+        fort.tue_i64_eigen(i, Matrixkennung::Zustand(nr as u8), matrix, gg, Schrittkennung { index_versatz: versatz, ..kn }, v.lr_nenner);
+        versatz += laenge;
+    }
+    for (nr, (matrix, gg)) in mm.iter_mut().zip(g_mlp).enumerate() {
+        let laenge = matrix.len() as u64;
+        fort.tue_i64_eigen(i, Matrixkennung::Dicht(4 + nr as u8), matrix, gg, Schrittkennung { index_versatz: versatz, ..kn }, v.lr_nenner);
+        versatz += laenge;
+    }
+    if std::env::var_os("MYL_V2_ZEIT").is_some() {
+        eprintln!("[V2 Zeit] Ebene {e}: Fortschreiben {} ms", uhr_fort.elapsed().as_millis());
+    }
+    Ok(eingaenge)
+}
+
+/// **Der Rueckwaertslauf eines Bereichs fuer eine Gruppe von Folgen**
+/// (2026-12-24, `ebenen_training`): je Ebene alle Folgen auf einmal, dichte
+/// Ebenen ueber `trainingsschritt::gradienten_der_ebene_gruppe`, Zustandsebenen
+/// mit dichtem Block ueber [`zustand_dicht_rueckwaerts_gruppe`]. Auf den Karten
+/// (wenn eingeschaltet) wird so jede Matrix einmal je Gruppe gerechnet statt
+/// einmal je Folge. `dL/dW` je Matrix als exakte Summe ueber die Gruppe (beim
+/// Sammeln ungekappt, `addiere_i64`), wie die Gruppen im Gemischweg; ohne
+/// Saettigung dieselben Zahlen wie Folge fuer Folge. Gemischebenen traegt
+/// dieser Weg nicht (`ArtPasstNicht`); dort rechnet `rueckwaerts_mit` je Folge.
+/// Gibt je Folge den Gradienten nach dem Eingang des Bereichs.
+pub fn rueckwaerts_gruppe(
+    m: &IntegerModel,
+    gew_stand: &mut Shardgewichte,
+    v: &Shardvorgaben,
+    mitschnitte: &[&Shardmitschnitt],
+    g_aus: &[Vec<Vec<i32>>],
+    fort: &mut Fortschreibung<'_>,
+) -> Result<Vec<Vec<Vec<i32>>>, Shardfehler> {
+    use integer_llm_kernels::trainingsschritt::gradienten_der_ebene_gruppe;
+    if v.von >= v.bis || v.bis > m.num_layers || gew_stand.von != v.von || gew_stand.bis != v.bis || mitschnitte.len() != g_aus.len() {
+        return Err(Shardfehler::BereichUngueltig { von: v.von, bis: v.bis, ebenen: m.num_layers });
+    }
+    let form = gew_stand.form;
+    let grad_lut = silu_grad_aus_lut(&m.silu_lut);
+    let tab = Ebenentabellen { cos: &m.cos_lut, sin: &m.sin_lut, exp: &m.exp_lut, rsqrt: &m.rsqrt_lut, silu: &m.silu_lut, silu_grad: &grad_lut };
+    let mut g: Vec<Vec<Vec<i32>>> = g_aus.to_vec();
+    for (i, e) in (v.von..v.bis).enumerate().rev() {
+        let ebene = &m.layers[e];
+        let hidden: Vec<&[Vec<i16>]> = mitschnitte.iter().map(|ms| ms.eingaenge[i].as_slice()).collect();
+        let g_ref: Vec<&[Vec<i32>]> = g.iter().map(Vec::as_slice).collect();
+        g = match (&ebene.ffn, &gew_stand.master[i]) {
+            (Feedforward::Dense(mlp), Ebenenstand::Dicht(master)) => {
+                let uhr = std::time::Instant::now();
+                let mut spuren: Vec<&integer_llm_kernels::trainingsschritt::Ebenenspur> = Vec::with_capacity(mitschnitte.len());
+                for ms in mitschnitte {
+                    let Ebenenmitschnitt::Dicht(s) = &ms.spuren[i] else {
+                        return Err(Shardfehler::ArtPasstNicht { ebene: e });
+                    };
+                    spuren.push(s);
+                }
+                let is = mlp.gate_proj.shape[0];
+                let breiten = breiten_der_ebene(m, is);
+                let f = form.fuer_ebene(ebene);
+                let umgerechnet: Vec<(Vec<i8>, Vec<u8>)> = (0..7).map(|n| gewicht_aus_master_als(&master[n], breiten[n], MASTER_FRAC, f)).collect();
+                let gew = gewichte_der_ebene(&umgerechnet, ebene);
+                let vg = vorgaben_der_ebene(m, &ebene.scales, e, is, v.schritt, v.lr_zaehler, v.lr_nenner, f);
+                let gr = gradienten_der_ebene_gruppe(gew, &spuren, &hidden, &g_ref, tab, vg);
+                let kn = vg.aufmerksamkeit.kennung;
+                let Ebenenstand::Dicht(master) = &mut gew_stand.master[i] else {
+                    unreachable!("gerade als dicht erkannt")
+                };
+                // Die Summen werden uebernommen, nicht kopiert (2026-12-24).
+                let integer_llm_kernels::trainingsschritt::Ebenengruppengradienten { matrizen, eingaenge } = gr;
+                let mut versatz = 0u64;
+                for (n, (mm, gg)) in master.iter_mut().zip(matrizen).enumerate() {
+                    let laenge = mm.len() as u64;
+                    fort.tue_i64_eigen(i, Matrixkennung::Dicht(n as u8), mm, gg, Schrittkennung { index_versatz: versatz, ..kn }, v.lr_nenner);
+                    versatz += laenge;
+                }
+                ebenen_teilzeit_dazu(0, uhr);
+                eingaenge
+            }
+            (Feedforward::Dense(mlp), Ebenenstand::ZustandDicht { .. }) => {
+                let mut spuren: Vec<&Gemischebenenspur> = Vec::with_capacity(mitschnitte.len());
+                for ms in mitschnitte {
+                    let Ebenenmitschnitt::Gemisch(s) = &ms.spuren[i] else {
+                        return Err(Shardfehler::ArtPasstNicht { ebene: e });
+                    };
+                    spuren.push(s);
+                }
+                zustand_dicht_rueckwaerts_gruppe(m, ebene, mlp, &mut gew_stand.master[i], e, i, v, &spuren, &hidden, &g_ref, tab, fort, form)?
+            }
+            _ => return Err(Shardfehler::ArtPasstNicht { ebene: e }),
+        };
+    }
+    Ok(g)
 }
 
 /// Der Rückwärtslauf **einer** Gemischebene.
@@ -4332,6 +5519,7 @@ fn gemisch_rueckwaerts(
     tab: Ebenentabellen<'_>,
     fort: &mut Fortschreibung<'_>,
     form: Formregel,
+    nur: Option<&std::collections::BTreeSet<u16>>,
 ) -> Result<Vec<Vec<i32>>, Shardfehler> {
     use integer_llm_kernels::fixed_point::rescale_i64;
     use integer_llm_kernels::trainingsschritt::{
@@ -4376,25 +5564,41 @@ fn gemisch_rueckwaerts(
 
     // Die Master aendern sich erst in der Fortschreibung am Ende.
     let mut halde = Expertenhalde::new();
-    for (nr, g_y) in g_aus.iter().enumerate() {
-        let teil = &spur.gemisch[nr];
-        // Die Experten dieser Position, quantisiert aus ihren Mastern.
-        let g_block: Vec<i32> = g_y
-            .iter()
-            .enumerate()
-            .map(|(i, x)| {
-                begrenze(rescale_i64(i64::from(*x), aus_frac[i], m_bus))
+    let g_bloecke: Vec<Vec<i32>> = g_aus
+        .iter()
+        .map(|g_y| g_y.iter().enumerate().map(|(i, x)| begrenze(rescale_i64(i64::from(*x), aus_frac[i], m_bus))).collect())
+        .collect();
+    // ⚑ **Der Gemischblock fuer alle Positionen auf den Karten gebuendelt**,
+    //   wenn das Training sie eingeschaltet hat (2026-12-24, wie im Weg mit
+    //   vier Stroemen: die Experten reihum auf alle bereiten Karten; dieselben
+    //   Zahlen wie je Position), sonst je Position.
+    let auf_karte = if KARTE_RUECKWAERTS.load(std::sync::atomic::Ordering::Relaxed) {
+        gemischbloecke_rueckwaerts_stapel(
+            m, moe, experten, &mut halde, form, &g_bloecke, &spur.norm_mitte, &spur.gemisch, (&rw, &rs), geteilt_gew.as_ref(), &acc_mlp, m_vorgaben, gv,
+            tab, &mut g_router, &mut g_experten, &mut g_geteilt, 0, nur,
+        )
+        .unwrap_or_else(|f| panic!("Ebene {e}: die Karte fiel mitten im Rueckweg aus ({f}); die Summen sind halb, den Lauf neu starten"))
+    } else {
+        None
+    };
+    let eingaenge_mlp: Vec<Vec<i32>> = match auf_karte {
+        Some(v) => v,
+        None => (0..g_bloecke.len())
+            .map(|nr| {
+                gemischblock_rueckwaerts(
+                    m, moe, experten, &mut halde, form, &g_bloecke[nr], &spur.norm_mitte[nr], &spur.gemisch[nr], (&rw, &rs), geteilt_gew.as_ref(), &acc_mlp,
+                    m_vorgaben, gv, tab, &mut g_router, &mut g_experten, &mut g_geteilt, nur,
+                )
             })
-            .collect();
-        let eingang_mlp = gemischblock_rueckwaerts(
-            m, moe, experten, &mut halde, form, &g_block, &spur.norm_mitte[nr], teil, (&rw, &rs), geteilt_gew.as_ref(), &acc_mlp, m_vorgaben, gv,
-            tab, &mut g_router, &mut g_experten, &mut g_geteilt,
-        );
+            .collect(),
+    };
+    for (nr, g_y) in g_aus.iter().enumerate() {
+        let eingang_mlp = &eingaenge_mlp[nr];
 
         // Durch die zweite Normierung, dann beide Zweige der ersten
         // Addition auf die Kanalskala des Residualstroms.
         let g_norm = normrueckwaerts(
-            &eingang_mlp,
+            eingang_mlp,
             &spur.residual[nr],
             &sc.residual_mid_frac,
             &ebene.post_attention_layernorm_gamma.data,
@@ -4730,7 +5934,7 @@ mod standdatei {
 
     fn gewichte(master: Vec<Ebenenstand>) -> Shardgewichte {
         let anfang = master.iter().map(|_| gemisch(&[])).collect();
-        Shardgewichte { master, form: Formregel::Einheitlich(Gewichtsform::Int8), anfang, von: 5, bis: 6 }
+        Shardgewichte { master, form: Formregel::Einheitlich(Gewichtsform::Int8), anfang, von: 5, bis: 6, nur_experten: Vec::new(), feste_halden: Vec::new() }
     }
 
     fn werte(g: &Shardgewichte) -> Vec<Vec<Master>> {
@@ -4945,6 +6149,87 @@ mod vierstrom_v1a_proben {
             assert!(w[1] < w[0], "zwei Ebenen: der Verlust sinkt nicht in jedem Schritt: {zwei:?}");
         }
         assert!(zwei.last() < eine.last(), "zwei Ebenen lernen nicht mehr als eine: {zwei:?} gegen {eine:?}");
+    }
+
+    /// ⚑ **Verlust nur auf der Antwort** (2026-12-21): Mit der ersten
+    /// zaehlenden Position hinter dem Folgenende bewegt ein Schritt nichts;
+    /// mit Position 0 ist er bitgleich mit dem ohne Maske; dazwischen bewegt
+    /// er etwas anderes als ohne Maske.
+    #[test]
+    fn v2_verlust_nur_auf_der_antwort() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs = folgen(m.vocab_size);
+        let l = m.num_layers;
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let von = l - 2;
+        let (eingaenge, _) = vierstrom_abgriffe_ab(&m, &fs, von);
+        let v = Shardvorgaben { von, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+        // Verglichen werden die Master vor und nach dem Anwenden
+        // (`bewegte_gewichte` zaehlt gegen das Original und ist schon vor
+        // jedem Schritt nicht null).
+        let flach = |g: &Shardgewichte| -> Vec<Vec<i32>> { g.master.iter().flat_map(|e| e.matrizen().into_iter().map(|x| x.to_vec()).collect::<Vec<_>>()).collect() };
+        let schritt = |ab: Option<Vec<usize>>| -> (usize, Vec<Vec<i32>>) {
+            let mut gew = Shardgewichte::aus_modell(&m, von, l).expect("Gewichte");
+            let mut sm = Sammlung::normiert();
+            if let Some(a) = ab {
+                sm.verlust_ab_setzen(a);
+            }
+            vierstrom_ebenen_lernen(&m, &mut gew, &v, &fs, &eingaenge, true, &mut Fortschreibung::Sammeln(&mut sm)).expect("V2");
+            // 📌 Erst nach dem Sammeln: Experten bekommen ihren Master beim
+            // ersten Aufruf, davor ist die flache Liste kuerzer.
+            let frisch = flach(&gew);
+            let erg = sammlung_anwenden(&sm, &mut gew, &v);
+            let neu = flach(&gew);
+            let _ = erg;
+            (neu.iter().flatten().zip(frisch.iter().flatten()).filter(|(a, b)| a != b).count(), neu)
+        };
+        let (ohne_n, ohne) = schritt(None);
+        assert!(ohne_n > 0, "ohne Maske bewegt sich nichts");
+        let (null_n, null) = schritt(Some(vec![0; fs.len()]));
+        assert_eq!((null_n, &null), (ohne_n, &ohne), "Maske ab 0 ist nicht bitgleich mit ohne Maske");
+        let (hinten_n, _) = schritt(Some(fs.iter().map(|f| f.len()).collect()));
+        assert_eq!(hinten_n, 0, "Maske hinter dem Ende bewegt trotzdem Gewichte");
+        let (mitte_n, mitte) = schritt(Some(fs.iter().map(|f| f.len() / 2).collect()));
+        assert!(mitte_n > 0 && mitte != ohne, "Maske in der Mitte wirkt nicht");
+    }
+
+    /// **Das Gewicht der Entscheidungstoken wirkt, und Gewicht 1 aendert
+    /// nichts.** Gewicht 1 auf einem Bereich ist bitgleich mit ohne; Gewicht 8
+    /// auf einem Bereich in der zweiten Haelfte bewegt die Master anders; ein
+    /// Bereich hinter dem Ende ist wie ohne.
+    #[test]
+    fn v2_gewicht_der_entscheidungstoken() {
+        let Some(m) = mini() else {
+            eprintln!("MYL_VIERSTROM_MINI nicht gesetzt: Probe uebersprungen");
+            return;
+        };
+        let fs = folgen(m.vocab_size);
+        let l = m.num_layers;
+        let nenner = crate::trainingsschleife::Trainingsvorgaben::vorgabe().lr_nenner;
+        let von = l - 2;
+        let (eingaenge, _) = vierstrom_abgriffe_ab(&m, &fs, von);
+        let v = Shardvorgaben { von, bis: l, schritt: 0, lr_zaehler: 1, lr_nenner: nenner };
+        let flach = |g: &Shardgewichte| -> Vec<Vec<i32>> { g.master.iter().flat_map(|e| e.matrizen().into_iter().map(|x| x.to_vec()).collect::<Vec<_>>()).collect() };
+        type Kern = Option<(Vec<Vec<(usize, usize)>>, i32)>;
+        let schritt = |kern: Kern| -> Vec<Vec<i32>> {
+            let mut gew = Shardgewichte::aus_modell(&m, von, l).expect("Gewichte");
+            let mut sm = Sammlung::normiert();
+            if let Some((sp, w)) = kern {
+                sm.kern_setzen(sp, w);
+            }
+            vierstrom_ebenen_lernen(&m, &mut gew, &v, &fs, &eingaenge, true, &mut Fortschreibung::Sammeln(&mut sm)).expect("V2");
+            let _ = sammlung_anwenden(&sm, &mut gew, &v);
+            flach(&gew)
+        };
+        let hinten: Vec<Vec<(usize, usize)>> = fs.iter().map(|f| vec![(f.len() / 2, f.len())]).collect();
+        let ohne = schritt(None);
+        assert_eq!(schritt(Some((hinten.clone(), 1))), ohne, "Gewicht 1 ist nicht bitgleich mit ohne");
+        assert_ne!(schritt(Some((hinten, 8))), ohne, "Gewicht 8 wirkt nicht");
+        let jenseits: Vec<Vec<(usize, usize)>> = fs.iter().map(|f| vec![(f.len() + 5, f.len() + 9)]).collect();
+        assert_eq!(schritt(Some((jenseits, 8))), ohne, "ein Bereich hinter dem Ende wirkt");
     }
 
     /// ⛔️ **Der Gradient nach dem Eingang zweier Ebenen gegen endliche
@@ -5268,3 +6553,43 @@ mod vierstrom_v1a_proben {
         assert!(verluste.last().expect("Verluste") < &(verluste[0] * 0.995), "der Verlust sinkt zu wenig: {verluste:?}");
     }
 }
+
+#[cfg(test)]
+mod expertenfilter_proben {
+    use super::*;
+
+    /// ⛔️ **Zwei Gewichte: Anfang und Kern** (2026-12-23). Im Anfangsbereich
+    /// gilt das Anfangsgewicht, sonst im Kernbereich das Kerngewicht, sonst 1;
+    /// ohne Anfangsgewicht wie bisher.
+    #[test]
+    fn anfang_und_kern_haben_eigene_gewichte() {
+        let mut s = Sammlung::normiert();
+        s.kern_setzen(vec![vec![(5, 9)]], 8);
+        assert_eq!((s.kerngewicht(0, 4), s.kerngewicht(0, 5), s.kerngewicht(0, 8), s.kerngewicht(0, 9)), (1, 8, 8, 1));
+        assert_eq!(s.kerngewicht(1, 5), 1, "eine Folge ohne Bereiche");
+        s.kern_anfang_setzen(vec![vec![(2, 3)]], 32);
+        assert_eq!((s.kerngewicht(0, 2), s.kerngewicht(0, 3), s.kerngewicht(0, 6)), (32, 1, 8));
+        s.kern_anfang_setzen(vec![vec![(2, 3)]], 1);
+        assert_eq!(s.kerngewicht(0, 2), 1, "Anfangsgewicht 1 heisst ungewichtet");
+    }
+
+    /// ⛔️ **Der Expertenfilter laesst nur die gewaehlten Experten lernen**:
+    /// in Ebene 0 die Experten 3 und 7, in Ebene 1 keinen; Router, geteilter
+    /// Experte und Mischer nie. Ohne Filter alles.
+    #[test]
+    fn nur_die_gewaehlten_experten_lernen() {
+        let mut s = Sammlung::normiert();
+        assert!(s.experte_erlaubt(0, Matrixkennung::Router), "ohne Filter alles");
+        let mut f = std::collections::BTreeMap::new();
+        f.insert(0usize, [3u16, 7].into_iter().collect());
+        s.experten_filter_setzen(f);
+        assert!(s.experte_erlaubt(0, Matrixkennung::Experte(3, 0)));
+        assert!(s.experte_erlaubt(0, Matrixkennung::Experte(7, 2)));
+        assert!(!s.experte_erlaubt(0, Matrixkennung::Experte(4, 0)));
+        assert!(!s.experte_erlaubt(1, Matrixkennung::Experte(3, 0)), "andere Ebene");
+        for k in [Matrixkennung::Router, Matrixkennung::Geteilt(0), Matrixkennung::Aufmerksamkeit(0), Matrixkennung::Zustand(0)] {
+            assert!(!s.experte_erlaubt(0, k), "{k:?} bleibt");
+        }
+    }
+}
+

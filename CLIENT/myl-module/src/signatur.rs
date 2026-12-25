@@ -102,15 +102,35 @@ pub struct Vertrauter {
 }
 
 /// **Die Vertrauensliste** (`vertrauen.json` im Ordner der Einstellungen).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vertrauensliste {
     #[serde(default)]
     pub schluessel: Vec<Vertrauter>,
+    /// ⚑ **Unsignierte Module starten, solange das an ist** (Vorgabe seit
+    /// 2026-12-22, Entscheidung des Projektinhabers): Module sind nicht
+    /// versioniert und werden von ihren Nutzern selbst gebaut; eine Pflicht zur
+    /// Signatur hinderte sie nur. Signiert sein muessen erst verteilte Module,
+    /// etwa aus einem kuenftigen Modulstore; dann steht hier `false`. Eine
+    /// Signatur, die da ist, gilt weiter: Passt sie nicht, startet das Modul
+    /// nicht (sie zu entfernen ist eine bewusste Handlung).
+    #[serde(default = "ja")]
+    pub unsignierte_erlauben: bool,
+}
+
+fn ja() -> bool {
+    true
+}
+
+impl Default for Vertrauensliste {
+    fn default() -> Self {
+        Self { schluessel: Vec::new(), unsignierte_erlauben: true }
+    }
 }
 
 impl Vertrauensliste {
-    /// Liest sie; fehlt die Datei, ist sie leer (dann startet kein Modul).
+    /// Liest sie; fehlt die Datei, ist sie leer (dann starten nur unsignierte
+    /// Module, siehe [`Self::unsignierte_erlauben`]).
     pub fn lesen(pfad: &Path) -> Result<Self, String> {
         match std::fs::read(pfad) {
             Ok(b) => serde_json::from_slice(&b).map_err(|f| format!("{}: {f}", pfad.display())),
@@ -157,13 +177,19 @@ impl Versionsstand {
 pub struct Geprueft {
     pub ordner: PathBuf,
     pub beschreibung: Beschreibung,
-    /// Der Name des Schluessels aus der Vertrauensliste.
+    /// Der Name des Schluessels aus der Vertrauensliste; bei einem
+    /// unsignierten Modul [`UNSIGNIERT`].
     pub signiert_von: String,
+    /// Ob eine Signatur gilt (sonst lief es als unsigniertes Modul durch).
+    pub signiert: bool,
     /// Das Programm, genau die gepruefen Bytes.
     pub programm: Vec<u8>,
     /// SHA-256 des Programms, Hex (fuer den Zwischenspeicher des Wirts).
     pub programm_hash: String,
 }
+
+/// So heisst der Unterzeichner eines unsignierten Moduls.
+pub const UNSIGNIERT: &str = "unsigniert";
 
 fn geheimnis(geheim_hex: &str) -> Result<Geheimnis, String> {
     Geheimnis::aus_saat_hex("modul", geheim_hex).map_err(|f| format!("geheimer Schluessel: {f}"))
@@ -266,21 +292,7 @@ fn sha256_hex(b: &[u8]) -> String {
 /// die Beschreibung ein, schreibt sie und die Signatur. Die Beschreibung
 /// muss vorher stimmen (ausser `dateien`, das hier entsteht).
 pub fn signieren(ordner: &Path, geheim_hex: &str) -> Result<Beschreibung, String> {
-    let roh = std::fs::read(ordner.join(crate::BESCHREIBUNG)).map_err(|f| format!("{}: {f}", crate::BESCHREIBUNG))?;
-    let mut b: Beschreibung = serde_json::from_slice(&roh).map_err(|f| format!("{}: {f}", crate::BESCHREIBUNG))?;
-    let mut dateien = BTreeMap::new();
-    let v = b.clone();
-    dateien_lesen(ordner, &|p| v.ist_veraenderlich(p), |p, inhalt| {
-        dateien.insert(p.to_string(), sha256_hex(inhalt));
-        Ok(())
-    })?;
-    b.dateien = dateien;
-    if let Some(p) = b.programm_hier().filter(|p| !b.dateien.contains_key(*p)) {
-        return Err(format!("Das Programm {p} fehlt im Ordner"));
-    }
-    let text = serde_json::to_vec_pretty(&b).map_err(|f| f.to_string())?;
-    // Gelesen wird wie beim Pruefen, damit nichts signiert wird, was nicht laedt.
-    let b = Beschreibung::lesen(&text)?;
+    let (b, text) = mit_dateien(ordner)?;
     let g = geheimnis(geheim_hex)?;
     let mut nachricht = DOMAENE.to_vec();
     nachricht.extend_from_slice(&text);
@@ -296,6 +308,42 @@ pub fn signieren(ordner: &Path, geheim_hex: &str) -> Result<Beschreibung, String
     Ok(b)
 }
 
+/// **Beschreibt einen Modulordner ohne Schluessel**: traegt die Pruefsummen
+/// aller Dateien ein (so faellt auch bei einem unsignierten Modul auf, wenn
+/// eine Datei fehlt, dazukommt oder sich aendert) und entfernt eine alte
+/// Signatur, die nicht mehr passen kann.
+pub fn beschreiben(ordner: &Path) -> Result<Beschreibung, String> {
+    let (b, text) = mit_dateien(ordner)?;
+    schreiben_atomar(&ordner.join(crate::BESCHREIBUNG), &text, false)?;
+    match std::fs::remove_file(ordner.join(crate::SIGNATUR)) {
+        Ok(()) => {}
+        Err(f) if f.kind() == std::io::ErrorKind::NotFound => {}
+        Err(f) => return Err(format!("{}: {f}", crate::SIGNATUR)),
+    }
+    Ok(b)
+}
+
+/// Die Beschreibung mit den Pruefsummen aller Dateien, gelesen wie beim
+/// Pruefen, und ihr Text.
+fn mit_dateien(ordner: &Path) -> Result<(Beschreibung, Vec<u8>), String> {
+    let roh = std::fs::read(ordner.join(crate::BESCHREIBUNG)).map_err(|f| format!("{}: {f}", crate::BESCHREIBUNG))?;
+    let mut b: Beschreibung = serde_json::from_slice(&roh).map_err(|f| format!("{}: {f}", crate::BESCHREIBUNG))?;
+    let mut dateien = BTreeMap::new();
+    let v = b.clone();
+    dateien_lesen(ordner, &|p| v.ist_veraenderlich(p), |p, inhalt| {
+        dateien.insert(p.to_string(), sha256_hex(inhalt));
+        Ok(())
+    })?;
+    b.dateien = dateien;
+    if let Some(p) = b.programm_hier().filter(|p| !b.dateien.contains_key(*p)) {
+        return Err(format!("Das Programm {p} fehlt im Ordner"));
+    }
+    let text = serde_json::to_vec_pretty(&b).map_err(|f| f.to_string())?;
+    // Gelesen wird wie beim Pruefen, damit nichts entsteht, was nicht laedt.
+    let b = Beschreibung::lesen(&text)?;
+    Ok((b, text))
+}
+
 /// **Prueft einen Modulordner** gegen die Vertrauensliste und den
 /// Versionsstand. Erst wenn alles stimmt, gibt es ein [`Geprueft`].
 pub fn pruefen(ordner: &Path, vertrauen: &Vertrauensliste, versionen: &Versionsstand) -> Result<Geprueft, String> {
@@ -308,7 +356,17 @@ pub fn pruefen(ordner: &Path, vertrauen: &Vertrauensliste, versionen: &Versionss
         std::fs::read(&p).map_err(|f| format!("{name}: {f}"))
     };
     let roh = lies(crate::BESCHREIBUNG)?;
-    let sig_roh = lies(crate::SIGNATUR).map_err(|f| format!("ohne Signatur startet kein Modul ({f})"))?;
+    let ohne = std::fs::symlink_metadata(ordner.join(crate::SIGNATUR)).is_err_and(|f| f.kind() == std::io::ErrorKind::NotFound);
+    if ohne && vertrauen.unsignierte_erlauben {
+        return rest_pruefen(ordner, &roh, versionen, true, UNSIGNIERT, false);
+    }
+    let sig_roh = lies(crate::SIGNATUR).map_err(|f| {
+        if ohne {
+            "ohne Signatur startet kein Modul (unsignierte sind in der Vertrauensliste aus: unsignierte_erlauben)".to_string()
+        } else {
+            format!("ohne Signatur startet kein Modul ({f})")
+        }
+    })?;
     let sig: Signaturdatei = serde_json::from_slice(&sig_roh).map_err(|f| {
         // Das alte Format (v1, Ed25519) beim Namen nennen: Es ist kein
         // kaputtes Modul, sondern eines, das neu signiert werden muss.
@@ -337,15 +395,26 @@ pub fn pruefen(ordner: &Path, vertrauen: &Vertrauensliste, versionen: &Versionss
     let mut nachricht = DOMAENE.to_vec();
     nachricht.extend_from_slice(&roh);
     if !schluessel.gilt(KONTEXT, &nachricht, &ml, &slh) {
-        return Err("die Signatur passt nicht zur Beschreibung".to_string());
+        return Err(format!(
+            "die Signatur passt nicht zur Beschreibung (neu signieren, oder ohne Schluessel `myl-module beschreiben`, dann laeuft es als unsigniert, wenn die Vertrauensliste das erlaubt; {})",
+            crate::SIGNATUR
+        ));
     }
-    // Ab hier ist die Beschreibung echt; jetzt wird sie gelesen.
-    let b = Beschreibung::lesen(&roh)?;
+    // Ab hier ist die Beschreibung echt.
+    rest_pruefen(ordner, &roh, versionen, wer.nativ, &wer.name, true)
+}
+
+/// **Der Rest der Pruefung**, signiert oder nicht: Protokoll, Erlaubnis fuer
+/// native Module, Rueckfall auf eine aeltere Version, jede Datei gegen ihre
+/// Pruefsumme. Ein unsigniertes Modul ohne Pruefsummen (von Hand, noch nicht
+/// beschrieben) braucht nur sein Programm.
+fn rest_pruefen(ordner: &Path, roh: &[u8], versionen: &Versionsstand, nativ_erlaubt: bool, wer: &str, signiert: bool) -> Result<Geprueft, String> {
+    let b = Beschreibung::lesen(roh)?;
     if b.protokoll != crate::PROTOKOLL {
         return Err(format!("{} spricht Protokoll {}, die Konsole {}", b.name, b.protokoll, crate::PROTOKOLL));
     }
-    if matches!(b.laufzeit, Laufzeit::Nativ { .. }) && !wer.nativ {
-        return Err(format!("{} ist nativ (ohne Abschottung), und der Schluessel von {} ist dafuer nicht freigegeben", b.name, crate::filter::eine_zeile(&wer.name)));
+    if matches!(b.laufzeit, Laufzeit::Nativ { .. }) && !nativ_erlaubt {
+        return Err(format!("{} ist nativ (ohne Abschottung), und der Schluessel von {} ist dafuer nicht freigegeben", b.name, crate::filter::eine_zeile(wer)));
     }
     if let Some(alt) = versionen.module.get(&b.name) {
         if version_vergleichen(&b.version, alt) == Some(std::cmp::Ordering::Less) {
@@ -353,6 +422,16 @@ pub fn pruefen(ordner: &Path, vertrauen: &Vertrauensliste, versionen: &Versionss
         }
     }
     let programm_pfad = b.programm_hier().map(str::to_string).ok_or_else(|| format!("{} hat kein Programm fuer {}", b.name, crate::beschreibung::zielsystem()))?;
+    if !signiert && b.dateien.is_empty() {
+        let p = ordner.join(&programm_pfad);
+        let m = std::fs::symlink_metadata(&p).map_err(|f| format!("Das Programm {programm_pfad} fehlt ({f})"))?;
+        if m.file_type().is_symlink() {
+            return Err(format!("{programm_pfad}: ein Verweis, kein Programm"));
+        }
+        let programm = std::fs::read(&p).map_err(|f| format!("{programm_pfad}: {f}"))?;
+        let programm_hash = sha256_hex(&programm);
+        return Ok(Geprueft { ordner: ordner.to_path_buf(), beschreibung: b, signiert_von: wer.to_string(), signiert, programm, programm_hash });
+    }
     let mut gesehen = BTreeSet::new();
     let mut programm = None;
     let bb = b.clone();
@@ -372,7 +451,7 @@ pub fn pruefen(ordner: &Path, vertrauen: &Vertrauensliste, versionen: &Versionss
     }
     let programm = programm.ok_or_else(|| format!("Das Programm {programm_pfad} fehlt"))?;
     let programm_hash = sha256_hex(&programm);
-    Ok(Geprueft { ordner: ordner.to_path_buf(), beschreibung: b, signiert_von: wer.name.clone(), programm, programm_hash })
+    Ok(Geprueft { ordner: ordner.to_path_buf(), beschreibung: b, signiert_von: wer.to_string(), signiert, programm, programm_hash })
 }
 
 /// Der oeffentliche Schluessel einer Signatur, als Hex (ohne Pruefung).
@@ -418,7 +497,7 @@ mod tests {
         std::fs::write(ordner.join("daten/stand.json"), b"{}").unwrap();
         let (geheim, oeffentlich) = schluessel_erzeugen().unwrap();
         signieren(&ordner, &geheim).unwrap();
-        let vertrauen = Vertrauensliste { schluessel: vec![Vertrauter { name: "Probe".into(), oeffentlich, nativ: true, widerrufen: false }] };
+        let vertrauen = Vertrauensliste { schluessel: vec![Vertrauter { name: "Probe".into(), oeffentlich, nativ: true, widerrufen: false }], unsignierte_erlauben: false };
         Probe { ordner, geheim, vertrauen }
     }
 
@@ -493,7 +572,7 @@ mod tests {
     #[test]
     fn schluessel_unbekannt_widerrufen_nicht_nativ() {
         let p = probe("schluessel");
-        let fremd = Vertrauensliste { schluessel: vec![Vertrauter { name: "Fremd".into(), oeffentlich: schluessel_erzeugen().unwrap().1, nativ: true, widerrufen: false }] };
+        let fremd = Vertrauensliste { schluessel: vec![Vertrauter { name: "Fremd".into(), oeffentlich: schluessel_erzeugen().unwrap().1, nativ: true, widerrufen: false }], unsignierte_erlauben: false };
         assert!(pruefen(&p.ordner, &fremd, &Versionsstand::default()).unwrap_err().contains("nicht in der Vertrauensliste"));
         let mut v = p.vertrauen.clone();
         v.schluessel[0].widerrufen = true;
@@ -501,6 +580,53 @@ mod tests {
         v.schluessel[0].widerrufen = false;
         v.schluessel[0].nativ = false;
         assert!(pruefen(&p.ordner, &v, &Versionsstand::default()).unwrap_err().contains("nativ"));
+    }
+
+    #[test]
+    fn unsigniert_startet_solange_erlaubt() {
+        let p = probe("unsigniert");
+        std::fs::remove_file(p.ordner.join(crate::SIGNATUR)).unwrap();
+        assert!(pruefe(&p).unwrap_err().contains("unsignierte_erlauben"), "strenge Liste: nur signiert");
+        let offen = Vertrauensliste { unsignierte_erlauben: true, ..p.vertrauen.clone() };
+        let g = pruefen(&p.ordner, &offen, &Versionsstand::default()).unwrap();
+        assert!(!g.signiert && g.signiert_von == UNSIGNIERT);
+        assert_eq!(g.programm, b"#!/bin/sh\necho hallo\n");
+        // Die Pruefsummen gelten weiter: veraendert, dazugelegt, fehlend.
+        std::fs::write(p.ordner.join("anleitung.md"), b"anders").unwrap();
+        assert!(pruefen(&p.ordner, &offen, &Versionsstand::default()).unwrap_err().contains("veraendert"));
+        std::fs::write(p.ordner.join("anleitung.md"), b"Kern").unwrap();
+        std::fs::write(p.ordner.join("bin/zusatz"), b"x").unwrap();
+        assert!(pruefen(&p.ordner, &offen, &Versionsstand::default()).unwrap_err().contains("steht nicht"));
+        // Eine Signatur, die da ist und nicht passt, laesst es nicht als unsigniert durch.
+        std::fs::remove_file(p.ordner.join("bin/zusatz")).unwrap();
+        signieren(&p.ordner, &p.geheim).unwrap();
+        std::fs::write(p.ordner.join("anleitung.md"), b"anders").unwrap();
+        assert!(pruefen(&p.ordner, &offen, &Versionsstand::default()).is_err());
+        // Eine fehlende Liste erlaubt unsignierte (Vorgabe).
+        assert!(Vertrauensliste::lesen(&p.ordner.join("gibt-es-nicht.json")).unwrap().unsignierte_erlauben);
+        let alt: Vertrauensliste = serde_json::from_str(r#"{"schluessel": []}"#).unwrap();
+        assert!(alt.unsignierte_erlauben, "eine alte Liste ohne das Feld erlaubt sie");
+    }
+
+    #[test]
+    fn beschreiben_ohne_schluessel() {
+        let p = probe("beschreiben");
+        // Von Hand: Beschreibung ohne Pruefsummen, keine Signatur.
+        let b = std::fs::read_to_string(p.ordner.join(crate::BESCHREIBUNG)).unwrap();
+        let mut j: serde_json::Value = serde_json::from_str(&b).unwrap();
+        j["dateien"] = serde_json::json!({});
+        std::fs::write(p.ordner.join(crate::BESCHREIBUNG), serde_json::to_vec_pretty(&j).unwrap()).unwrap();
+        std::fs::remove_file(p.ordner.join(crate::SIGNATUR)).unwrap();
+        let offen = Vertrauensliste::default();
+        let g = pruefen(&p.ordner, &offen, &Versionsstand::default()).unwrap();
+        assert!(g.beschreibung.dateien.is_empty() && g.programm == b"#!/bin/sh\necho hallo\n", "nur das Programm");
+        // Beschrieben: Pruefsummen da, eine alte Signatur waere weg.
+        signieren(&p.ordner, &p.geheim).unwrap();
+        let b = beschreiben(&p.ordner).unwrap();
+        assert!(b.dateien.contains_key("anleitung.md") && !p.ordner.join(crate::SIGNATUR).exists());
+        assert!(pruefen(&p.ordner, &offen, &Versionsstand::default()).is_ok());
+        std::fs::write(p.ordner.join("bin/zusatz"), b"x").unwrap();
+        assert!(pruefen(&p.ordner, &offen, &Versionsstand::default()).unwrap_err().contains("steht nicht"));
     }
 
     #[test]

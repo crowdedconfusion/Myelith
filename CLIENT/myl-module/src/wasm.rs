@@ -687,6 +687,7 @@ mod tests {
             ordner: std::env::temp_dir(),
             beschreibung: beschreibung(befugnisse),
             signiert_von: "Probe".into(),
+            signiert: true,
             programm_hash: "0".repeat(64),
             programm: wasm,
         }

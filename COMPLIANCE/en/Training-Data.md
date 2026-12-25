@@ -49,7 +49,7 @@ Conversations, attachments and voice samples do not leave that computer
 and are not used to train the published artefacts.
 
 A user can fine-tune **their own** artefacts with their own material
-(book pipeline in `TRAINING/material/`). This training takes place on the
+(book pipeline in `TRAINING/lerninhalte/material/`). This training takes place on the
 user's computer; the user is responsible for the rights to the material
 (see [copyright policy](Copyright-Policy.md)).
 

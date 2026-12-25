@@ -116,7 +116,7 @@ wird das heute für
   erfundene Fakten, siehe [Trainingsdaten](Trainingsdaten.md)), die
   belegen, was das Training ablegt, und
 - **Nachtraining durch den Nutzer** mit eigenem Material über die
-  Buchkette (`TRAINING/material/`).
+  Buchkette (`TRAINING/lerninhalte/material/`).
 
 Hardware: ein Rechner mit Apple M5 Pro (15 Kerne, 24 GiB). Ein
 Messlauf dauert Minuten.

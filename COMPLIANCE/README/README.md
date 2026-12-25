@@ -1,7 +1,7 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.12.2
-> **Datum:** 2026-12-09
+> **Version:** 0.13.1
+> **Datum:** 2026-12-25
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
 > der [Selbsteinschätzung](../de/Selbsteinschaetzung.md). Offen: ein
@@ -46,6 +46,14 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.13.1 (2026-12-25): `taiki-e/install-action` 2.91.1
+
+- Übernommen, was Dependabot vorschlug (PR #4), mit derselben Commit-Summe und lokal: `taiki-e/install-action` 2.90.5 auf 2.91.1, zwei Stellen in `ci.yml` (cargo-deny und Fuzzing). Die Summe ist gegen den Tag aufgelöst und stimmt; die Release Notes nennen keinen Bruch (neu ist ein Umweg über `7z`, wenn auf dem Runner `unzip` fehlt).
+
+### v0.13.0 (2026-12-19): Der Systemprompt nennt keinen Namen mehr
+
+- `systemprompt/de.md`, `systemprompt/en.md`: Überschrift ohne „Myelith“ („Regeln der Arbeit“, „Rules of operation“), und der erste Satz („Du bist Myelith, ein KI-Assistent auf dem Rechner des Nutzers.“ / „You are Myelith, an AI assistant on the user's computer.“) entfällt. Wer das Modell ist, sagt jetzt das Modell selbst; der Satz, dass es ein KI-System und kein Mensch ist und sich nie anders ausgibt, bleibt. `pruefsummen.txt` neu (Festlegung des Projektinhabers).
 
 ### v0.12.2 (2026-12-13): `crow-27b-int8` in der Modellkarte, Freigabeweg im Kryptoinventar
 

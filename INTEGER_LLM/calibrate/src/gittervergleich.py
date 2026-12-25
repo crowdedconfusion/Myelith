@@ -445,7 +445,7 @@ def _bauen(argv):
     gewaehlt haben; Down sieht sein `h` (wie `ternaer_gptq.py`)."""
     art, mit, ziel, verf = Path(argv[1]), Path(argv[2]), Path(argv[3]), argv[4]
     global G
-    opt = {"--ebenen": None, "--paket": "32", "--schrumpf": "0", "--gruppe": str(G)}
+    opt = {"--ebenen": None, "--paket": "32", "--schrumpf": "0", "--gruppe": str(G), "--experten": None}
     for i in range(5, len(argv), 2):
         opt[argv[i]] = argv[i + 1]
     kopf = json.loads((mit / "kopf.json").read_text())
@@ -457,6 +457,17 @@ def _bauen(argv):
         ebenen = [e for e in ebenen if a <= e <= b]
     paket = int(opt["--paket"])
     n0 = float(opt["--schrumpf"])
+    # ⚑ `--experten <karte.json>` (Expertentraining, 2026-12-22): je Ebene
+    #   nur die Experten der Karte (`ebenen.<e>.auswahl`); Ebenen ohne Eintrag
+    #   werden uebersprungen. Die uebrigen Experten bleiben int8 im Behaelter
+    #   (der Packer laesst sie ungepackt), und `ebenen_einsetzen.py
+    #   --nur-experten` nimmt ohnehin nur die Experten der Karte. Jeder Experte
+    #   rechnet fuer sich (eigene Hesse-Matrix), also dieselben Zahlen wie im
+    #   vollen Bau; die Lage der Ebene (`--schrumpf`) haengt nicht an der Auswahl.
+    karte = None
+    if opt["--experten"]:
+        k = json.loads(Path(opt["--experten"]).read_text())
+        karte = {int(e): {int(x) for x in v["auswahl"]} for e, v in k["ebenen"].items()}
     # Die Gruppe gilt fuer jedes Gitter; das Format braucht je Gruppe einen
     # Betrag (und bei intN einen Versatz), also 16 / G Bit mehr je Gewicht.
     G = int(opt["--gruppe"])
@@ -475,6 +486,12 @@ def _bauen(argv):
         wahl = lies(mit / f"wahl_{e}.bin", "<u2", (n, top))
         h = lies(mit / f"h_{e}.bin", "<i2", (n, top, inter)).astype(np.float32)
         experten = sorted({int(k.split("_experts_")[1].split("_")[0]) for k in man if k.startswith(f"model_layers_{e}_mlp_experts_")})
+        if karte is not None:
+            experten = [j for j in experten if j in karte.get(e, set())]
+            if not experten:
+                print(f"[bauen] Ebene {e}: kein Experte der Karte, uebersprungen", flush=True)
+                (marken / f"{e}.fertig").write_text("0\n")
+                continue
         if n0:
             # Lage der Ebene: gate/up sehen dieselben x wie jeder Experte,
             # down bekommt sein eigenes h auf einer Auswahl aller Token.
@@ -516,7 +533,8 @@ def _bauen(argv):
                     Qi[idx].tofile(tmp)
                     os.replace(tmp, ziel / m["file"])
         nach = f", h nachgerechnet mit Rest {rest:.5f}" if n0 else ""
-        print(f"[bauen] Ebene {e}: {len(experten)} Experten, {geklemmt} Werte geklemmt{nach}, {time.time() - t0:.0f} s", flush=True)
+        auswahl = " (Karte)" if karte is not None else ""
+        print(f"[bauen] Ebene {e}: {len(experten)} Experten{auswahl}, {geklemmt} Werte geklemmt{nach}, {time.time() - t0:.0f} s", flush=True)
         (marken / f"{e}.fertig").write_text(f"{geklemmt}\n")
     print("Fertig")
 

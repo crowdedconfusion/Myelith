@@ -327,6 +327,13 @@ impl KVCache {
         self.zustand.clone()
     }
 
+    /// Wie [`Self::zustand_kopie`], aber in einen vorhandenen Speicher
+    /// (`Zustandsspeicher::kopie_in`); `false`: kein Zustand, oder `ziel`
+    /// passt nicht (dann ist es unbrauchbar).
+    pub fn zustand_kopie_in(&self, ziel: &mut crate::zustandsspeicher::Zustandsspeicher) -> bool {
+        self.zustand.as_ref().is_some_and(|z| z.kopie_in(ziel))
+    }
+
     /// **Setzt den Speicher auf eine aufgehobene Stelle zurueck**: den
     /// rekurrenten Zustand auf die Kopie, den KV-Speicher auf `laenge`.
     ///

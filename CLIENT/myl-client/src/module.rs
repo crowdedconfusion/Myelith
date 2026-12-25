@@ -313,8 +313,11 @@ pub struct Modulwirt {
     verboten: Option<Verbot>,
 }
 
+/// Wann das Modul zuletzt signiert oder beschrieben wurde: die juengere von
+/// Signatur und Beschreibung (ein unsigniertes Modul hat nur die zweite).
 fn sig_stand(ordner: &Path) -> Option<SystemTime> {
-    std::fs::metadata(ordner.join(myl_module::SIGNATUR)).and_then(|m| m.modified()).ok()
+    let zeit = |n: &str| std::fs::metadata(ordner.join(n)).and_then(|m| m.modified()).ok();
+    zeit(myl_module::SIGNATUR).max(zeit(myl_module::BESCHREIBUNG))
 }
 
 impl Modulwirt {
@@ -543,7 +546,8 @@ pub fn liste(w: &Modulwirt) -> Vec<String> {
                 if !offen.is_empty() && matches!(b.laufzeit, myl_module::beschreibung::Laufzeit::Wasm { .. }) {
                     aus.push(format!("  {} möchte ins Netz: {}; /module genehmigen {}", b.name, offen.join(", "), b.name));
                 }
-                aus.push(format!("✓ {} {} ({art}), signiert von {}, {zustand}: {}", b.befehle[0].name, b.version, myl_module::filter::eine_zeile(&g.signiert_von), myl_module::filter::eine_zeile(&b.was)));
+                let wer = if g.signiert { format!("signiert von {}", myl_module::filter::eine_zeile(&g.signiert_von)) } else { "unsigniert".to_string() };
+                aus.push(format!("✓ {} {} ({art}), {wer}, {zustand}: {}", b.befehle[0].name, b.version, myl_module::filter::eine_zeile(&b.was)));
             }
             Err(f2) => aus.push(format!("✗ {}: {}", f.ordner.display(), myl_module::filter::eine_zeile(f2))),
         }
@@ -569,13 +573,19 @@ pub fn installieren(quelle: &Path) -> Result<String, String> {
     let vertrauen = Vertrauensliste::lesen(&vertrauenspfad())?;
     let versionen = Versionsstand::lesen(&versionspfad());
     let g = signatur::pruefen(quelle, &vertrauen, &versionen).map_err(|f| format!("nicht installiert: {f}"))?;
+    // ⚑ Kopiert wird, was die Beschreibung nennt; ein unsigniertes Modul ohne
+    //   Pruefsummen nennt nichts ausser sich selbst.
+    if g.beschreibung.dateien.is_empty() {
+        return Err(format!("nicht installiert: {} nennt keine Dateien; erst `myl-module beschreiben {}`", g.beschreibung.name, quelle.display()));
+    }
     let ziel = einstellungsordner().join(NUTZERMODULE).join(&g.beschreibung.name);
     if ziel.exists() {
         return Err(format!("{} gibt es schon; erst entfernen", ziel.display()));
     }
     let tmp = einstellungsordner().join(NUTZERMODULE).join(format!(".{}.unfertig", g.beschreibung.name));
     let _ = std::fs::remove_dir_all(&tmp);
-    for rel in g.beschreibung.dateien.keys().map(String::as_str).chain([myl_module::BESCHREIBUNG, myl_module::SIGNATUR]) {
+    let mit_signatur = if g.signiert { vec![myl_module::BESCHREIBUNG, myl_module::SIGNATUR] } else { vec![myl_module::BESCHREIBUNG] };
+    for rel in g.beschreibung.dateien.keys().map(String::as_str).chain(mit_signatur) {
         let nach = tmp.join(rel);
         if let Some(o) = nach.parent() {
             std::fs::create_dir_all(o).map_err(|f| format!("{}: {f}", o.display()))?;

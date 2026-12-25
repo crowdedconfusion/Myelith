@@ -199,6 +199,12 @@ struct Torplan {
     /// `MYL_STROMWEG_VERSCHMELZEN=0`.
     ab_silu: Option<Tafel>,
     auf: Tafel,
+    /// Dieselbe Tafel des Auf mit dem Tor danach (Merkbit 0x4000, beim
+    /// Dekodieren, nach `tor_ziel`): ohne `myl_strom_tor`. `None` mit
+    /// `MYL_STROMWEG_VERSCHMELZEN=0` oder `MYL_STROMWEG_TOR=0`, oder wenn die
+    /// Zeilen einer Fadengruppe nicht in Stroeme aufgehen.
+    auf_tor: Option<Tafel>,
+    tor_ziel: u64,
     rang: usize,
     norm_frac: u8,
     ab_frac: u8,
@@ -931,11 +937,11 @@ impl Stromweg {
             if c == p - 1 {
                 let mut probe = Ablage::neu(0);
                 let mut leer = Vec::new();
-                Self::torplan(m, karte, &teil.w, schluss, teil.tafeln.sigmoid, &mut probe, &mut leer, false).ok_or("Schlusstorblock passt nicht")?;
+                Self::torplan(m, karte, &teil.w, schluss, teil.tafeln.sigmoid, teil.w.ein, &mut probe, &mut leer, false).ok_or("Schlusstorblock passt nicht")?;
                 let puffer = karte.puffer(probe.roh.len())?;
                 let mut a = Ablage::neu(puffer.adresse(0));
                 let mut matrizen = Vec::new();
-                let plan = Self::torplan(m, karte, &teil.w, schluss, teil.tafeln.sigmoid, &mut a, &mut matrizen, true).ok_or("Schlusstorblock passt nicht auf die Karte")?;
+                let plan = Self::torplan(m, karte, &teil.w, schluss, teil.tafeln.sigmoid, teil.w.ein, &mut a, &mut matrizen, true).ok_or("Schlusstorblock passt nicht auf die Karte")?;
                 puffer.hoch(0, &a.roh)?;
                 teil._statisch.push(puffer);
                 teil._matrizen.extend(matrizen);
@@ -998,7 +1004,8 @@ impl Stromweg {
 
     /// Ein Torblock in die Ablage.
     #[allow(clippy::too_many_arguments)]
-    fn torplan(m: &IntegerModel, karte: Wegkarte, w: &Sarbeit, tb: &Torblock, sigmoid: u64, a: &mut Ablage, matrizen: &mut Vec<Dauermatrix>, echt: bool) -> Option<Torplan> {
+    #[allow(clippy::too_many_arguments)]
+    fn torplan(m: &IntegerModel, karte: Wegkarte, w: &Sarbeit, tb: &Torblock, sigmoid: u64, ziel: u64, a: &mut Ablage, matrizen: &mut Vec<Dauermatrix>, echt: bool) -> Option<Torplan> {
         let gamma = a.i8s(&tb.norm.data);
         let gs = a.bytes(&tb.norm.shifts);
         let xs = a.i32s(&tb.ein_fracs.iter().map(|&x| i32::from(x)).collect::<Vec<i32>>());
@@ -1043,6 +1050,39 @@ impl Stromweg {
             _ => None,
         };
         let auf = tabelle_geteilt(vec![(zeilenauftrag(a, karte, matrizen, echt, &tb.auf, &ganz(&tb.auf), tb.auf_ein_frac, &|_| tb.auf_frac)?, w.sv, w.u)], a);
+        // ⚑ Das Tor im Sammelkern (2026-12-25): die Parameter wie beim Start
+        //   von `myl_strom_tor` in `torblock`; eine Fadengruppe deckt dann JB
+        //   Kanaele in allen Stroemen, also muessen ihre Zeilen in Stroeme
+        //   aufgehen und das Auf genau `stroeme * h` Zeilen haben.
+        let stroeme = m.vierstrom.as_deref()?.stroeme;
+        let hs = m.hidden_size;
+        let auf_tor = match auf.eintraege.first() {
+            Some(v) if verschmelzen_an() && tor_an() && v.art & !0xff == 0 && v.zeilen as usize == stroeme * hs && Self::gruppe_geht_auf(v, stroeme) => {
+                let ls = stroeme.trailing_zeros() as i32;
+                let mut param = Vec::new();
+                for z in [sigmoid, w.xn, ziel] {
+                    param.extend(z.to_le_bytes());
+                }
+                for z in [
+                    hs as i32,
+                    stroeme as i32,
+                    i32::from(tb.auf_frac),
+                    m.sigmoid_lut.len() as i32,
+                    i32::from(m.sigmoid_versatz),
+                    i32::from(m.sigmoid_ein_frac),
+                    i32::from(m.sigmoid_aus_frac),
+                    i32::from(m.sigmoid_aus_frac) + i32::from(tb.norm_frac) + ls,
+                    i32::from(tb.aus_frac),
+                ] {
+                    param.extend(z.to_le_bytes());
+                }
+                let mut v = *v;
+                v.art |= 0x4000;
+                v.hilf = a.bytes(&param);
+                Some(tabelle_geteilt(vec![(v, w.sv, w.u)], a))
+            }
+            _ => None,
+        };
         Some(Torplan {
             gamma,
             gs,
@@ -1050,6 +1090,8 @@ impl Stromweg {
             ab_einsp,
             ab_silu,
             auf,
+            auf_tor,
+            tor_ziel: ziel,
             rang: tb.ab.shifts.len(),
             norm_frac: tb.norm_frac,
             ab_frac: tb.ab_frac,
@@ -1058,6 +1100,15 @@ impl Stromweg {
             einsp_frac: tb.einspeisung_frac,
             aus_frac: tb.aus_frac,
         })
+    }
+
+    /// Gehen die Zeilen einer Fadengruppe des Sammelkerns fuer diesen Auftrag
+    /// in `stroeme` auf? (aus der Zahl der Fadengruppen: die kleinste
+    /// Zeilenzahl, ab der eine zweite noetig ist)
+    fn gruppe_geht_auf(v: &Wegauftrag, stroeme: usize) -> bool {
+        let spalten = v.spalten as usize;
+        let je = (1..=1024).find(|&z| Wegkarte::bloecke(z + 1, v.art, spalten) == 2).unwrap_or(0);
+        je > 0 && stroeme > 0 && je % stroeme == 0
     }
 
     /// Die statischen Daten einer Ebene in die Ablage; `None`, wenn sie nicht
@@ -1084,7 +1135,7 @@ impl Stromweg {
             return None;
         }
         let xs32 = |v: &[u8]| -> Vec<i32> { v.iter().map(|&x| i32::from(x)).collect() };
-        let vor_m = Self::torplan(m, karte, w, &ve.vor_mischer, sigmoid_lut, a, matrizen, echt)?;
+        let vor_m = Self::torplan(m, karte, w, &ve.vor_mischer, sigmoid_lut, w.ein, a, matrizen, echt)?;
         let maus = &ve.mischer_aus_fracs;
         let misch = match &l.mischer {
             Mischer::Zustand(zs) => {
@@ -1234,7 +1285,7 @@ impl Stromweg {
         let x_fracs = a.bytes(&ve.vor_mischer.ein_fracs);
         let mischer_aus = a.bytes(maus);
         let mitte_fracs = a.bytes(&ve.vor_gemisch.ein_fracs);
-        let vor_g = Self::torplan(m, karte, w, &ve.vor_gemisch, sigmoid_lut, a, matrizen, echt)?;
+        let vor_g = Self::torplan(m, karte, w, &ve.vor_gemisch, sigmoid_lut, w.n2, a, matrizen, echt)?;
         let gemisch_aus = a.bytes(&ve.gemisch_aus_fracs);
         let ziel_a = a.bytes(ziel);
 
@@ -1851,6 +1902,9 @@ impl Steil {
                 )?;
             }
         }
+        if let Some(t) = tb.auf_tor.as_ref().filter(|_| !gebuendelt && aus == tb.tor_ziel) {
+            return self.sammel(t);
+        }
         self.sammel(&tb.auf)?;
         self.k(
             Wegkern::StromTor,
@@ -1920,8 +1974,18 @@ impl Steil {
                     (FAEDEN, 1),
                 )?;
                 use integer_llm_kernels::zustandsschicht as zk;
+                // ⚑ Schmal beim Dekodieren (`myl_zustand_spalten_schmal`, 4
+                //   Warps je Block, alle Bloecke in einer Welle); der
+                //   gebuendelte Vorlauf zeichnet den breiten auf (seine Folge
+                //   kennt nur ihn). `MYL_ZUSTAND_SCHMAL=0` schaltet ab.
+                let schmal = schmal_an() && wd % 8 == 0 && self.sammler.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+                let (kern_z, gitter_z, gruppe_z) = if schmal {
+                    (Wegkern::ZustandSpaltenSchmal, (wk as u32, (wd / 8) as u32), (32, 4))
+                } else {
+                    (Wegkern::ZustandSpalten, (wk as u32, (wd / 32) as u32), (32, 16))
+                };
                 self.k(
-                    Wegkern::ZustandSpalten,
+                    kern_z,
                     &[zust, w.qn, w.kn, w.vw, w.gz, w.beta, w.akk],
                     &[
                         sd as i32,
@@ -1933,8 +1997,8 @@ impl Steil {
                         zk::WERT_FRAC as i32,
                         (zk::ZUSTAND_FRAC - zk::NORM_FRAC - zk::INTERN_FRAC) as i32,
                     ],
-                    (wk as u32, (wd / 32) as u32),
-                    (32, 16),
+                    gitter_z,
+                    gruppe_z,
                 )?;
                 // ⚑ Mit Sigmoid-Tor (`zustandstor_sigmoid`) dieselbe Form, die
                 //   Tafel und ihre Skalen die der Sigmoid.
@@ -2516,6 +2580,20 @@ fn achtung_abschnitt(koepfe: usize, kvn: usize, d: usize, kap2: usize) -> Option
 
 /// Die verschmolzenen Kerne im Stromweg beim Dekodieren (SiLU im Sammelkern);
 /// `MYL_STROMWEG_VERSCHMELZEN=0` nimmt die getrennten.
+/// Das Tor im Sammelkern (`Torplan::auf_tor`); `MYL_STROMWEG_TOR=0` schaltet
+/// es ab (dann wie vorher `myl_strom_tor` nach dem Auf).
+fn tor_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_TOR").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Der schmale Zustandsschritt beim Dekodieren; `MYL_ZUSTAND_SCHMAL=0` nimmt
+/// den breiten.
+fn schmal_an() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| !std::env::var("MYL_ZUSTAND_SCHMAL").is_ok_and(|v| v.trim() == "0"))
+}
+
 fn verschmelzen_an() -> bool {
     static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AN.get_or_init(|| !std::env::var("MYL_STROMWEG_VERSCHMELZEN").is_ok_and(|v| v.trim() == "0"))
@@ -3541,6 +3619,14 @@ type Sergebnis = (Vec<Vec<i16>>, Vec<Vec<u8>>);
 
 /// Token je Stueck des gebuendelten Vorlaufs.
 const SSTAPEL: usize = 2048;
+/// ⚑ **Token je Stueck im Fliessband ueber zwei Karten** (2026-12-25): Die
+/// zweite Karte beginnt erst mit dem ersten fertigen Stueck der ersten, also
+/// steht jede Karte ein Stueck lang still. Gemessen an 5 177 Token (35B mit
+/// vier Stroemen, dieselben Zahlen): Stuecke zu 2048 2,32 s, 1536 2,15 s,
+/// 1024 2,07 s, 512 2,10 s. `MYL_STROMWEG_STAPEL_N` setzt die Zahl weiter.
+const SSTAPEL_FLIESSBAND: usize = 1024;
+/// Die kleinsten Stuecke im Fliessband (siehe `gebuendelt`).
+const SSTAPEL_MINDEST: usize = 256;
 /// Tabellen und Listen der Stapelstarts einer Ebene.
 const SLISTEN_BYTES: usize = 16 << 20;
 /// Platz je Karte fuer die Blockauswahl und Aufmerksamkeit im Stueck
@@ -3609,7 +3695,15 @@ impl Stromweg {
         //   und Reserve; passen keine 8 Token, rechnet das Fliessband (`None`,
         //   noch nichts veraendert). Ein fester Wert von 512 lief im zweiten
         //   Durchgang aus dem Speicher.
-        let gewuenscht = std::env::var("MYL_STROMWEG_STAPEL_N").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| (1..=SSTAPEL).contains(n)).unwrap_or(SSTAPEL);
+        // ⚑ Mit zwei Karten und hoechstens zwei Stuecken (2026-12-25): halbe
+        //   Stuecke, aber nicht unter 256 Token, damit das Fliessband auch
+        //   kurze Aufrufe (eine Werkzeugausgabe) ueberlappt.
+        let vorgabe = if self.teile.len() > 1 {
+            SSTAPEL_FLIESSBAND.min(tokens.len().div_ceil(2).max(SSTAPEL_MINDEST))
+        } else {
+            SSTAPEL
+        };
+        let gewuenscht = std::env::var("MYL_STROMWEG_STAPEL_N").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| (1..=SSTAPEL).contains(n)).unwrap_or(vorgabe);
         let mut je_stueck = gewuenscht.min(tokens.len().max(1));
         for t in &self.teile {
             let je_token = t.arbeit_puffer.bytes() + t.aus_puffer.bytes() + ausgerichtet(self.hs * 2) + 4 * 64 + self.stroeme * self.hs * 2;

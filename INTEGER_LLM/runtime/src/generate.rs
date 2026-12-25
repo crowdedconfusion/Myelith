@@ -274,6 +274,11 @@ pub struct Fortsetzung {
     /// letzten Marke ab, und der Speicher fiel auf null. Mit einem Merkpunkt
     /// vor jeder Marke bleibt der laengste gemeinsame Anfang stehen.
     pub(crate) merkpunkte: Vec<(usize, crate::zustandsspeicher::Zustandsspeicher)>,
+    /// ⚑ Ein verworfener Merkpunkt als Vorrat fuer den naechsten
+    /// (2026-12-25): [`Fortsetzung::merken`] kopiert in seine Puffer statt
+    /// in frische Speicherseiten. Gehoert zum Verlauf: `leeren` wirft ihn
+    /// mit weg.
+    pub(crate) vorrat: Option<crate::zustandsspeicher::Zustandsspeicher>,
     /// **Woher Vermutungen fuer die naechsten Token kommen**, siehe
     /// [`crate::lookahead`]. Aendert die Geschwindigkeit, nie die Ausgabe.
     pub(crate) vorschlag: crate::lookahead::Vorschlagsquelle,
@@ -305,6 +310,7 @@ impl Fortsetzung {
             cache: KVCache::new(model.num_layers, model.num_kv_heads),
             merkmarke: None,
             merkpunkte: Vec::new(),
+            vorrat: None,
             vorschlag: crate::lookahead::Vorschlagsquelle::Aus,
         }
     }
@@ -348,16 +354,40 @@ impl Fortsetzung {
         let _ = self.cache.kuerzen(0);
         self.token.clear();
         self.merkpunkte.clear();
+        self.vorrat = None;
     }
 
     /// Hebt den rekurrenten Zustand nach den ersten `n` Token auf; die
     /// aeltesten fallen heraus, wenn es mehr als [`MERKPUNKTE`] werden.
     fn merken(&mut self, n: usize) {
-        if let Some(z) = self.cache.zustand_kopie() {
-            self.merkpunkte.retain(|(p, _)| *p < n);
+        if !self.cache.hat_zustand() {
+            return;
+        }
+        // Merkpunkte ab n gehoeren zur alten Folge; einer bleibt als Vorrat.
+        let mut i = 0;
+        while i < self.merkpunkte.len() {
+            if self.merkpunkte[i].0 >= n {
+                let (_, z) = self.merkpunkte.remove(i);
+                self.vorrat.get_or_insert(z);
+            } else {
+                i += 1;
+            }
+        }
+        let z = match self.vorrat.take() {
+            Some(mut v) => {
+                if self.cache.zustand_kopie_in(&mut v) {
+                    Some(v)
+                } else {
+                    self.cache.zustand_kopie()
+                }
+            }
+            None => self.cache.zustand_kopie(),
+        };
+        if let Some(z) = z {
             self.merkpunkte.push((n, z));
             if self.merkpunkte.len() > MERKPUNKTE {
-                self.merkpunkte.remove(0);
+                let (_, alt) = self.merkpunkte.remove(0);
+                self.vorrat = Some(alt);
             }
         }
     }
@@ -394,8 +424,17 @@ impl Fortsetzung {
                 None => self.cache.kuerzen(0),
             }
         };
-        // Merkpunkte hinter dem gemeinsamen Anfang gehoeren zur alten Folge.
-        self.merkpunkte.retain(|(p, _)| *p <= gemeinsam);
+        // Merkpunkte hinter dem gemeinsamen Anfang gehoeren zur alten Folge;
+        // einer bleibt als Vorrat fuer den naechsten.
+        let mut i = 0;
+        while i < self.merkpunkte.len() {
+            if self.merkpunkte[i].0 > gemeinsam {
+                let (_, z) = self.merkpunkte.remove(i);
+                self.vorrat.get_or_insert(z);
+            } else {
+                i += 1;
+            }
+        }
         self.token.truncate(gemeinsam);
         gemeinsam
     }
@@ -451,13 +490,19 @@ pub fn dekodieren_fortgesetzt(
     // 📌 **Ohne diesen Rueckgabewert bliebe der Zustand stehen, waehrend
     // der KV-Speicher kuerzt**, und das Modell erzeugte plausiblen, aber
     // falschen Text. Niemand saehe es, weil die Ausgabe gut aussieht.
+    let kuerzen_beginn = std::time::Instant::now();
     let gemeinsam = speicher.kuerzen(gewuenscht);
     // Zur Fehlersuche (`MYL_FORTSETZUNG_SPUR`): was wiederverwendet wird und
-    // was neu vorlaeuft.
+    // was neu vorlaeuft, dazu die Zeiten von Kuerzen und Merken.
     let spur = std::env::var_os("MYL_FORTSETZUNG_SPUR").is_some();
     let spur_beginn = std::time::Instant::now();
     if spur {
-        eprintln!("[fortsetzung] gewuenscht {gewuenscht}, gemeinsam {gemeinsam}, neu {}, Merkpunkte {:?}", token_ids.len() - gemeinsam, speicher.merkpunkte.iter().map(|(p, _)| *p).collect::<Vec<_>>());
+        eprintln!(
+            "[fortsetzung] gewuenscht {gewuenscht}, gemeinsam {gemeinsam}, neu {}, Merkpunkte {:?}, gekuerzt in {} ms",
+            token_ids.len() - gemeinsam,
+            speicher.merkpunkte.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+            kuerzen_beginn.elapsed().as_millis()
+        );
     }
     // ⚑ **Bei rekurrenten Ebenen wird der Zustand unterwegs aufgehoben**,
     //   vor der letzten Merkmarke (siehe `Fortsetzung::merkmarke_setzen`).
@@ -492,7 +537,11 @@ pub fn dekodieren_fortgesetzt(
     if vorbereitet.is_ok() {
         vorbereitet = model.prompt_vorbereiten_unterbrechbar(token_ids, ab, &mut speicher.cache, abbruch).inspect(|_| {
             if rekurrent && merkstellen.is_empty() {
+                let merken_beginn = std::time::Instant::now();
                 speicher.merken(token_ids.len());
+                if spur {
+                    eprintln!("[fortsetzung] gemerkt in {} ms", merken_beginn.elapsed().as_millis());
+                }
             }
         });
     }

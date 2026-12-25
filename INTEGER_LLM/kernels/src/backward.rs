@@ -214,7 +214,8 @@ pub fn linear_backward(
 /// Wie [`linear_backward`], aber `dL/dW` wird **in `summe` addiert**, ohne
 /// eigene Matrix: der Fall eines Aufrufers, der ohnehin ueber Positionen
 /// summiert. Dieselbe exakte i64-Addition, nur ohne Zuteilung und ohne
-/// zweiten Durchlauf. Gibt `dL/dx` zurueck.
+/// zweiten Durchlauf. Gibt `dL/dx` zurueck. Eine **leere** `summe` heisst:
+/// nur `dL/dx` (die Gewichte lernen nicht mit, etwa ein fester Mischer).
 #[allow(clippy::too_many_arguments)]
 pub fn linear_backward_summierend(
     g: &[Grad],
@@ -242,12 +243,15 @@ pub fn linear_backward_summierend(
         in_features,
         "linear_backward_summierend: x passt nicht zu in_features"
     );
+    let gx = gx_verteilt(g, w, in_features, w_shifts, g_frac, gx_frac);
+    if summe.is_empty() {
+        return gx;
+    }
     assert_eq!(
         summe.len(),
         out_features * in_features,
         "linear_backward_summierend: Summe passt nicht"
     );
-    let gx = gx_verteilt(g, w, in_features, w_shifts, g_frac, gx_frac);
     zeilen_verteilt(summe, in_features, |i, zeile| {
         let gi = i64::from(g[i]);
         if gi != 0 {
@@ -298,6 +302,87 @@ pub fn linear_backward_begrenzt(
         }
     });
     (gx, gw)
+}
+
+/// **`dL/dW` vieler Positionen, je Produkt begrenzt, exakt summiert**
+/// (2026-12-24): je Gewicht `z += begrenze(g_p[i] * x_p[j])` in i64 ueber die
+/// Positionen. Das ist die Rechnung der Karte
+/// (`ressourcen::beschleunigt::rueckweg::matrix_rueckwaerts` mit `begrenzt`)
+/// und der Experten im Gemischweg, hier auf der CPU, ueber die Zeilen
+/// verteilt; die Reihenfolge der Positionen aendert eine exakte Summe nicht.
+/// Eine Zeile mit `g_p[i] = 0` kostet nichts.
+pub fn gewichtsgradient_begrenzt_summierend(summe: &mut [i64], gs: &[&[Grad]], xs: &[&[i16]], in_features: usize) {
+    assert_eq!(gs.len(), xs.len(), "gewichtsgradient_begrenzt_summierend: je Position ein g und ein x");
+    let out_features = summe.len().checked_div(in_features).unwrap_or(0);
+    assert_eq!(summe.len(), out_features * in_features, "gewichtsgradient_begrenzt_summierend: Summe passt nicht zu in_features");
+    for (g, x) in gs.iter().zip(xs) {
+        assert_eq!(g.len(), out_features, "gewichtsgradient_begrenzt_summierend: g passt nicht zur Summe");
+        assert_eq!(x.len(), in_features, "gewichtsgradient_begrenzt_summierend: x passt nicht zu in_features");
+    }
+    let (unten, oben) = (i64::from(Grad::MIN), i64::from(Grad::MAX));
+    zeilen_verteilt(summe, in_features, |i, zeile| {
+        for (g, x) in gs.iter().zip(xs) {
+            let gi = i64::from(g[i]);
+            if gi == 0 {
+                continue;
+            }
+            for (z, &xj) in zeile.iter_mut().zip(x.iter()) {
+                *z += (gi * i64::from(xj)).clamp(unten, oben);
+            }
+        }
+    });
+}
+
+/// **`dL/dW` vieler Positionen, gesaettigt aufaddiert wie einzeln**
+/// (2026-12-24): je Gewicht ueber die Positionen `p` in ihrer Reihenfolge
+/// `z = begrenze(z + begrenze(g_p[i] * x_p[j]))`.
+///
+/// Das sind genau die Zahlen, die [`linear_backward_begrenzt`] je Position
+/// und ein gesaettigtes Aufaddieren danach ergeben, **auch wenn eine Summe an
+/// die Grenze stoesst**: Jedes Gewicht sieht dieselben Summanden in derselben
+/// Folge, nur ueber die Zeilen verteilt (eine Zeile, ein Faden).
+///
+/// 📌 **Warum es das gibt:** Der Rueckweg einer dichten Ebene legte je
+/// Position drei volle Gewichtsgradienten an (am 0,6B rund 9 Mio. Werte, 36 MB)
+/// und addierte sie auf einem Faden auf; das war gemessen der groesste Teil
+/// eines Trainingsschritts. Hier gibt es kein Feld je Position, und eine
+/// Zeile mit `g_p[i] = 0` (Positionen ohne Verlust) kostet nichts, denn
+/// `begrenze(z + 0)` ist `z`.
+///
+/// ⚑ **Gesaettigt je Summand und nicht exakt in i64** wie
+/// [`linear_backward_summierend`]: Das ist die Rechnung, die der Weg je
+/// Position immer hatte, und eine exakte Summe gaebe an der Grenze andere
+/// Zahlen.
+pub fn gewichtsgradient_begrenzt_aufaddiert(
+    summe: &mut [Grad],
+    gs: &[&[Grad]],
+    xs: &[&[i16]],
+    in_features: usize,
+) {
+    assert_eq!(gs.len(), xs.len(), "gewichtsgradient_begrenzt_aufaddiert: je Position ein g und ein x");
+    let out_features = summe.len().checked_div(in_features).unwrap_or(0);
+    assert_eq!(
+        summe.len(),
+        out_features * in_features,
+        "gewichtsgradient_begrenzt_aufaddiert: Summe passt nicht zu in_features"
+    );
+    for (g, x) in gs.iter().zip(xs) {
+        assert_eq!(g.len(), out_features, "gewichtsgradient_begrenzt_aufaddiert: g passt nicht zur Summe");
+        assert_eq!(x.len(), in_features, "gewichtsgradient_begrenzt_aufaddiert: x passt nicht zu in_features");
+    }
+    let (unten, oben) = (i64::from(Grad::MIN), i64::from(Grad::MAX));
+    zeilen_verteilt(summe, in_features, |i, zeile| {
+        for (g, x) in gs.iter().zip(xs) {
+            let gi = i64::from(g[i]);
+            if gi == 0 {
+                continue;
+            }
+            for (z, &xj) in zeile.iter_mut().zip(x.iter()) {
+                let teil = (gi * i64::from(xj)).clamp(unten, oben);
+                *z = (i64::from(*z) + teil).clamp(unten, oben) as Grad;
+            }
+        }
+    });
 }
 
 /// Nur `dL/dx` einer linearen Schicht, ohne `dL/dW`: fuer einen Aufrufer,
@@ -1444,6 +1529,71 @@ pub fn attention_backward(
     (gq, gk, gv)
 }
 
+/// **Wie [`attention_backward`], aber aufaddiert** (2026-12-24): dieselben
+/// Zahlen je Schluessel, Wert und Abfrage, als `i64` direkt auf die Summen des
+/// Aufrufers (`gq_summe` je Dimension, `gk_summe` und `gv_summe` je Position
+/// und Dimension). Gibt es zu jeder Abfrageposition eines Kopfes, ohne je
+/// Position zwei neue Zeilen zu belegen (vorher am kleinen Hybriden der
+/// groesste Teil des Rueckwegs der Aufmerksamkeit). Maskierte Positionen und
+/// solche mit `gs = 0` tragen null bei, also nichts.
+#[allow(clippy::too_many_arguments)]
+pub fn attention_backward_dazu(
+    g: &[Grad],
+    q: &[i16],
+    k: &[Vec<i16>],
+    v: &[Vec<i16>],
+    p: &[Grad],
+    mask: &[bool],
+    s: Aufmerksamkeitsskalen,
+    gq_summe: &mut [i64],
+    gk_summe: &mut [Vec<i64>],
+    gv_summe: &mut [Vec<i64>],
+) {
+    let kv_len = k.len();
+    let head_dim = q.len();
+    assert_eq!(v.len(), kv_len, "attention_backward_dazu: k und v ungleich lang");
+    assert_eq!(p.len(), kv_len, "attention_backward_dazu: p passt nicht zu k");
+    assert_eq!(mask.len(), kv_len, "attention_backward_dazu: mask passt nicht zu k");
+    assert_eq!(g.len(), head_dim, "attention_backward_dazu: g passt nicht zu q");
+    assert!(gk_summe.len() >= kv_len && gv_summe.len() >= kv_len && gq_summe.len() == head_dim, "attention_backward_dazu: Summen zu kurz");
+
+    let mut gp = vec![0i32; kv_len];
+    for j in 0..kv_len {
+        if !mask[j] {
+            continue;
+        }
+        let mut acc: i64 = 0;
+        let zv = &mut gv_summe[j];
+        for d in 0..head_dim {
+            zv[d] += i64::from(clamp_i32(rshift_round_i64((g[d] as i64) * (p[j] as i64), s.prob_frac)));
+            acc += (g[d] as i64) * (v[j][d] as i64);
+        }
+        gp[j] = clamp_i32(rshift_round_i64(acc, s.v_frac));
+    }
+
+    let gs = softmax_backward(&gp, p, s.prob_frac);
+
+    let gq_shift = s.k_frac + s.score_mult_frac;
+    let gk_shift = s.q_frac + s.score_mult_frac;
+    let mut gq_acc = vec![0i128; head_dim];
+    for j in 0..kv_len {
+        if !mask[j] || gs[j] == 0 {
+            continue;
+        }
+        let gsj = gs[j] as i64;
+        let zk = &mut gk_summe[j];
+        for d in 0..head_dim {
+            gq_acc[d] += (gsj as i128) * (k[j][d] as i128);
+            zk[d] += i64::from(clamp_i32(rshift_round_i64(gsj * (q[d] as i64) * s.score_mult, gk_shift)));
+        }
+    }
+    for (z, a) in gq_summe.iter_mut().zip(gq_acc) {
+        let mit = a * (s.score_mult as i128);
+        let geschoben = crate::fixed_point::rshift_round_i128(mit, gq_shift as u32);
+        *z += i64::from(clamp_i32(geschoben.clamp(i64::MIN as i128, i64::MAX as i128) as i64));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Der Verlust
 // ---------------------------------------------------------------------------
@@ -1561,6 +1711,95 @@ pub fn embedding_backward_akkumulieren(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⚑ **Aufaddiert wie einzeln, auch an der Grenze** (2026-12-24): Viele
+    /// Positionen auf einmal geben dieselben Zahlen wie je Position
+    /// [`linear_backward_begrenzt`] und danach `begrenze(z + p)` in
+    /// Positionsreihenfolge. Die Matrix ist gross genug fuer mehrere Faeden,
+    /// die Gradienten gross genug, dass Summen saettigen; dass sie es tun und
+    /// eine exakte Summe dort anders laege, prueft die Probe mit.
+    #[test]
+    fn aufaddiert_gleicht_dem_einzeln_gesaettigten() {
+        let (aus, ein, pos) = (640usize, 512usize, 7usize);
+        let mut zustand = 0x2545_f491_4f6c_dd1du64;
+        let mut zufall = || {
+            zustand ^= zustand << 13;
+            zustand ^= zustand >> 7;
+            zustand ^= zustand << 17;
+            zustand
+        };
+        let w: Vec<i8> = (0..aus * ein).map(|_| (zufall() % 255) as i8).collect();
+        let skalen = vec![6u8; aus];
+        let gs: Vec<Vec<Grad>> = (0..pos)
+            .map(|p| {
+                (0..aus)
+                    .map(|i| match (i + p) % 5 {
+                        0 => 0,
+                        1 => Grad::MAX - (zufall() % 1000) as Grad,
+                        2 => Grad::MIN + (zufall() % 1000) as Grad,
+                        _ => (zufall() % 200_001) as Grad - 100_000,
+                    })
+                    .collect()
+            })
+            .collect();
+        let xs: Vec<Vec<i16>> = (0..pos).map(|_| (0..ein).map(|_| zufall() as i16).collect()).collect();
+
+        let mut einzeln = vec![0 as Grad; aus * ein];
+        let mut exakt = vec![0i64; aus * ein];
+        for (g, x) in gs.iter().zip(&xs) {
+            let (_, gw) = linear_backward_begrenzt(g, x, &w, ein, &skalen, 10, 10);
+            for (z, t) in einzeln.iter_mut().zip(&gw) {
+                *z = (i64::from(*z) + i64::from(*t)).clamp(i64::from(Grad::MIN), i64::from(Grad::MAX)) as Grad;
+            }
+            for (z, t) in exakt.iter_mut().zip(&gw) {
+                *z += i64::from(*t);
+            }
+        }
+        let mut neu = vec![0 as Grad; aus * ein];
+        let g_ref: Vec<&[Grad]> = gs.iter().map(Vec::as_slice).collect();
+        let x_ref: Vec<&[i16]> = xs.iter().map(Vec::as_slice).collect();
+        gewichtsgradient_begrenzt_aufaddiert(&mut neu, &g_ref, &x_ref, ein);
+        assert!(neu == einzeln, "aufaddiert weicht vom einzeln gesaettigten Weg ab");
+
+        let saettigt = einzeln.iter().filter(|z| **z == Grad::MAX || **z == Grad::MIN).count();
+        let anders = einzeln.iter().zip(&exakt).filter(|(z, e)| i64::from(**z) != (**e).clamp(i64::from(Grad::MIN), i64::from(Grad::MAX))).count();
+        assert!(saettigt > 1000, "die Probe saettigt nur {saettigt} Summen");
+        assert!(anders > 100, "nur {anders} Summen haengen an der Reihenfolge; die Probe saehe keinen Fehler darin");
+    }
+
+    /// ⚑ **Je Produkt begrenzt, exakt summiert** (2026-12-24): gleich der
+    /// exakten Summe der je Position begrenzten Gradienten
+    /// ([`linear_backward_begrenzt`]), mit mehreren Faeden.
+    #[test]
+    fn summierend_gleicht_der_exakten_summe_der_begrenzten() {
+        let (aus, ein, pos) = (640usize, 512usize, 5usize);
+        let mut zustand = 0x9e37_79b9_7f4a_7c15u64;
+        let mut zufall = || {
+            zustand ^= zustand << 13;
+            zustand ^= zustand >> 7;
+            zustand ^= zustand << 17;
+            zustand
+        };
+        let w: Vec<i8> = (0..aus * ein).map(|_| (zufall() % 255) as i8).collect();
+        let skalen = vec![6u8; aus];
+        let gs: Vec<Vec<Grad>> = (0..pos)
+            .map(|p| (0..aus).map(|i| if (i + p) % 4 == 0 { 0 } else if (i + p) % 4 == 1 { Grad::MAX - (zufall() % 9) as Grad } else { (zufall() % 400_001) as Grad - 200_000 }).collect())
+            .collect();
+        let xs: Vec<Vec<i16>> = (0..pos).map(|_| (0..ein).map(|_| zufall() as i16).collect()).collect();
+        let mut erwartet = vec![0i64; aus * ein];
+        for (g, x) in gs.iter().zip(&xs) {
+            let (_, gw) = linear_backward_begrenzt(g, x, &w, ein, &skalen, 10, 10);
+            for (z, t) in erwartet.iter_mut().zip(&gw) {
+                *z += i64::from(*t);
+            }
+        }
+        let mut neu = vec![0i64; aus * ein];
+        let g_ref: Vec<&[Grad]> = gs.iter().map(Vec::as_slice).collect();
+        let x_ref: Vec<&[i16]> = xs.iter().map(Vec::as_slice).collect();
+        gewichtsgradient_begrenzt_summierend(&mut neu, &g_ref, &x_ref, ein);
+        assert!(neu == erwartet, "summierend weicht von der exakten Summe ab");
+        assert!(erwartet.iter().any(|z| z.abs() > i64::from(Grad::MAX)), "die Probe kommt nie ueber die Grenze eines Grad");
+    }
 
     /// Numerische Ableitung **des echten Vorwärtskernels**.
     ///
@@ -2831,6 +3070,48 @@ mod tests {
             v_frac: prob_frac,
             prob_frac,
         }
+    }
+
+    /// **Aufaddiert ist dasselbe wie einzeln addiert** (2026-12-24): Viele
+    /// Abfragen, alle Zahlen gross genug zum Kappen, mit Maske; die Summen von
+    /// [`attention_backward_dazu`] gleichen der Summe der Zeilen aus
+    /// [`attention_backward`] Zahl fuer Zahl.
+    #[test]
+    fn aufaddiert_gleicht_der_summe_der_einzelnen() {
+        let mut z = 0x9e37_79b9_7f4a_7c15u64;
+        let mut zahl = |grenze: i64| -> i64 {
+            z ^= z << 13;
+            z ^= z >> 7;
+            z ^= z << 17;
+            (z % (2 * grenze as u64 + 1)) as i64 - grenze
+        };
+        let (kv_len, hd) = (37usize, 24usize);
+        let s = Aufmerksamkeitsskalen { score_mult: 23170, score_mult_frac: 15, q_frac: 8, k_frac: 8, v_frac: 8, prob_frac: 14 };
+        let k: Vec<Vec<i16>> = (0..kv_len).map(|_| (0..hd).map(|_| zahl(32767) as i16).collect()).collect();
+        let v: Vec<Vec<i16>> = (0..kv_len).map(|_| (0..hd).map(|_| zahl(32767) as i16).collect()).collect();
+        let (mut gq_e, mut gk_e, mut gv_e) = (vec![0i64; hd], vec![vec![0i64; hd]; kv_len], vec![vec![0i64; hd]; kv_len]);
+        let (mut gq_d, mut gk_d, mut gv_d) = (gq_e.clone(), gk_e.clone(), gv_e.clone());
+        for abfrage in 0..6 {
+            let g: Vec<Grad> = (0..hd).map(|_| zahl(i32::MAX as i64 / 3) as Grad).collect();
+            let q: Vec<i16> = (0..hd).map(|_| zahl(32767) as i16).collect();
+            let p: Vec<Grad> = (0..kv_len).map(|_| zahl(1 << 14).abs() as Grad).collect();
+            let mask: Vec<bool> = (0..kv_len).map(|j| (j + abfrage) % 5 != 0).collect();
+            let (gq, gk, gv) = attention_backward(&g, &q, &k, &v, &p, &mask, s);
+            for (a, b) in gq_e.iter_mut().zip(&gq) {
+                *a += i64::from(*b);
+            }
+            for j in 0..kv_len {
+                for d in 0..hd {
+                    gk_e[j][d] += i64::from(gk[j][d]);
+                    gv_e[j][d] += i64::from(gv[j][d]);
+                }
+            }
+            attention_backward_dazu(&g, &q, &k, &v, &p, &mask, s, &mut gq_d, &mut gk_d, &mut gv_d);
+        }
+        assert_eq!(gq_d, gq_e);
+        assert_eq!(gk_d, gk_e);
+        assert_eq!(gv_d, gv_e);
+        assert!(gk_e.iter().flatten().any(|x| *x != 0) && gv_e.iter().flatten().any(|x| *x != 0));
     }
 
     /// **Maskierte Positionen bekommen exakt null.** Vorwärts sind sie

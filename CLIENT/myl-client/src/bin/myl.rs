@@ -2683,7 +2683,7 @@ fn beantwortet(text: &str) -> std::collections::HashSet<String> {
 /// vor dem Text steht und dessen gerechneter Zustand wiederverwendet wird),
 /// ohne die schon beantworteten. Eine unlesbare Zeile ist ein Fehler mit
 /// Zeilennummer, kein stilles Auslassen.
-fn offene_fragen(eingabe: &str, erledigt: &std::collections::HashSet<String>) -> Result<Vec<(String, String, String)>, String> {
+fn offene_fragen(eingabe: &str, erledigt: &std::collections::HashSet<String>) -> Result<Vec<OffeneFrage>, String> {
     let mut aus = Vec::new();
     for (n, z) in eingabe.lines().enumerate().filter(|(_, z)| !z.trim().is_empty()) {
         let v: myl_client::serde_json::Value = myl_client::serde_json::from_str(z).map_err(|f| format!("Zeile {}: {f}", n + 1))?;
@@ -2691,7 +2691,17 @@ fn offene_fragen(eingabe: &str, erledigt: &std::collections::HashSet<String>) ->
             return Err(format!("Zeile {}: es fehlt \"id\" oder \"text\"", n + 1));
         };
         if !erledigt.contains(id) {
-            aus.push((id.to_string(), v["vorspann"].as_str().unwrap_or("").to_string(), text.to_string()));
+            // Wahlweise `"verlauf": [["user", "..."], ["assistant", "..."]]`:
+            // ein Gespraech davor, etwa fuer eine Folgefrage.
+            let verlauf = v["verlauf"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            aus.push((id.to_string(), v["vorspann"].as_str().unwrap_or("").to_string(), verlauf, text.to_string()));
         }
     }
     Ok(aus)
@@ -2710,14 +2720,27 @@ fn offene_fragen(eingabe: &str, erledigt: &std::collections::HashSet<String>) ->
 /// Frage. Eine abgewiesene Frage bekommt eine Zeile mit `fehler`.
 /// 📌 Ein Uebersetzungsmodell kennt keine Rolle: Mit den Grundsaetzen schrieb es
 /// Ueberlegungen oder Saetze ueber Myelith statt der Uebersetzung.
-fn fragen_nachrichten(grundsaetze: Option<&str>, vorspann: &str, text: &str) -> Vec<Nachricht> {
+/// Die Nachrichten einer Frage: Grundsaetze, Vorspann, der Verlauf eines
+/// Gespraechs davor (je `(rolle, inhalt)`, Rollen `user`, `assistant`,
+/// `system`), dann die Frage.
+fn fragen_nachrichten(grundsaetze: Option<&str>, vorspann: &str, verlauf: &[(String, String)], text: &str) -> Vec<Nachricht> {
     let mut n: Vec<Nachricht> = grundsaetze.map(|g| Nachricht::system(g.to_string())).into_iter().collect();
     if !vorspann.trim().is_empty() {
         n.push(Nachricht::nutzer(vorspann.to_string()));
     }
+    for (rolle, inhalt) in verlauf {
+        n.push(match rolle.as_str() {
+            "assistant" => Nachricht::modell(inhalt.clone()),
+            "system" => Nachricht::system(inhalt.clone()),
+            _ => Nachricht::nutzer(inhalt.clone()),
+        });
+    }
     n.push(Nachricht::nutzer(text.to_string()));
     n
 }
+
+/// Eine offene Frage: Kennung, Vorspann, Verlauf, Text.
+type OffeneFrage = (String, String, Vec<(String, String)>, String);
 
 fn fragen(args: &[String]) -> i32 {
     use std::io::Write;
@@ -2777,12 +2800,12 @@ fn fragen(args: &[String]) -> i32 {
     };
     let ohne_grundsaetze = args.iter().any(|a| a == "--ohne-grundsaetze");
     let beginn = std::time::Instant::now();
-    for (i, (id, vorspann, text)) in offen.iter().enumerate() {
+    for (i, (id, vorspann, verlauf, text)) in offen.iter().enumerate() {
         let anfang = std::time::Instant::now();
         let zeile = match myl_client::schutzfilter::abweisen(text, e.oberflaeche.sprache, "myl-fragen") {
             Some(satz) => myl_client::serde_json::json!({"id": id, "fehler": satz}),
             None => match m.chat("lokal", &{
-                fragen_nachrichten(grundsaetze.as_deref().filter(|_| !ohne_grundsaetze), vorspann, text)
+                fragen_nachrichten(grundsaetze.as_deref().filter(|_| !ohne_grundsaetze), vorspann, verlauf, text)
             }, Some(m.grenze as u32)) {
                 Ok(a) => myl_client::serde_json::json!({"id": id, "antwort": a.text, "prompt_token": a.prompt_token, "antwort_token": a.antwort_token, "millisekunden": anfang.elapsed().as_millis() as u64}),
                 Err(f) => myl_client::serde_json::json!({"id": id, "fehler": f.to_string()}),
@@ -3771,10 +3794,15 @@ mod fragen_tests {
 
     #[test]
     fn fragen_laesst_die_grundsaetze_auf_wunsch_weg() {
-        let mit = fragen_nachrichten(Some("Regeln"), "", "Text");
+        let mit = fragen_nachrichten(Some("Regeln"), "", &[], "Text");
         assert_eq!(mit.iter().map(|n| n.role.as_str()).collect::<Vec<_>>(), ["system", "user"]);
-        let ohne = fragen_nachrichten(None, "Vorspann", "Text");
+        let ohne = fragen_nachrichten(None, "Vorspann", &[], "Text");
         assert_eq!(ohne.iter().map(|n| n.role.as_str()).collect::<Vec<_>>(), ["user", "user"]);
+        // Mit Verlauf: das Gespraech davor in seiner Reihenfolge, dann die Frage.
+        let verlauf = [("user".to_string(), "Frage 1".to_string()), ("assistant".to_string(), "Antwort 1".to_string())];
+        let folge = fragen_nachrichten(Some("Regeln"), "", &verlauf, "Frage 2");
+        assert_eq!(folge.iter().map(|n| n.role.as_str()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
+        assert_eq!(folge[2].content, "Antwort 1");
     }
 
     #[test]
@@ -3782,10 +3810,13 @@ mod fragen_tests {
         let eingabe = "{\"id\": \"a\", \"text\": \"Eins\"}\n\n{\"id\": \"b\", \"text\": \"Zwei\"}\n";
         let erledigt = beantwortet("{\"id\": \"a\", \"antwort\": \"x\"}\nkaputt\n");
         let offen = offene_fragen(eingabe, &erledigt).expect("lesbar");
-        assert_eq!(offen, vec![("b".to_string(), String::new(), "Zwei".to_string())], "a ist schon beantwortet");
+        assert_eq!(offen, vec![("b".to_string(), String::new(), Vec::new(), "Zwei".to_string())], "a ist schon beantwortet");
         // Mit Vorspann: er steht getrennt neben dem Text.
         let mit = offene_fragen("{\"id\": \"c\", \"vorspann\": \"Fest.\", \"text\": \"Drei\"}", &Default::default()).expect("lesbar");
-        assert_eq!(mit, vec![("c".to_string(), "Fest.".to_string(), "Drei".to_string())]);
+        assert_eq!(mit, vec![("c".to_string(), "Fest.".to_string(), Vec::new(), "Drei".to_string())]);
+        // Mit Verlauf.
+        let v = offene_fragen("{\"id\": \"d\", \"verlauf\": [[\"user\", \"F\"], [\"assistant\", \"A\"]], \"text\": \"Vier\"}", &Default::default()).expect("lesbar");
+        assert_eq!(v[0].2, vec![("user".to_string(), "F".to_string()), ("assistant".to_string(), "A".to_string())]);
         // Gegenproben: eine unlesbare Zeile und eine ohne Text sind Fehler mit Zeilennummer.
         assert!(offene_fragen("{\"id\": \"a\"}", &Default::default()).unwrap_err().contains("Zeile 1"));
         assert!(offene_fragen("x\n{\"id\":1}", &Default::default()).unwrap_err().contains("Zeile 1"));

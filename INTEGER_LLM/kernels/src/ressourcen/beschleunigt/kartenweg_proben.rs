@@ -3040,13 +3040,23 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
         ("Kachelkern vier Bit", Allgemein::StapelMm4, vec![1usize]),
         ("Kachelkern Paar", Allgemein::StapelMm4p, vec![2usize, 3]),
         ("Tensor Cores int8", Allgemein::TcMm8, vec![0usize, 4, 5]),
+        ("Tensor Cores int8 in Kacheln", Allgemein::TcMm8K, vec![0usize, 4, 5]),
         ("Tensor Cores vier Bit", Allgemein::TcMm4, vec![1usize]),
+        ("Tensor Cores vier Bit in Kacheln", Allgemein::TcMm4K, vec![1usize]),
         ("Tensor Cores Paar", Allgemein::TcMm4p, vec![2usize, 3]),
+        ("Tensor Cores Paar in Kacheln", Allgemein::TcMm4pK, vec![2usize, 3]),
     ] {
         let tc = matches!(
             kern,
-            Allgemein::TcMm8 | Allgemein::TcMm4 | Allgemein::TcMm4p
+            Allgemein::TcMm8 | Allgemein::TcMm8K | Allgemein::TcMm4 | Allgemein::TcMm4K | Allgemein::TcMm4p | Allgemein::TcMm4pK
         );
+        // Die Kachelkerne legen dicht an (`Wegkarte::tc_dicht`).
+        let dicht = match kern {
+            Allgemein::TcMm8K => Some(super::Wegkarte::TCK_TOKEN),
+            Allgemein::TcMm4K => Some(super::Wegkarte::TC_TOKEN),
+            Allgemein::TcMm4pK => Some(super::Wegkarte::TC4PK_TOKEN),
+            _ => None,
+        };
         let mm = tc
             || matches!(
                 kern,
@@ -3076,7 +3086,9 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                 block0: block0 as i32,
             }
             .schreiben(&mut roh[nr * bb..(nr + 1) * bb]);
-            block0 += if tc {
+            block0 += if let Some(token) = dicht {
+                super::Wegkarte::tc_bloecke(f.zeilen, f.art) * f.token.div_ceil(token)
+            } else if tc {
                 super::Wegkarte::tc_bloecke(f.zeilen, f.art)
             } else if mm {
                 super::Wegkarte::mm_bloecke(f.zeilen, f.art)
@@ -3152,13 +3164,13 @@ fn stapel_proben(z: &mut Zufall, f: &mut Vec<Kernprobe>) {
                     },
                     gitter: (
                         block0 as u32,
-                        groesser.div_ceil(if tc {
+                        if dicht.is_some() { 1 } else { groesser.div_ceil(if tc {
                             super::Wegkarte::TC_TOKEN
                         } else if mm {
                             super::Wegkarte::MM_TOKEN
                         } else {
                             je_gruppe
-                        }) as u32,
+                        }) as u32 },
                     ),
                     gruppe: if tc {
                         (256, 1)
@@ -3255,6 +3267,32 @@ fn z_proben(f: &mut Vec<Kernprobe>) {
 /// Ausgaenge laufen danach; erwartet wird dasselbe, auch der Zustand am Ende
 /// (drei Token nacheinander gegen die CPU).
 fn folge_proben(f: &mut Vec<Kernprobe>) {
+    // Der Zustandsschritt schmal (`myl_zustand_spalten_schmal`): dieselben
+    // Proben, je Block 4 statt 16 Warps, viermal so viele Bloecke.
+    let schmal: Vec<Kernprobe> = f
+        .iter()
+        .filter(|p| p.schritte.first().is_some_and(|s| s.kern == Allgemein::ZustandSpalten && s.gruppe == (32, 16)))
+        .map(|p| Kernprobe {
+            name: format!("{} schmal", p.name),
+            puffer: p.puffer.clone(),
+            schritte: p
+                .schritte
+                .iter()
+                .map(|s| {
+                    let mut s = s.clone();
+                    if s.kern == Allgemein::ZustandSpalten {
+                        s.kern = Allgemein::ZustandSpaltenSchmal;
+                        s.gitter = (s.gitter.0, s.gitter.1 * 4);
+                        s.gruppe = (32, 4);
+                    }
+                    s
+                })
+                .collect(),
+            erwartet: p.erwartet.clone(),
+            adressen: p.adressen.clone(),
+        })
+        .collect();
+    f.extend(schmal);
     let mut neu = Vec::new();
     for p in f.iter() {
         let Some(kern) = p.schritte.first().and_then(|s| s.kern.folge()) else {

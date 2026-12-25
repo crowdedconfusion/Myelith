@@ -1,6 +1,6 @@
 # AGENT_LAYER: vom Modell zum Agenten (`myl-agent`, `myl-local-agent`, `book2skill`)
 
-> **Version:** 0.75.1 (`myl-agent` 0.10.1, `myl-local-agent` 0.59.1, `book2skill` 0.7.0)
+> **Version:** 0.76.0 (`myl-agent` 0.10.1, `myl-local-agent` 0.60.0, `book2skill` 0.7.0)
 > **Datum:** 2026-12-09
 > **Status:** Der Agent auf dem eigenen Rechner läuft: Werkzeuge,
 > Werkzeugkisten, Skills, Loop, Notaus, Gedächtnis, und Befehle wie
@@ -81,6 +81,10 @@ umbenannt, weil er in jedem `use` steht.
   was die Ausgabe eines Schritts einer geltenden Kette ist.
 
 ## Changelog
+
+### v0.76.0 (2026-12-19, `myl-local-agent` 0.60.0): Der eingebaute Systemprompt nennt keinen Namen
+
+- `systemprompt` baut die neue Fassung aus `COMPLIANCE/systemprompt` ein (COMPLIANCE v0.13.0): kein „Du bist Myelith“ mehr, jedes Modell sagt selbst, was es ist. Die Prüfsummen sind nachgezogen; `die_pruefsummen_stimmen` grün.
 
 ### v0.75.1 (2026-12-18, `myl-local-agent` 0.59.1): Werte der XML-Aufrufe nach dem Schema gelesen
 

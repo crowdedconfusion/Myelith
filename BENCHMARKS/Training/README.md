@@ -11,7 +11,7 @@ tatsaechlich abgelegt".
 
 ⛔️ **Werkzeuge, die echtes Material herstellen, gehoeren nicht hierher.**
 Die Buchkette (aus einem Buch wird ein Trainingskorpus oder eine
-Wissensmappe) liegt unter `TRAINING/material/`. Sie misst nichts, sondern
+Wissensmappe) liegt unter `TRAINING/lerninhalte/material/`. Sie misst nichts, sondern
 stellt her, und ihr Nachbar ist die Datenprovenienz in `myl-train`.
 
 📌 **Sie lag einen halben Tag hier**, weil nebenan schon ein

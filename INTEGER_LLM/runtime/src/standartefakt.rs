@@ -325,6 +325,33 @@ fn matrizen_der_ebene<'a>(
                 }
             }
         }
+        // ⚑ Eine Zustandsschicht mit dichtem Block (2026-12-24): der Mischer
+        //   wie im Gemisch, der Block wie in der dichten Ebene.
+        (Ebenenstand::ZustandDicht { mischer: Mischerstand::Zustand(z), mlp: mm }, Feedforward::Dense(mlp)) => {
+            let Mischer::Zustand(zs) = &ebene.mischer else {
+                return Err(format!("Ebene {e}: der Mischer im Stand passt nicht zum Modell"));
+            };
+            let formen = zustandsformen(zs, regel);
+            let tensoren = [&zs.in_proj_qkv, &zs.in_proj_z, &zs.in_proj_b, &zs.in_proj_a, &zs.out_proj, &zs.conv1d];
+            for (k, teil) in [
+                "linear_attn_in_proj_qkv_weight",
+                "linear_attn_in_proj_z_weight",
+                "linear_attn_in_proj_b_weight",
+                "linear_attn_in_proj_a_weight",
+                "linear_attn_out_proj_weight",
+                "linear_attn_conv1d_weight",
+            ]
+            .iter()
+            .enumerate()
+            {
+                aus.push((n(teil), &z[k], tensoren[k].cols(), formen[k], Some(tensoren[k])));
+            }
+            let breiten = breiten_der_ebene(m, mlp.gate_proj.shape[0]);
+            let f = regel.fuer_ebene(ebene);
+            for k in 0..3 {
+                aus.push((n(MATRIXNAMEN[4 + k]), &mm[k], breiten[4 + k], f, None));
+            }
+        }
         _ => return Err(format!("Ebene {e}: die Art im Stand passt nicht zum Modell")),
     }
     Ok(aus)

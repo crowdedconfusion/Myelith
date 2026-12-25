@@ -113,7 +113,7 @@ pub fn rueckwaerts_eingang_auf(
     abstand: usize,
     eingang_frac: u8,
 ) -> Zustandsgradienten {
-    let (mut eingaenge, mut gr) = rueckwaerts_gruppe(m, layer, zs, &[spur], &[d_aus], bus, abstand, eingang_frac);
+    let (mut eingaenge, mut gr) = rueckwaerts_gruppe(m, layer, zs, &[spur], &[d_aus], bus, abstand, eingang_frac, true);
     gr.eingang = eingaenge.pop().expect("eine Folge");
     gr
 }
@@ -148,6 +148,7 @@ pub fn rueckwaerts_gruppe(
     bus: u8,
     abstand: usize,
     eingang_frac: u8,
+    mit_gewichten: bool,
 ) -> (Vec<Vec<Vec<Grad>>>, Zustandsgradienten) {
     assert!(layer.ist_rekurrent(), "Ebene {} mischt nicht rekurrent", layer.layer_idx);
     assert_eq!(spuren.len(), d_aus.len(), "eine Spur je Folge");
@@ -172,7 +173,11 @@ pub fn rueckwaerts_gruppe(
     let zeitspur = std::env::var_os("MYL_V2_ZEIT").is_some();
     let uhr = std::time::Instant::now();
     // --- 1. out_proj, alle Token aller Folgen als ein Stapel
-    let mut gw_out = vec![0i64; zs.out_proj.n_elements()];
+    // ⚑ `mit_gewichten` falsch (fester Mischer, 2026-12-21): leere Summen der
+    //   Projektionen, nur `dL/dx`; der Kern fuer `dL/dW` und dessen
+    //   Herunterladen entfallen (dieselben Eingangsgradienten).
+    let breite = |n: usize| if mit_gewichten { n } else { 0 };
+    let mut gw_out = vec![0i64; breite(zs.out_proj.n_elements())];
     let getort_alle: Vec<&[i16]> = spuren.iter().flat_map(|s| s.getort.iter().map(Vec::as_slice)).collect();
     let d_aus_alle: Vec<&[Grad]> = d_aus.iter().flat_map(|d| d.iter().map(Vec::as_slice)).collect();
     let d_getort_alle = projektion_rueckwaerts_stapel(&zs.out_proj, &getort_alle, sk.norm_aus_frac, &d_aus_alle, bus, bus, &mut gw_out);
@@ -186,22 +191,29 @@ pub fn rueckwaerts_gruppe(
         vorne.push(mitte_vorne(m, zs, spur, &d_getort_alle[anfang..anfang + n], bus));
         anfang += n;
     }
+    let t_vorne = uhr.elapsed().as_millis();
     let d_rohe: Vec<Vec<Vec<Grad>>> = vorne.iter_mut().map(|v| std::mem::take(&mut v.1)).collect();
     let je_folge = rekurrenz_rueckwaerts(m, zs, spuren, &d_rohe, abstand);
-    let mitten: Vec<Zustandsmitte> = spuren
-        .iter()
-        .zip(vorne)
-        .zip(&je_folge)
-        .map(|((spur, (d_z, _, gw_gamma)), je_kopf)| mitte_hinten(m, zs, spur, d_z, gw_gamma, je_kopf, bus))
-        .collect();
+    let t_rekurrenz = uhr.elapsed().as_millis() - t_vorne;
+    // ⚑ Die Folgen gleichzeitig (2026-12-24; jede fuer sich, dieselben Zahlen
+    //   in der Reihenfolge der Folgen).
+    let mitten: Vec<Zustandsmitte> = std::thread::scope(|bereich| {
+        let griffe: Vec<_> = spuren
+            .iter()
+            .zip(vorne)
+            .zip(&je_folge)
+            .map(|((spur, (d_z, _, gw_gamma)), je_kopf)| bereich.spawn(move || mitte_hinten(m, zs, spur, d_z, gw_gamma, je_kopf, bus)))
+            .collect();
+        griffe.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+    });
     let t_mitte = uhr.elapsed().as_millis();
     let uhr = std::time::Instant::now();
     // --- 6. die vier Eingangsprojektionen, je Matrix ein Stapel ueber alle Token
     let ein_frac = layer.scales.norm_attn_frac;
-    let mut gw_qkv = vec![0i64; zs.in_proj_qkv.n_elements()];
-    let mut gw_z = vec![0i64; zs.in_proj_z.n_elements()];
-    let mut gw_b = vec![0i64; zs.in_proj_b.n_elements()];
-    let mut gw_a = vec![0i64; zs.in_proj_a.n_elements()];
+    let mut gw_qkv = vec![0i64; breite(zs.in_proj_qkv.n_elements())];
+    let mut gw_z = vec![0i64; breite(zs.in_proj_z.n_elements())];
+    let mut gw_b = vec![0i64; breite(zs.in_proj_b.n_elements())];
+    let mut gw_a = vec![0i64; breite(zs.in_proj_a.n_elements())];
     let x_alle: Vec<&[i16]> = spuren.iter().flat_map(|s| s.normen.iter().map(Vec::as_slice)).collect();
     let alle = |f: fn(&Zustandsmitte) -> &Vec<Vec<Grad>>| -> Vec<&[Grad]> { mitten.iter().flat_map(|mi| f(mi).iter().map(Vec::as_slice)).collect() };
     // Die vier Projektionen sind unabhaengig: je eine in einem Faden, reihum
@@ -216,23 +228,16 @@ pub fn rueckwaerts_gruppe(
         let d = bereich.spawn(|| projektion_rueckwaerts_stapel_auf(3, &zs.in_proj_a, x, ein_frac, &g_a, bus, eingang_frac, &mut gw_a));
         [a, b, c, d].map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
     });
-    let mut eingaenge: Vec<Vec<Vec<Grad>>> = Vec::with_capacity(spuren.len());
-    let mut t = 0usize;
-    for spur in spuren {
-        eingaenge.push(
-            spur.normen
-                .iter()
-                .map(|x| {
-                    let zeile = (0..x.len()).map(|j| begrenze(teile.iter().map(|g| i64::from(g[t][j])).sum())).collect();
-                    t += 1;
-                    zeile
-                })
-                .collect(),
-        );
-    }
+    // Je Position verteilt (2026-12-24), dieselben Zahlen.
+    let laengen: Vec<usize> = spuren.iter().map(|s| s.normen.len()).collect();
+    let anfaenge: Vec<usize> = laengen.iter().scan(0usize, |a, n| { let b = *a; *a += n; Some(b) }).collect();
+    let eingaenge: Vec<Vec<Vec<Grad>>> = integer_llm_kernels::trainingsschritt::je_position_verteilt(&laengen, |s, nr| {
+        let t = anfaenge[s] + nr;
+        (0..spuren[s].normen[nr].len()).map(|j| begrenze(teile.iter().map(|g| i64::from(g[t][j])).sum())).collect()
+    });
     if zeitspur {
         eprintln!(
-            "[V2 Zeit] Zustand {}: out_proj {t_out} ms, Mitte {t_mitte} ms, in_proj {} ms ({} Folgen)",
+            "[V2 Zeit] Zustand {}: out_proj {t_out} ms, Mitte {t_mitte} ms (vorne {t_vorne}, Rekurrenz {t_rekurrenz}), in_proj {} ms ({} Folgen)",
             layer.layer_idx,
             uhr.elapsed().as_millis(),
             spuren.len()

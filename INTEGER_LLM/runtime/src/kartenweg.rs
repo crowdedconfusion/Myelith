@@ -2359,6 +2359,21 @@ fn tensorkerne() -> bool {
     std::env::var("MYL_TENSORKERNE").map_or(true, |v| v.trim() != "0")
 }
 
+/// int8 auf den Tensor Cores in Kacheln (`Wegkern::TcMm8K`)? Vorgabe ja,
+/// `MYL_TC8_KACHEL=0` nimmt `myl_tc_mm8`.
+fn tc8_kacheln() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| std::env::var("MYL_TC8_KACHEL").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Vier Bit auf den Tensor Cores in Kacheln (`Wegkern::TcMm4K`, das Paar
+/// `Wegkern::TcMm4pK`)? Vorgabe ja, `MYL_TC4_KACHEL=0` nimmt `myl_tc_mm4`
+/// und `myl_tc_mm4p`.
+fn tc4_kacheln() -> bool {
+    static AN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AN.get_or_init(|| std::env::var("MYL_TC4_KACHEL").map_or(true, |v| v.trim() != "0"))
+}
+
 /// Passen Koepfe und Gruppe zu den Kacheln?
 fn koepfe_passen(koepfe: usize, gruppe: usize) -> bool {
     koepfe <= KACHEL_KOEPFE && (1..=8).contains(&gruppe) && koepfe.is_multiple_of(gruppe)
@@ -3105,7 +3120,15 @@ pub(crate) fn stapel_starten_ort(o: &Stapelort<'_>, bump: &mut usize, auftraege:
     } else {
         Wegkern::StapelMm
     };
-    let tc = matches!(kern, Wegkern::TcMm8 | Wegkern::TcMm4 | Wegkern::TcMm4p);
+    // ⚑ int8 in Kacheln (`myl_tc_mm8k`, 2026-12-25), dieselben Zahlen;
+    //   `MYL_TC8_KACHEL=0` nimmt den bisherigen Kern.
+    let kern = match kern {
+        Wegkern::TcMm8 if tc8_kacheln() => Wegkern::TcMm8K,
+        Wegkern::TcMm4 if tc4_kacheln() => Wegkern::TcMm4K,
+        Wegkern::TcMm4p if tc4_kacheln() => Wegkern::TcMm4pK,
+        k => k,
+    };
+    let tc = matches!(kern, Wegkern::TcMm8 | Wegkern::TcMm8K | Wegkern::TcMm4 | Wegkern::TcMm4K | Wegkern::TcMm4p | Wegkern::TcMm4pK);
     // Auf den Tensor Cores zeigen die Eingaben auf ihre zerlegten Woerter
     // (`myl_tc_x`): je Spaltenzahl jede Eingabe einmal zerlegt.
     let mut extra = 0usize;
@@ -3150,7 +3173,7 @@ pub(crate) fn stapel_starten_ort(o: &Stapelort<'_>, bump: &mut usize, auftraege:
                     o.strom,
                     Wegkern::TcX,
                     &[o.listen.adresse(ort), o.x_zerlegt.adresse(versatz)],
-                    &[*spalten, i32::from(kern != Wegkern::TcMm8)],
+                    &[*spalten, i32::from(matches!(kern, Wegkern::TcMm4 | Wegkern::TcMm4K | Wegkern::TcMm4p | Wegkern::TcMm4pK))],
                     ((*spalten as usize / 4).div_ceil(256) as u32, xs.len() as u32),
                     (256, 1),
                 )?;
@@ -3171,7 +3194,11 @@ pub(crate) fn stapel_starten_ort(o: &Stapelort<'_>, bump: &mut usize, auftraege:
     } else {
         auftraege
     };
-    let je = if tc {
+    let je = if kern == Wegkern::TcMm8K {
+        Wegkarte::TCK_TOKEN
+    } else if kern == Wegkern::TcMm4pK {
+        Wegkarte::TC4PK_TOKEN
+    } else if tc {
         Wegkarte::TC_TOKEN
     } else if mm {
         Wegkarte::MM_TOKEN
@@ -3182,7 +3209,9 @@ pub(crate) fn stapel_starten_ort(o: &Stapelort<'_>, bump: &mut usize, auftraege:
     for (nr, (a, liste)) in auftraege.iter().enumerate() {
         let mut v = *a;
         v.block0 = i32::try_from(block0).map_err(|_| "zu viele Fadengruppen".to_string())?;
-        block0 += if tc {
+        block0 += if let Some(token) = Wegkarte::tc_dicht(kern) {
+            Wegkarte::tc_bloecke(v.zeilen as usize, v.art) * liste.len().div_ceil(token)
+        } else if tc {
             Wegkarte::tc_bloecke(v.zeilen as usize, v.art)
         } else if mm {
             Wegkarte::mm_bloecke(v.zeilen as usize, v.art)
@@ -3207,7 +3236,8 @@ pub(crate) fn stapel_starten_ort(o: &Stapelort<'_>, bump: &mut usize, auftraege:
     // und jedes Ziel zeigt in den Arbeitsbereich eines Tokens, so wie die
     // Tabelle des Dekodierens in den seinen, und die Gewichte sind die
     // Dauermatrizen dieses Wegs.
-    unsafe { o.karte.stapel_in(o.strom, kern, (a(0), a(o_l), a(o_x), a(o_a)), anzahl, block0, JE_GRUPPE, groesser.div_ceil(je))? };
+    let gruppen_y = if Wegkarte::tc_dicht(kern).is_some() { 1 } else { groesser.div_ceil(je) };
+    unsafe { o.karte.stapel_in(o.strom, kern, (a(0), a(o_l), a(o_x), a(o_a)), anzahl, block0, JE_GRUPPE, gruppen_y)? };
     *bump += bytes + extra;
     Ok(())
 }

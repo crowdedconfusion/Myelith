@@ -1,4 +1,4 @@
-0.25.0
+0.26.0
 
 # Myelith: die aktuelle Fassung und was sie ändert
 
@@ -12,17 +12,21 @@ Darunter steht ein einziger Abschnitt: was sich mit der aktuellen Fassung
 ändert. Er wird mit jeder neuen Fassung ersetzt, ältere Fassungen stehen
 hier nicht. Das Programm zeigt ihn vor dem Update.
 
-## 0.25.0 (2026-12-19)
+## 0.26.0 (2026-12-25)
 
-- **Modelle mit vier Strömen lassen sich auf den Karten trainieren.** Über
-  mehrere Ebenen samt Gemisch und Mischern, auf einer oder mehreren Karten mit
-  Bit für Bit denselben Zahlen; ein Schritt dauert rund 24 Sekunden statt
-  mehrerer Minuten auf der CPU. Ein Training lässt sich in Generationen
-  fortsetzen, und das Ergebnis kann zurück in Gleitkommagewichte im Schema der
-  Quelle.
-- **Lange Eingaben auf einer Karte rund doppelt so schnell eingelesen**, beim
-  Modell mit vier Strömen bei 25 000 Token etwa 740 statt 370 Token je
-  Sekunde.
-- **Behoben: Werkzeugaufrufe in der XML-Form scheiterten an Zahlen oder JSON
-  als Text**, etwa eine Datei mit dem Inhalt `28310`. Welchen Typ ein Wert hat,
-  entscheidet jetzt das Schema des Werkzeugs.
+- **Das Modell mit vier Strömen liest lange Eingaben auf zwei Karten rund
+  doppelt so schnell ein**: 5 000 Token in gut 2 statt 4,5 Sekunden. Es
+  antwortet etwas schneller (rund 131 statt 126 Token je Sekunde), und eine
+  Gesprächsrunde setzt schneller fort. Andere Bauarten lesen ebenfalls
+  schneller ein, ein 27B etwa um ein Fünftel. Die Antworten bleiben Bit für
+  Bit dieselben.
+- **Auch dichte Modelle und Gemische ohne Ströme lassen sich trainieren**, in
+  ihren oberen Ebenen auf den Karten, mit demselben Ausstieg wie das Modell
+  mit vier Strömen. Neu ist die Erhaltung: Ein Stand zählt nur, wenn das
+  Modell allgemeine Fragen danach noch so beantwortet wie vorher. Der Rückweg
+  des Trainings ist deutlich schneller.
+- **Selbst gebaute Module starten ohne Signatur**; `/module` nennt sie
+  „unsigniert“. Prüfsummen und eine vorhandene Signatur werden weiter geprüft.
+- Der eingebaute Systemprompt nennt keinen Namen mehr; jedes Modell sagt
+  selbst, was es ist.
+- `myl fragen` nimmt je Frage einen Gesprächsverlauf davor.

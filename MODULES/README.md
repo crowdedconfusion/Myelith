@@ -38,7 +38,7 @@ Ein Ordner mit drei Dingen:
 | Datei | was sie trägt |
 |---|---|
 | `modul.json` | die Beschreibung: Name, Version, Protokoll, Programm, Befehle, Befugnisse und die SHA-256 jeder Datei des Moduls |
-| `modul.sig` | zwei Signaturen über die Beschreibung, ML-DSA-87 und SLH-DSA-SHAKE-256s, beide Pflicht |
+| `modul.sig` | zwei Signaturen über die Beschreibung, ML-DSA-87 und SLH-DSA-SHAKE-256s, beide Pflicht; fehlt sie, läuft das Modul als **unsigniert** (unten) |
 | das Programm | was die Konsole startet; es spricht mit ihr in JSON-Zeilen über die Standardein- und ausgabe |
 
 Dazu, was das Modul sonst braucht: Quellen, Anleitungen, eine Werkzeugkiste,
@@ -141,8 +141,26 @@ schicken, die dort im Sichtfeld stehen:
 ```sh
 myl-module schluessel <datei>                 # ein Schlüsselpaar; geheim in <datei>, öffentlich auf stdout
 myl-module signieren MODULES/beispiel <datei> # Prüfsummen eintragen, signieren
+myl-module beschreiben MODULES/beispiel       # Prüfsummen eintragen, ohne Schlüssel (unsigniert)
 myl-module pruefen MODULES/beispiel <vertrauen.json>
 ```
+
+⚑ **Unsignierte Module starten** (seit 2026-12-22, Entscheidung des
+Projektinhabers): Module werden von ihren Nutzern selbst gebaut und liegen
+nicht im Repositorium; eine Pflicht zur Signatur hinderte sie nur. Ein Modul
+ohne `modul.sig` startet, solange die Vertrauensliste es erlaubt
+(`"unsignierte_erlauben"`, Vorgabe `true`, auch ohne Liste), und `/module`
+nennt es „unsigniert“. Was die Prüfung sonst tut, bleibt: Protokoll, keine
+ältere Version als die zuletzt gestartete, und hat `myl-module beschreiben`
+die Prüfsummen eingetragen, fällt jede veränderte, fehlende oder dazugelegte
+Datei auf. Ohne Prüfsummen (von Hand geschrieben) braucht es nur sein
+Programm; installieren (`/module install`) lässt es sich erst beschrieben.
+Signiert sein müssen erst verteilte Module, etwa aus einem künftigen
+Modulstore; dann steht in der Vertrauensliste `"unsignierte_erlauben": false`.
+⛔️ **Eine vorhandene Signatur gilt weiter:** Passt sie nicht, startet das
+Modul nicht, auch nicht als unsigniert. Wer ein signiertes Modul selbst
+verändert, signiert neu oder entfernt die Signatur bewusst mit
+`myl-module beschreiben`.
 
 ⛔️ **Der geheime Schlüssel gehört nie ins Repositorium** und nie in einen
 Modulordner.
@@ -154,7 +172,8 @@ Die Konsole startet nur Module, deren Signatur zu einem Schlüssel ihrer
 {
   "schluessel": [
     {"name": "Wer", "oeffentlich": "<5312 Hex-Zeichen>", "nativ": false, "widerrufen": false}
-  ]
+  ],
+  "unsignierte_erlauben": true
 }
 ```
 
@@ -169,13 +188,13 @@ mehr und wird mit einem neuen Schlüssel neu signiert; die Konsole nennt den
 Grund beim Namen. Der geheime Schlüssel ist die Saat beider Verfahren
 (256 Hex-Zeichen).
 
-Abgelehnt wird ein Modul ohne Signatur, mit fremdem oder widerrufenem
+Abgelehnt wird ein Modul ohne Signatur (nur mit `"unsignierte_erlauben": false`), mit fremdem oder widerrufenem
 Schlüssel, mit einer veränderten, fehlenden oder dazugelegten Datei, mit
 einem symbolischen Verweis, und in einer kleineren Version als der zuletzt
 gestarteten. Geprüft wird beim Start der Konsole und vor jedem Start eines
 Moduls, an genau den Bytes, die danach laufen: Die Konsole führt eine eigene
-Kopie aus. Ändert sich die Signatur eines laufenden Moduls, startet die
-Konsole es nach erneuter Prüfung neu.
+Kopie aus. Ändert sich die Signatur oder die Beschreibung eines laufenden
+Moduls, startet die Konsole es nach erneuter Prüfung neu.
 
 ## Installieren
 

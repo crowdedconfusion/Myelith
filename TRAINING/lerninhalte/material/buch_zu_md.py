@@ -33,8 +33,8 @@ wegwerfen musste.
 Aufruf:
 
 ```text
-python3 TRAINING/material/buch_zu_md.py <datei> ... [--ausgabe <ordner>]
-python3 TRAINING/material/buch_zu_md.py --selbsttest
+python3 TRAINING/lerninhalte/material/buch_zu_md.py <datei> ... [--ausgabe <ordner>]
+python3 TRAINING/lerninhalte/material/buch_zu_md.py --selbsttest
 ```
 """
 

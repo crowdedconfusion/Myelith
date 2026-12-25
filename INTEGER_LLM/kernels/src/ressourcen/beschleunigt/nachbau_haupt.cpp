@@ -478,6 +478,23 @@ int main(int argc, char** argv) {
                 case 91:
                     myl_index_wertung_tc((const myl_u64*)p[0], z[0], z[1]);
                     break;
+                case 102:
+                    myl_tc_mm8k((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                                z[0], z[1]);
+                    break;
+                case 103:
+                    myl_tc_mm4k((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                                z[0], z[1]);
+                    break;
+                case 104:
+                    myl_tc_mm4pk((const MylAuftrag*)p[0], (const myl_i32*)p[1], (const myl_u64*)p[2], (const myl_u64*)p[3],
+                                 z[0], z[1]);
+                    break;
+                case 105:
+                    myl_zustand_spalten_schmal((myl_i64*)p[0], (const myl_i16*)p[1], (const myl_i16*)p[2],
+                                               (const myl_i16*)p[3], (const myl_i64*)p[4], (const myl_i16*)p[5],
+                                               (myl_u64*)p[6], z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7]);
+                    break;
                 default:
                     bekannt = false;
                 }

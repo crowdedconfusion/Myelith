@@ -855,7 +855,7 @@ fn zeile_aufaddieren(akkus: &mut [i128], zeile: &[i64], x_a: i16) {
 /// **Die Ausgabe eines Kopfes aus seinen rohen Lesesummen**, mit einer
 /// Skala aus seinem eigenen Groesstwert (Fund 418, Begruendung in
 /// [`spalten_schritt`]). Gibt die Skala zurueck.
-fn ausgabe_skalieren(akkus: &[i128], aus: &mut [i16]) -> u8 {
+pub(crate) fn ausgabe_skalieren(akkus: &[i128], aus: &mut [i16]) -> u8 {
     assert_eq!(akkus.len(), aus.len(), "eine Ausgabe je Spalte");
     // Die Verschiebung, die den Groesstwert gerade noch in i16 legt.
     let groesst = akkus.iter().map(|a| a.unsigned_abs()).max().unwrap_or(0);

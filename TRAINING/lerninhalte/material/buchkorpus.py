@@ -53,10 +53,10 @@ dort ausgeschlossen; das Werkzeug wird versioniert, der Buchtext nie.
 Aufruf:
 
 ```text
-python3 TRAINING/material/buchkorpus.py <datei-oder-ordner> ... --name <kennung>
+python3 TRAINING/lerninhalte/material/buchkorpus.py <datei-oder-ordner> ... --name <kennung>
        [--halte-anteil 0.1] [--zeilen-token 256] [--mindest-token 12]
        [--tokenizer <artefaktordner>] [--mit-code] [--ausgabe <ordner>]
-python3 TRAINING/material/buchkorpus.py --selbsttest
+python3 TRAINING/lerninhalte/material/buchkorpus.py --selbsttest
 ```
 """
 
@@ -74,7 +74,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import umgebung  # noqa: E402
 
-WURZEL = Path(__file__).resolve().parents[2]
+WURZEL = Path(__file__).resolve().parents[3]
 VORGABE_AUSGABE = Path(__file__).resolve().parent / "datasets"
 
 # ⚑ Fünf Wörter je Schindel: kurz genug, dass eine umformulierte

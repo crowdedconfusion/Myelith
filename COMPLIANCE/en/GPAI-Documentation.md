@@ -114,7 +114,7 @@ for
   and invented facts, see [training data](Training-Data.md)) that show
   what training stores, and
 - **fine-tuning by the user** with their own material via the book
-  pipeline (`TRAINING/material/`).
+  pipeline (`TRAINING/lerninhalte/material/`).
 
 Hardware: one computer with an Apple M5 Pro (15 cores, 24 GiB). A
 measurement run takes minutes.

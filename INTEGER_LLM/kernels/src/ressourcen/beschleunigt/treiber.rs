@@ -625,6 +625,25 @@ pub(super) enum Allgemein {
     /// Rueckweg einer Matrix fuer das Training: `dL/dx` und `dL/dW`.
     RueckGx,
     RueckGw,
+    /// Dieselben gekachelt, `dL/dx` in 64 Bit (wenn die Schranke es erlaubt).
+    RueckGxK,
+    RueckGwK,
+    /// Der Kern der Aufmerksamkeit rueckwaerts: je Abfrage, je Schluessel.
+    AchtungRueckA,
+    AchtungRueckB,
+    /// Der Kern der Aufmerksamkeit vorwaerts mit Spur (Training).
+    AchtungVor,
+    /// Die gekachelten Rueckwegkerne fuer viele Auftraege (Gitter z).
+    RueckGxKViele,
+    RueckGwKViele,
+    /// int8 auf den Tensor Cores in Kacheln (`myl_tc_mm8k`).
+    TcMm8K,
+    /// Vier Bit auf den Tensor Cores in Kacheln (`myl_tc_mm4k`).
+    TcMm4K,
+    /// Das Paar auf den Tensor Cores in Kacheln (`myl_tc_mm4pk`).
+    TcMm4pK,
+    /// Der Zustandsschritt mit 4 Warps je Block (`myl_zustand_spalten_schmal`).
+    ZustandSpaltenSchmal,
     /// Rueckweg der Rekurrenz eines Zustandskopfes je Paar aus Folge und Kopf.
     ZustandRueck,
 }
@@ -633,7 +652,7 @@ pub(super) enum Allgemein {
 pub(super) type Folgestart = (Allgemein, (u32, u32), (u32, u32));
 
 impl Allgemein {
-    pub(super) const ALLE: [Allgemein; 95] = [
+    pub(super) const ALLE: [Allgemein; 106] = [
         Allgemein::Zustandsschritt,
         Allgemein::Rmsnorm,
         Allgemein::Residual,
@@ -729,6 +748,17 @@ impl Allgemein {
         Allgemein::RueckGx,
         Allgemein::RueckGw,
         Allgemein::ZustandRueck,
+        Allgemein::RueckGxK,
+        Allgemein::RueckGwK,
+        Allgemein::AchtungRueckA,
+        Allgemein::AchtungRueckB,
+        Allgemein::AchtungVor,
+        Allgemein::RueckGxKViele,
+        Allgemein::RueckGwKViele,
+        Allgemein::TcMm8K,
+        Allgemein::TcMm4K,
+        Allgemein::TcMm4pK,
+        Allgemein::ZustandSpaltenSchmal,
     ];
 
     /// Der Name in `kerne.cu`.
@@ -828,6 +858,17 @@ impl Allgemein {
             Allgemein::IndexWertungTc => c"myl_index_wertung_tc",
             Allgemein::RueckGx => c"myl_rueck_gx",
             Allgemein::RueckGw => c"myl_rueck_gw",
+            Allgemein::RueckGxK => c"myl_rueck_gx_k",
+            Allgemein::RueckGwK => c"myl_rueck_gw_k",
+            Allgemein::AchtungRueckA => c"myl_achtung_rueck_a",
+            Allgemein::AchtungRueckB => c"myl_achtung_rueck_b",
+            Allgemein::AchtungVor => c"myl_achtung_vor",
+            Allgemein::RueckGxKViele => c"myl_rueck_gx_k_viele",
+            Allgemein::RueckGwKViele => c"myl_rueck_gw_k_viele",
+            Allgemein::TcMm8K => c"myl_tc_mm8k",
+            Allgemein::TcMm4K => c"myl_tc_mm4k",
+            Allgemein::TcMm4pK => c"myl_tc_mm4pk",
+            Allgemein::ZustandSpaltenSchmal => c"myl_zustand_spalten_schmal",
             Allgemein::ZustandRueck => c"myl_zustand_rueck",
         }
     }

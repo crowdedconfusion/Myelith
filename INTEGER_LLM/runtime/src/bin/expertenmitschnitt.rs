@@ -14,7 +14,8 @@
 //! | `wahl_<e>.bin` | die gewaehlten Experten in Auswahlreihenfolge, `top_k` mal u16 |
 //! | `h_<e>.bin` | je gewaehltem Experten der Eingang seiner `down`-Projektion, `top_k` mal `moe_intermediate` mal i16 |
 //!
-//! Dazu `kopf.json` mit den Massen. Gate und Up eines Experten sehen `x`
+//! Dazu `kopf.json` mit den Massen und `token.bin` (die Token-IDs, je Token
+//! ein u32), damit sich lesen laesst, welche Woerter einen Experten waehlen. Gate und Up eines Experten sehen `x`
 //! der Token, die ihn gewaehlt haben; `down` sieht sein `h`.
 //!
 //! ⚑ **Der Mitschnitt des Trainings, nicht ein zweiter Weg.** Die Werte
@@ -136,6 +137,8 @@ fn run() -> Result<(), String> {
         "moe_intermediate": h_breite, "ebenen": dateien.keys().collect::<Vec<_>>(),
         "artefakt": dir.file_name().map(|n| n.to_string_lossy().to_string()),
     });
+    let token_roh: Vec<u8> = ids.iter().take(gesamt).flat_map(|&t| (t as u32).to_le_bytes()).collect();
+    std::fs::write(ziel.join("token.bin"), token_roh).map_err(|e| e.to_string())?;
     std::fs::write(ziel.join("kopf.json"), serde_json::to_vec_pretty(&kopf).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     println!("Fertig");

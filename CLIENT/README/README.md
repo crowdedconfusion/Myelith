@@ -1,7 +1,7 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.262.0 (`myl-client` 0.155.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0, `myl-senses` 0.47.3, `myl-module` 0.7.2, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
-> **Datum:** 2026-12-09
+> **Version:** 0.264.0 (`myl-client` 0.157.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0, `myl-senses` 0.47.3, `myl-module` 0.8.0, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
+> **Datum:** 2026-12-23
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
 > Updates nur mit der Signatur des Projekts. Mining und Testwallets laufen
@@ -210,6 +210,17 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.264.0 (2026-12-23): Unsignierte Module starten (`myl-module` 0.8.0, `myl-client` 0.157.0)
+
+- ⚑ **Ein Modul ohne `modul.sig` startet als „unsigniert“** (Entscheidung des Projektinhabers): Module werden von ihren Nutzern selbst gebaut und liegen nicht im Repositorium; signiert sein müssen erst verteilte Module (ein künftiger Modulstore). Schalter in der Vertrauensliste: `"unsignierte_erlauben"`, Vorgabe `true`, auch ohne Liste und für eine alte Liste ohne das Feld; `false` verlangt wieder für jedes Modul eine Signatur. Bleibt geprüft: Protokoll, Rückfall auf eine ältere Version, und mit Prüfsummen jede veränderte, fehlende oder dazugelegte Datei. ⛔️ Eine vorhandene Signatur, die nicht passt, lässt das Modul nicht als unsigniert durch; die Fehlermeldung nennt beide Auswege.
+- **`myl-module beschreiben <ordner>`**: trägt die Prüfsummen ein, ohne Schlüssel, und entfernt eine alte Signatur (`signatur::beschreiben`; `signieren` teilt sich mit ihr das Eintragen). `Geprueft` trägt jetzt `signiert`; `/module` nennt „signiert von …“ oder „unsigniert“. `/module install` braucht bei einem unsignierten Modul die Prüfsummen (sonst wüsste es nicht, was zu kopieren ist) und kopiert keine Signatur, die es nicht gibt. Der Neustart eines geänderten Moduls achtet auch auf die Beschreibung, nicht nur auf die Signatur.
+- Clippy (2026-12-25): die Meldung für eine abgeschaltete Erlaubnis ohne `format!` (`useless_format`).
+- Neue Proben: `unsigniert_startet_solange_erlaubt` (strenge Liste lehnt ab, offene lässt durch, Prüfsummen greifen weiter, eine unpassende Signatur bleibt abgelehnt, fehlende und alte Liste erlauben), `beschreiben_ohne_schluessel`. Die bisherigen Proben laufen mit strenger Liste unverändert. Geprüft: `cargo test` in `myl-module` (45) und `myl-client` (alle grün). Sperrdateien nachgezogen (`myl-console`, `myl-oberflaeche`, `myl-client/fuzz`, `myl-module/beispiele/wasm-gast`, `TESTCLIENT/myl-testclient`).
+
+### v0.263.0 (2026-12-20, `myl-client` 0.156.0): `myl fragen` mit Gesprächsverlauf
+
+- ⚑ **`myl fragen` nimmt je Frage wahlweise `"verlauf": [["user", "..."], ["assistant", "..."]]`**: ein Gespräch davor, in seiner Reihenfolge zwischen Vorspann und Frage. Damit lassen sich Folgefragen auf die eigene Antwort des Modells stellen (Prüfsätze vor und nach einem Training). Ohne das Feld wie bisher; Probe `fragen_laesst_die_grundsaetze_auf_wunsch_weg` erweitert.
 
 ### v0.262.0 (2026-12-16): Der Kontext nur so lang, wie die Karten ihn fassen (`myl-client` 0.155.0)
 

@@ -47,6 +47,13 @@
 # die oberen Ebenen veraendert hat: Die Kalibrierung einer Ebene haengt nur an
 # ihren Eingaben, und die kommen aus den unveraenderten Ebenen darunter. Der
 # Hash wird dann nicht gegen das Register geprueft.
+#
+# ⚑ **Nur die Experten einer Karte** (2026-12-22): `VIERBIT_EXPERTEN=<karte.json>`
+# (mit `VIERBIT_EBENEN`) rastert je Ebene nur die Experten der Karte
+# (`gittervergleich.py bauen --experten`); die uebrigen bleiben int8 und
+# ungepackt. Gedacht fuer ein Training, das nur diese Experten bewegt hat
+# (danach `ebenen_einsetzen.py --nur-experten`). Jeder Experte rechnet fuer
+# sich, also dieselben Zahlen wie im vollen Bau, nur ein Bruchteil der Zeit.
 set -euo pipefail
 
 INTEGER_LLM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -186,7 +193,7 @@ while [ "${TEIL}" -lt "${TEILE}" ]; do
         continue
     fi
     OMP_NUM_THREADS=${FAEDEN} "${PY}" "${GV}" bauen "${QUELLE}" "${ARBEIT}/mitschnitt" "${BEHAELTER}.unfertig" \
-        int4ganz --schrumpf 8192 --ebenen "${VON}-${BIS}" > "${ARBEIT}/bau_${VON}-${BIS}.log" 2>&1 &
+        int4ganz --schrumpf 8192 --ebenen "${VON}-${BIS}" ${VIERBIT_EXPERTEN:+--experten "${VIERBIT_EXPERTEN}"} > "${ARBEIT}/bau_${VON}-${BIS}.log" 2>&1 &
     PIDS+=("$!")
     VON=$((BIS + 1))
 done

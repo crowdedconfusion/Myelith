@@ -34,7 +34,7 @@
 use crate::attention::attention_int_mit_spur;
 use crate::drehung::{eingang, gradient_zurueckdrehen, Eingangsdrehung};
 use crate::backward::{
-    attention_backward, linear_backward, rope_backward, silu_backward, silu_grad_frac,
+    linear_backward, rope_backward, silu_backward, silu_grad_frac,
     Aufmerksamkeitsskalen, Grad,
 };
 use crate::fixed_point::{clamp_i16, clamp_i16_from_i64 as clamp_i16_von_i64, inv_sqrt_q15, rescale, rescale_i64};
@@ -782,16 +782,95 @@ pub fn gradienten_des_mlp_aus_gradient(
     drehung: Mlpdrehungen<'_>,
     v: Mlpvorgaben,
 ) -> Mlpgradienten {
-    let (wg, sg, wu, su, wd, sd) = (wg, sg, wu, su, wd, sd);
+    let s = mlp_signale_aus_gradient(g, x, spur, wg, sg, wu, su, wd, sd, silu_lut, grad_lut, drehung, v);
+    let mut gr = Mlpgradienten {
+        gate: vec![0; wg.len()],
+        up: vec![0; wu.len()],
+        down: vec![0; wd.len()],
+        eingang: Vec::new(),
+    };
+    s.gewichtsgradienten_dazu(&mut gr, v);
+    gr.eingang = s.eingang;
+    gr
+}
 
+/// **Was der Rueckweg eines MLP-Blocks an einer Position fuer `dL/dW`
+/// braucht**, ohne die Matrizen selbst (2026-12-24): die drei Gradienten am
+/// Ausgang der Projektionen und was die Projektionen gelesen haben, dazu
+/// `dL/dx` nach dem Eingang.
+///
+/// ⚑ **Warum getrennt:** `dL/dW` ist je Matrix ein aeusseres Produkt aus
+/// Gradient und Eingang. Eine Ebene summiert es ueber alle Positionen;
+/// mit den Signalen aller Positionen geschieht das in **einem** Durchgang je
+/// Matrix ([`crate::backward::gewichtsgradient_begrenzt_aufaddiert`]), statt
+/// je Position drei volle Matrizen anzulegen und aufzuaddieren. Dieselben
+/// Zahlen: [`gradienten_des_mlp_aus_gradient`] ist genau diese Signale und
+/// ein solcher Durchgang mit einer Position.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Mlpsignale {
+    /// Der eingehende Gradient auf dem Bus (`aus_frac`), der Faktor von
+    /// `dL/dW` der Down-Projektion.
+    pub g: Vec<Grad>,
+    /// Was die Down-Projektion gelesen hat (gedreht, wenn sie eine Drehung
+    /// traegt).
+    pub he: Vec<i16>,
+    /// Der Gradient nach der Gate-Projektion vor Silu, auf `down_in_frac`.
+    pub g_gate: Vec<Grad>,
+    /// Der Gradient nach der Up-Projektion, auf `down_in_frac`.
+    pub g_up: Vec<Grad>,
+    /// Was Gate und Up gelesen haben.
+    pub xe: Vec<i16>,
+    /// `dL/dx` nach dem Eingang, wie [`Mlpgradienten::eingang`].
+    pub eingang: Vec<Grad>,
+}
+
+impl Mlpsignale {
+    /// Addiert `dL/dW` dieser einen Position gesaettigt zu `gr` (Gate, Up,
+    /// Down; `eingang` bleibt unberuehrt).
+    pub fn gewichtsgradienten_dazu(&self, gr: &mut Mlpgradienten, v: Mlpvorgaben) {
+        Mlpsignale::alle_dazu(std::slice::from_ref(self), gr, v);
+    }
+
+    /// Addiert `dL/dW` aller Positionen in ihrer Reihenfolge gesaettigt zu
+    /// `gr`: je Gewicht dieselben Summanden in derselben Folge wie Position fuer
+    /// Position.
+    pub fn alle_dazu(signale: &[Mlpsignale], gr: &mut Mlpgradienten, v: Mlpvorgaben) {
+        let auf = crate::backward::gewichtsgradient_begrenzt_aufaddiert;
+        let je = |f: fn(&Mlpsignale) -> &[Grad]| signale.iter().map(f).collect::<Vec<&[Grad]>>();
+        let xe: Vec<&[i16]> = signale.iter().map(|s| s.xe.as_slice()).collect();
+        let he: Vec<&[i16]> = signale.iter().map(|s| s.he.as_slice()).collect();
+        auf(&mut gr.gate, &je(|s| &s.g_gate), &xe, v.hidden_size);
+        auf(&mut gr.up, &je(|s| &s.g_up), &xe, v.hidden_size);
+        auf(&mut gr.down, &je(|s| &s.g), &he, v.intermediate_size);
+    }
+}
+
+/// Die Signale des MLP-Rueckwegs an einer Position ([`Mlpsignale`]); die
+/// Zahlen von [`gradienten_des_mlp_aus_gradient`] ohne `dL/dW`.
+#[allow(clippy::too_many_arguments)]
+pub fn mlp_signale_aus_gradient(
+    g: &[Grad],
+    x: &[i16],
+    spur: &Mlpspur,
+    wg: &[i8],
+    sg: &[u8],
+    wu: &[i8],
+    su: &[u8],
+    wd: &[i8],
+    sd: &[u8],
+    silu_lut: &[i16],
+    grad_lut: &[i16],
+    drehung: Mlpdrehungen<'_>,
+    v: Mlpvorgaben,
+) -> Mlpsignale {
     // 1. Durch `down_proj`: Gradient nach dem Produkt.
-    // ⚑ Gleich begrenzt (2026-09-28): `nach_grad` taete dasselbe danach.
     // ⚑ Mit Drehung liest down das gedrehte `h`; `dL/dW` gilt dem, und der
     //   Gradient nach `h` wird zurueckgedreht.
+    // ⚑ `dL/dW` entsteht hier nicht mehr (2026-12-24), sondern aus den
+    //   Signalen ([`Mlpsignale::alle_dazu`]); `dL/dx` ist dieselbe Rechnung
+    //   wie in `linear_backward_begrenzt`.
     let (he, _) = eingang(drehung.down, &spur.h, v.down_in_frac);
-    let (g_h, gw_down) = crate::backward::linear_backward_begrenzt(
-        g, &he, wd, v.intermediate_size, sd, v.aus_frac, v.down_in_frac,
-    );
+    let g_h = crate::backward::linear_backward_eingang(g, wd, v.intermediate_size, sd, v.aus_frac, v.down_in_frac);
     let g_h = match drehung.down {
         Some(d) => zurueckgedreht(&g_h, d),
         None => g_h,
@@ -834,12 +913,8 @@ pub fn gradienten_des_mlp_aus_gradient(
 
     // 4. Durch die beiden Eingangsprojektionen.
     let (xe, _) = eingang(drehung.ein, x, v.act_frac);
-    let (gx_gate, gw_gate) = crate::backward::linear_backward_begrenzt(
-        &g_gate, &xe, wg, v.hidden_size, sg, v.down_in_frac, v.act_frac,
-    );
-    let (gx_up, gw_up) = crate::backward::linear_backward_begrenzt(
-        &g_up, &xe, wu, v.hidden_size, su, v.down_in_frac, v.act_frac,
-    );
+    let gx_gate = crate::backward::linear_backward_eingang(&g_gate, wg, v.hidden_size, sg, v.down_in_frac, v.act_frac);
+    let gx_up = crate::backward::linear_backward_eingang(&g_up, wu, v.hidden_size, su, v.down_in_frac, v.act_frac);
     // ⚑ **Summe und nicht einer von beiden.** Gate und Up lesen
     // denselben Eingang, also bekommt er beide Beitraege. In `i64`
     // addiert und **einmal** gesaettigt; mit Drehung davor einmal
@@ -850,10 +925,12 @@ pub fn gradienten_des_mlp_aus_gradient(
         None => summe.into_iter().map(begrenze).collect(),
     };
 
-    Mlpgradienten {
-        gate: gw_gate,
-        up: gw_up,
-        down: gw_down,
+    Mlpsignale {
+        g: g.to_vec(),
+        he: he.into_owned(),
+        g_gate,
+        g_up,
+        xe: xe.into_owned(),
         eingang,
     }
 }
@@ -1374,6 +1451,91 @@ pub fn vorwaerts_der_aufmerksamkeit(
     tor: Option<TorVorgaben<'_>>,
     v: Aufmerksamkeitsvorgaben,
 ) -> Aufmerksamkeitsspur {
+    aufmerksamkeit_vorwaerts_innen(g, x, None, false, vorspannungen, cos_lut, sin_lut, exp_lut, aus_skalen, qkn, tor, v)
+}
+
+/// **Die Aufmerksamkeit vorwaerts fuer eine Gruppe von Folgen** (2026-12-24):
+/// Q, K und V fuer alle Positionen aller Folgen als ein Stapel je Matrix
+/// (`linear_w8a16_stapel_viele`, auf der Karte, wenn das Training sie
+/// eingeschaltet hat), dann je Folge der Rest wie
+/// [`vorwaerts_der_aufmerksamkeit`], die Ausgabeprojektion wieder als ein
+/// Stapel ueber alle Positionen. Jedes Ausgabeelement ist dasselbe
+/// Skalarprodukt wie je Position, also dieselben Zahlen. Vorher rechnete die
+/// CPU jede Projektion Position fuer Position. Mit Drehung oder ohne Karte je
+/// Folge wie bisher.
+#[allow(clippy::too_many_arguments)]
+pub fn vorwaerts_der_aufmerksamkeit_gruppe(
+    g: Aufmerksamkeitsgewichte<'_>,
+    xs: &[&[Vec<i16>]],
+    vorspannungen: Option<Vorspannungen<'_>>,
+    cos_lut: &[i16],
+    sin_lut: &[i16],
+    exp_lut: &[i16],
+    aus_skalen: Option<&[u8]>,
+    qkn: Option<QkNormVorgaben<'_>>,
+    tor: Option<TorVorgaben<'_>>,
+    v: Aufmerksamkeitsvorgaben,
+) -> Vec<Aufmerksamkeitsspur> {
+    use crate::linear::{linear_w8a16_stapel_viele, Ausgangsskala, Gewichtsmatrix, Stapelauftrag};
+    let ohne_drehung = g.drehung.q.is_none() && g.drehung.k.is_none() && g.drehung.v.is_none() && g.drehung.o.is_none();
+    if !crate::ressourcen::beschleunigt::rueckweg::an() || !ohne_drehung || xs.iter().any(|x| x.is_empty()) {
+        return xs.iter().map(|x| vorwaerts_der_aufmerksamkeit(g, x, vorspannungen, cos_lut, sin_lut, exp_lut, aus_skalen, qkn, tor, v)).collect();
+    }
+    let hs = v.hidden_size;
+    let q_breite = v.num_heads * v.head_dim;
+    let alle: Vec<&[i16]> = xs.iter().flat_map(|x| x.iter().map(Vec::as_slice)).collect();
+    let teile: [(&[i8], &[u8], u8); 3] = [(g.q, g.q_skalen, v.q_frac), (g.k, g.k_skalen, v.k_frac), (g.v, g.v_skalen, v.v_frac)];
+    let mut qkv = linear_w8a16_stapel_viele(
+        &teile.map(|(w, shifts, frac)| Stapelauftrag { xs: &alle, w: Gewichtsmatrix::Int8(w), in_features: hs, w_shifts: shifts, act_frac_bits: v.act_frac, aus: Ausgangsskala::Eine(frac) }),
+    )
+    .into_iter();
+    let (q_alle, k_alle, v_alle) = (qkv.next().expect("q"), qkv.next().expect("k"), qkv.next().expect("v"));
+    drop(alle);
+    let mut vorgerechnet: Vec<[Vec<i16>; 3]> = q_alle.into_iter().zip(k_alle).zip(v_alle).map(|((q, k), w)| [q, k, w]).collect();
+    let mut spuren: Vec<Aufmerksamkeitsspur> = Vec::with_capacity(xs.len());
+    let mut anfang = 0usize;
+    for x in xs {
+        let teil = &mut vorgerechnet[anfang..anfang + x.len()];
+        spuren.push(aufmerksamkeit_vorwaerts_innen(g, x, Some(teil), true, vorspannungen, cos_lut, sin_lut, exp_lut, aus_skalen, qkn, tor, v));
+        anfang += x.len();
+    }
+    drop(vorgerechnet);
+    let zeilen: Vec<&[i16]> = spuren.iter().flat_map(|s| s.attn_aus.iter().map(Vec::as_slice)).collect();
+    let aus = match aus_skalen {
+        Some(sk) => Ausgangsskala::JeZeile(sk),
+        None => Ausgangsskala::Eine(v.aus_frac),
+    };
+    let ys = linear_w8a16_stapel_viele(&[Stapelauftrag { xs: &zeilen, w: Gewichtsmatrix::Int8(g.o), in_features: q_breite, w_shifts: g.o_skalen, act_frac_bits: v.attn_out_frac, aus }])
+        .into_iter()
+        .next()
+        .expect("o");
+    drop(zeilen);
+    let mut ys = ys.into_iter();
+    for s in spuren.iter_mut() {
+        s.y = ys.by_ref().take(s.attn_aus.len()).collect();
+    }
+    spuren
+}
+
+/// Der Rumpf von [`vorwaerts_der_aufmerksamkeit`]: `vorgerechnet` traegt je
+/// Position die Ausgaben von Q, K und V (ohne Vorspannung; sie werden
+/// uebernommen), `o_aussen` laesst die Ausgabeprojektion aus (`y` bleibt leer,
+/// der Aufrufer rechnet sie aus `attn_aus`; nur ohne Drehung von `o`).
+#[allow(clippy::too_many_arguments)]
+fn aufmerksamkeit_vorwaerts_innen(
+    g: Aufmerksamkeitsgewichte<'_>,
+    x: &[Vec<i16>],
+    vorgerechnet: Option<&mut [[Vec<i16>; 3]]>,
+    o_aussen: bool,
+    vorspannungen: Option<Vorspannungen<'_>>,
+    cos_lut: &[i16],
+    sin_lut: &[i16],
+    exp_lut: &[i16],
+    aus_skalen: Option<&[u8]>,
+    qkn: Option<QkNormVorgaben<'_>>,
+    tor: Option<TorVorgaben<'_>>,
+    v: Aufmerksamkeitsvorgaben,
+) -> Aufmerksamkeitsspur {
     let hs = v.hidden_size;
     let hd = v.head_dim;
     let q_breite = v.num_heads * hd;
@@ -1415,17 +1577,42 @@ pub fn vorwaerts_der_aufmerksamkeit(
     let lut_shift = v.score_frac.saturating_sub(v.exp_input_frac);
 
     // ---- Erste Haelfte: Q, K, V je Position ----
-    let mut spur = Aufmerksamkeitsspur::default();
-    for (t, xt) in x.iter().enumerate() {
+    //
+    // ⚑ **Die Positionen verteilt** (2026-12-22): Jede Position haengt nur an
+    //   ihrer eigenen Eingabe; die Ergebnisse kommen in der Reihenfolge der
+    //   Positionen in die Spur. Bit fuer Bit dasselbe wie die Schleife.
+    type Zeilenpaar = (Vec<Vec<i16>>, Vec<Vec<i16>>);
+    struct Erste {
+        tor: Option<Vec<i16>>,
+        q_vor: Option<Zeilenpaar>,
+        normspur: Option<(Vec<crate::rmsnorm::Rmsnormspur>, Vec<crate::rmsnorm::Rmsnormspur>)>,
+        q: Vec<Vec<i16>>,
+        k: Vec<Vec<i16>>,
+        v: Vec<Vec<i16>>,
+    }
+    let faeden = crate::fadenpool::faeden();
+    // Vorgerechnete Projektionen je Position einmal uebernommen.
+    let vorgerechnet: Option<Vec<std::sync::Mutex<[Vec<i16>; 3]>>> =
+        vorgerechnet.map(|teil| teil.iter_mut().map(|z| std::sync::Mutex::new(std::mem::take(z))).collect());
+    assert!(vorgerechnet.as_ref().is_none_or(|vr| vr.len() == t_len), "vorwaerts_der_aufmerksamkeit: je Position eine Projektion");
+    let erste: Vec<Erste> = crate::fadenpool::verteilen(t_len, faeden, |t| {
+        let xt = &x[t];
         assert_eq!(xt.len(), hs, "vorwaerts_der_aufmerksamkeit: Position {t} hat die falsche Breite");
-        // ⚑ **Gedrehte Gewichte lesen eine gedrehte Eingabe**, jede
-        //   verschiedene Drehung einmal; ohne Drehung ist es `xt` selbst.
-        let (gedreht, wer) = g.drehung.eingaenge(xt, v.act_frac);
-        let ein = |i: usize| -> (&[i16], u8) { (wer[i].0.map_or(xt.as_slice(), |j| gedreht[j].as_slice()), wer[i].1) };
-        let (xq, xk, xv) = (ein(0), ein(1), ein(2));
-        let mut q_flat = linear_w8a16(xq.0, g.q, hs, g.q_skalen, xq.1, v.q_frac);
-        let mut k_flat = linear_w8a16(xk.0, g.k, hs, g.k_skalen, xk.1, v.k_frac);
-        let mut v_flat = linear_w8a16(xv.0, g.v, hs, g.v_skalen, xv.1, v.v_frac);
+        let [mut q_flat, mut k_flat, mut v_flat] = match &vorgerechnet {
+            Some(vr) => std::mem::take(&mut *vr[t].lock().unwrap_or_else(|e| e.into_inner())),
+            None => {
+                // ⚑ **Gedrehte Gewichte lesen eine gedrehte Eingabe**, jede
+                //   verschiedene Drehung einmal; ohne Drehung ist es `xt` selbst.
+                let (gedreht, wer) = g.drehung.eingaenge(xt, v.act_frac);
+                let ein = |i: usize| -> (&[i16], u8) { (wer[i].0.map_or(xt.as_slice(), |j| gedreht[j].as_slice()), wer[i].1) };
+                let (xq, xk, xv) = (ein(0), ein(1), ein(2));
+                [
+                    linear_w8a16(xq.0, g.q, hs, g.q_skalen, xq.1, v.q_frac),
+                    linear_w8a16(xk.0, g.k, hs, g.k_skalen, xk.1, v.k_frac),
+                    linear_w8a16(xv.0, g.v, hs, g.v_skalen, xv.1, v.v_frac),
+                ]
+            }
+        };
         if let Some(b) = vorspannungen {
             add_bias_i16(&mut q_flat, b.q, b.q_skalen, v.q_frac);
             add_bias_i16(&mut k_flat, b.k, b.k_skalen, v.k_frac);
@@ -1433,10 +1620,11 @@ pub fn vorwaerts_der_aufmerksamkeit(
         }
         // ⛔️ **Mit Tor liefert `q_proj` Abfrage UND Tor**, je Kopf
         //   hintereinander, wie in der Inferenz.
+        let mut tor_roh = None;
         if tor.is_some() {
             let (abfrage, t_roh) = abfrage_und_tor(&q_flat, v.num_heads, hd);
             q_flat = abfrage;
-            spur.tor.push(t_roh);
+            tor_roh = Some(t_roh);
         }
         let idx = (v.positionsversatz + t) % n_pos;
         let cos_row = &cos_lut[idx * halb..(idx + 1) * halb];
@@ -1450,10 +1638,10 @@ pub fn vorwaerts_der_aufmerksamkeit(
             (0..v.num_heads).map(|h| q_flat[h * hd..(h + 1) * hd].to_vec()).collect();
         let mut k_koepfe: Vec<Vec<i16>> =
             (0..v.num_kv_heads).map(|h| k_flat[h * hd..(h + 1) * hd].to_vec()).collect();
+        let (mut q_vor, mut normspur) = (None, None);
         if let Some(n) = &qkn {
-            spur.q_vor_norm.push(q_koepfe.clone());
-            spur.k_vor_norm.push(k_koepfe.clone());
-            spur.q_normspur.push(crate::rmsnorm::qk_norm_heads_mit_spur(
+            q_vor = Some((q_koepfe.clone(), k_koepfe.clone()));
+            let qs = crate::rmsnorm::qk_norm_heads_mit_spur(
                 &mut q_koepfe,
                 v.q_frac,
                 n.q_gamma,
@@ -1462,8 +1650,8 @@ pub fn vorwaerts_der_aufmerksamkeit(
                 n.rsqrt_input_shift,
                 n.rsqrt_output_frac,
                 n.q_out_frac,
-            ));
-            spur.k_normspur.push(crate::rmsnorm::qk_norm_heads_mit_spur(
+            );
+            let ks = crate::rmsnorm::qk_norm_heads_mit_spur(
                 &mut k_koepfe,
                 v.k_frac,
                 n.k_gamma,
@@ -1472,52 +1660,100 @@ pub fn vorwaerts_der_aufmerksamkeit(
                 n.rsqrt_input_shift,
                 n.rsqrt_output_frac,
                 n.k_out_frac,
-            ));
+            );
+            normspur = Some((qs, ks));
         }
-        spur.q.push(
-            q_koepfe
-                .iter()
-                .map(|kopf| rotate_half_split_i16(kopf, cos_row, sin_row, v.rope_frac))
-                .collect(),
-        );
-        spur.k.push(
-            k_koepfe
-                .iter()
-                .map(|kopf| rotate_half_split_i16(kopf, cos_row, sin_row, v.rope_frac))
-                .collect(),
-        );
-        // ⚑ **V wird nicht gedreht.** RoPE traegt die Position in das
-        // Skalarprodukt, und V geht dort nicht ein.
-        spur.v.push((0..v.num_kv_heads).map(|h| v_flat[h * hd..(h + 1) * hd].to_vec()).collect());
+        Erste {
+            tor: tor_roh,
+            q_vor,
+            normspur,
+            q: q_koepfe.iter().map(|kopf| rotate_half_split_i16(kopf, cos_row, sin_row, v.rope_frac)).collect(),
+            k: k_koepfe.iter().map(|kopf| rotate_half_split_i16(kopf, cos_row, sin_row, v.rope_frac)).collect(),
+            // ⚑ **V wird nicht gedreht.** RoPE traegt die Position in das
+            // Skalarprodukt, und V geht dort nicht ein.
+            v: (0..v.num_kv_heads).map(|h| v_flat[h * hd..(h + 1) * hd].to_vec()).collect(),
+        }
+    });
+    let mut spur = Aufmerksamkeitsspur::default();
+    for e in erste {
+        if let Some(t_roh) = e.tor {
+            spur.tor.push(t_roh);
+        }
+        if let Some((qv, kv)) = e.q_vor {
+            spur.q_vor_norm.push(qv);
+            spur.k_vor_norm.push(kv);
+        }
+        if let Some((qs, ks)) = e.normspur {
+            spur.q_normspur.push(qs);
+            spur.k_normspur.push(ks);
+        }
+        spur.q.push(e.q);
+        spur.k.push(e.k);
+        spur.v.push(e.v);
     }
 
     // ---- Zweite Haelfte: Aufmerksamkeit und Ausgabe ----
-    for (t, q_t) in spur.q.iter().enumerate() {
+    //
+    // ⚑ **Ohne Kopien und verteilt** (2026-12-22): Die Schluessel und Werte
+    //   je Kopf liegen einmal als Liste von Scheiben vor, jede Position liest
+    //   ihren Anfang `..=t` daraus (vorher je Position und Kopf eine Kopie des
+    //   ganzen bisherigen Verlaufs). Die Positionen sind voneinander
+    //   unabhaengig; dieselben Zahlen, in derselben Reihenfolge abgelegt.
+    let k_je_kopf: Vec<Vec<&[i16]>> =
+        (0..v.num_kv_heads).map(|kv| spur.k.iter().map(|kt| kt[kv].as_slice()).collect()).collect();
+    let v_je_kopf: Vec<Vec<&[i16]>> =
+        (0..v.num_kv_heads).map(|kv| spur.v.iter().map(|vt| vt[kv].as_slice()).collect()).collect();
+    // ⚑ **Der Kern auf der Karte, wenn das Training sie eingeschaltet hat**
+    //   (2026-12-24, `rueckweg::achtung_vorwaerts`): Ausgabe und
+    //   Wahrscheinlichkeiten je Abfrage und Kopf, dieselben Zahlen wie
+    //   `attention_int_mit_spur`; lehnt die Karte ab, rechnet die CPU.
+    let auf_der_karte: Option<(Vec<i16>, Vec<i32>)> = if crate::ressourcen::beschleunigt::rueckweg::an() {
+        let q_flach: Vec<i16> = spur.q.iter().flat_map(|qt| qt.iter().flat_map(|x| x.iter().copied())).collect();
+        let k_flach: Vec<i16> = spur.k.iter().flat_map(|kt| kt.iter().flat_map(|x| x.iter().copied())).collect();
+        let v_flach: Vec<i16> = spur.v.iter().flat_map(|vt| vt.iter().flat_map(|x| x.iter().copied())).collect();
+        let karte = ACHTUNG_KARTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::ressourcen::beschleunigt::rueckweg::achtung_vorwaerts(
+            karte, t_len, v.num_heads, v.num_kv_heads, hd, &q_flach, &k_flach, &v_flach, score_mult, score_shift, exp_lut, lut_shift, v.prob_frac,
+        )
+        .ok()
+    } else {
+        None
+    };
+    let dreieck = t_len * (t_len + 1) / 2;
+    type Zweite = (Vec<Vec<i32>>, Option<Vec<i16>>, Vec<i16>, Vec<i16>);
+    let zweite: Vec<Zweite> = crate::fadenpool::verteilen(t_len, faeden, |t| {
+        let q_t = &spur.q[t];
         let mut zeile = vec![0i16; q_breite];
         let mut je_kopf: Vec<Vec<i32>> = Vec::with_capacity(v.num_heads);
-        for (h, q_kopf) in q_t.iter().enumerate() {
-            let kv = h / gruppe;
-            let k_seq: Vec<Vec<i16>> = (0..=t).map(|j| spur.k[j][kv].clone()).collect();
-            let v_seq: Vec<Vec<i16>> = (0..=t).map(|j| spur.v[j][kv].clone()).collect();
+        if let Some((aus, p)) = &auf_der_karte {
+            zeile.copy_from_slice(&aus[t * q_breite..(t + 1) * q_breite]);
+            for h in 0..v.num_heads {
+                let o = h * dreieck + t * (t + 1) / 2;
+                je_kopf.push(p[o..o + t + 1].to_vec());
+            }
+        } else {
             let maske = vec![vec![true; t + 1]];
-            let mut kopfspur: Vec<Vec<i32>> = Vec::new();
-            let kopf = attention_int_mit_spur(
-                std::slice::from_ref(q_kopf), &k_seq, &v_seq, &maske, score_mult, score_shift,
-                exp_lut, lut_shift, v.prob_frac, Some(&mut kopfspur),
-            );
-            zeile[h * hd..(h + 1) * hd].copy_from_slice(&kopf[0]);
-            je_kopf.push(kopfspur.into_iter().next().expect("eine Zeile je Abfrage"));
+            for (h, q_kopf) in q_t.iter().enumerate() {
+                let kv = h / gruppe;
+                let mut kopfspur: Vec<Vec<i32>> = Vec::new();
+                let kopf = attention_int_mit_spur(
+                    std::slice::from_ref(q_kopf), &k_je_kopf[kv][..=t], &v_je_kopf[kv][..=t], &maske, score_mult, score_shift,
+                    exp_lut, lut_shift, v.prob_frac, Some(&mut kopfspur),
+                );
+                zeile[h * hd..(h + 1) * hd].copy_from_slice(&kopf[0]);
+                je_kopf.push(kopfspur.into_iter().next().expect("eine Zeile je Abfrage"));
+            }
         }
-        spur.wahrscheinlichkeiten.push(je_kopf);
         // Die Ausgabe traegt die Skala von V; die Ausgabeprojektion
         // erwartet ihre eigene.
         for w in zeile.iter_mut() {
             *w = clamp_i16(rescale(i32::from(*w), v.v_frac, v.attn_out_frac));
         }
         // ⚑ **Das Tor wirkt VOR der Ausgabeprojektion**, wie in der Inferenz.
+        let mut vor_tor = None;
         if let Some(tv) = &tor {
             let getort = tv.anwenden(&zeile, &spur.tor[t], v.q_frac);
-            spur.vor_tor.push(std::mem::replace(&mut zeile, getort));
+            vor_tor = Some(std::mem::replace(&mut zeile, getort));
         }
         // ⚑ **Wahlweise eine Skala oder eine je Kanal.** Allein
         // geprueft traegt der Block eine; **in einer Ebene addiert seine
@@ -1525,11 +1761,22 @@ pub fn vorwaerts_der_aufmerksamkeit(
         // Fund 20 eine Skala je Kanal. Gemessen an Qwen2.5-0,5B spannen
         // sie auf Ebene 12 von vier bis fuenfzehn: Mit einer einzigen
         // Zahl waere die Ebene nicht bitgleich zur Laufzeit.
+        if o_aussen {
+            return (je_kopf, vor_tor, Vec::new(), zeile);
+        }
         let (zo, zo_frac) = eingang(g.drehung.o, &zeile, v.attn_out_frac);
         let y = match aus_skalen {
             Some(sk) => crate::linear::linear_w8a16_pc(&zo, g.o, q_breite, g.o_skalen, zo_frac, sk),
             None => linear_w8a16(&zo, g.o, q_breite, g.o_skalen, zo_frac, v.aus_frac),
         };
+        (je_kopf, vor_tor, y, zeile)
+    });
+    drop((k_je_kopf, v_je_kopf));
+    for (je_kopf, vor_tor, y, zeile) in zweite {
+        spur.wahrscheinlichkeiten.push(je_kopf);
+        if let Some(vt) = vor_tor {
+            spur.vor_tor.push(vt);
+        }
         spur.y.push(y);
         spur.attn_aus.push(zeile);
     }
@@ -1670,7 +1917,7 @@ pub fn gradienten_der_aufmerksamkeit_eingang_auf(
     v: Aufmerksamkeitsvorgaben,
     eingang_frac: u8,
 ) -> Aufmerksamkeitsgradienten {
-    let mut gr = gradienten_der_aufmerksamkeit_gruppe(&[g_aus], &[x], &[spur], gew, cos_lut, sin_lut, qkn, tor, v, eingang_frac);
+    let mut gr = gradienten_der_aufmerksamkeit_gruppe(&[g_aus], &[x], &[spur], gew, cos_lut, sin_lut, qkn, tor, v, eingang_frac, true);
     Aufmerksamkeitsgradienten {
         q: nach_grad(&gr.q),
         k: nach_grad(&gr.k),
@@ -1709,6 +1956,7 @@ pub fn gradienten_der_aufmerksamkeit_gruppe(
     tor: Option<TorVorgaben<'_>>,
     v: Aufmerksamkeitsvorgaben,
     eingang_frac: u8,
+    mit_gewichten: bool,
 ) -> Aufmerksamkeitsgruppengradienten {
     assert!(g_aus_je.len() == x_je.len() && x_je.len() == spuren.len(), "je Folge ein Gradient, eine Eingabe, eine Spur");
     let hs = v.hidden_size;
@@ -1723,10 +1971,13 @@ pub fn gradienten_der_aufmerksamkeit_gruppe(
         (gew.q, gew.q_skalen, gew.k, gew.k_skalen, gew.v, gew.v_skalen, gew.o, gew.o_skalen);
     let score_mult = inv_sqrt_q15(hd);
 
-    let mut gw_q = vec![0i64; wq.len()];
-    let mut gw_k = vec![0i64; wk.len()];
-    let mut gw_v = vec![0i64; wv.len()];
-    let mut gw_o = vec![0i64; wo.len()];
+    // ⚑ `mit_gewichten` falsch (fester Mischer): leere Summen, nur `dL/dx`
+    //   (die Projektionen lassen dann den Kern fuer `dL/dW` aus).
+    let breite = |n: usize| if mit_gewichten { n } else { 0 };
+    let mut gw_q = vec![0i64; breite(wq.len())];
+    let mut gw_k = vec![0i64; breite(wk.len())];
+    let mut gw_v = vec![0i64; breite(wv.len())];
+    let mut gw_o = vec![0i64; breite(wo.len())];
     // ⚑ **Summen, keine Zuweisungen.** `dL/dk` und `dL/dv` einer
     // Position bekommen Beitraege von jedem Abfragekopf der Gruppe und
     // von jeder spaeteren Abfrage. In `i64` gesammelt und **einmal** am
@@ -1772,6 +2023,8 @@ pub fn gradienten_der_aufmerksamkeit_gruppe(
     //   mitgefuehrt: Die Drehung ist eine reine Funktion, und `dL/dW` gilt dem,
     //   was die Matrix gelesen hat. Alle Positionen als ein Stapel (auf der
     //   Karte, wenn das Training es einschaltet; dieselben Zahlen).
+    let zeitspur = std::env::var_os("MYL_V2_ZEIT").is_some();
+    let uhr_a = std::time::Instant::now();
     let zos: Vec<std::borrow::Cow<'_, [i16]>> = spuren
         .iter()
         .zip(x_je)
@@ -1787,6 +2040,7 @@ pub fn gradienten_der_aufmerksamkeit_gruppe(
         v.attn_out_frac,
         &mut gw_o,
     );
+    let t_o = uhr_a.elapsed().as_millis();
     let mut eingang: Vec<Vec<Grad>> = Vec::new();
     // Je Position: die Gradienten nach q, k und v und die (gedrehten) Eingaben.
     type Vorbereitet = (Vec<Grad>, Vec<Grad>, Vec<Grad>, [Vec<i16>; 3], [Eingangswahl; 3]);
@@ -1832,62 +2086,136 @@ pub fn gradienten_der_aufmerksamkeit_gruppe(
             k: Vec<Vec<i64>>,
             v: Vec<Vec<i64>>,
         }
-        let eine_gruppe = |kv: usize| -> Gruppe {
+        // ⚑ **Je Kopf ein Faden** (2026-12-24, vorher je KV-Gruppe): Bei
+        //   wenigen langen Folgen rechneten sonst nur so viele Faeden wie
+        //   lange Folgen mal Gruppen. Jeder Kopf summiert seine eigenen
+        //   Schluessel und Werte; die Gruppe addiert sie danach exakt in `i64`,
+        //   also dieselben Zahlen.
+        let ein_kopf = |kv: usize, im: usize| -> Gruppe {
             let k_alle: Vec<Vec<i16>> = (0..t_len).map(|j| spur.k[j][kv].clone()).collect();
             let v_alle: Vec<Vec<i16>> = (0..t_len).map(|j| spur.v[j][kv].clone()).collect();
-            let mut aus = Gruppe {
-                q: vec![vec![vec![0i64; hd]; gruppe]; t_len],
-                k: vec![vec![0i64; hd]; t_len],
-                v: vec![vec![0i64; hd]; t_len],
-            };
+            let mut aus = Gruppe { q: vec![vec![vec![0i64; hd]; 1]; t_len], k: vec![vec![0i64; hd]; t_len], v: vec![vec![0i64; hd]; t_len] };
+            let maske = vec![true; t_len];
+            let h = kv * gruppe + im;
             for t in 0..t_len {
-                let maske = vec![true; t + 1];
-                for im in 0..gruppe {
-                    let h = kv * gruppe + im;
-                    let (gq, gk, gv) = attention_backward(
-                        &g_attn_alle[t][h * hd..(h + 1) * hd],
-                        &spur.q[t][h],
-                        &k_alle[..=t],
-                        &v_alle[..=t],
-                        &spur.wahrscheinlichkeiten[t][h],
-                        &maske,
-                        skalen,
-                    );
-                    for (z, g) in aus.q[t][im].iter_mut().zip(&gq) {
-                        *z += i64::from(*g);
-                    }
-                    for (j, (zk, zv)) in gk.iter().zip(gv.iter()).enumerate() {
-                        for d in 0..hd {
-                            aus.k[j][d] += i64::from(zk[d]);
-                            aus.v[j][d] += i64::from(zv[d]);
-                        }
-                    }
-                }
+                crate::backward::attention_backward_dazu(
+                    &g_attn_alle[t][h * hd..(h + 1) * hd],
+                    &spur.q[t][h],
+                    &k_alle[..=t],
+                    &v_alle[..=t],
+                    &spur.wahrscheinlichkeiten[t][h],
+                    &maske[..=t],
+                    skalen,
+                    &mut aus.q[t][0],
+                    &mut aus.k[..=t],
+                    &mut aus.v[..=t],
+                );
             }
             aus
         };
-        let faeden = crate::linear::kerngrenze().min(v.num_kv_heads).max(1);
-        let gruppen: Vec<Gruppe> = if faeden < 2 || t_len < 2 {
-            (0..v.num_kv_heads).map(eine_gruppe).collect()
-        } else {
-            // `std::thread::scope` statt des Fadenpools: `attention_backward`
-            // traegt Zusicherungen, und deren Panik muss beim Aufrufer ankommen.
-            let je = v.num_kv_heads.div_ceil(faeden);
-            std::thread::scope(|bereich| {
-                let griffe: Vec<_> = (0..v.num_kv_heads)
-                    .step_by(je)
-                    .map(|anfang| {
-                        let eine_gruppe = &eine_gruppe;
-                        bereich.spawn(move || {
-                            (anfang..(anfang + je).min(v.num_kv_heads)).map(eine_gruppe).collect::<Vec<_>>()
-                        })
+        // ⚑ **Auf der Karte, wenn das Training sie eingeschaltet hat**
+        //   (2026-12-24, `rueckweg::achtung_rueckwaerts`): dieselben Zahlen je
+        //   Abfrage, die Summen ueber die Abfragen exakt in int64. Sonst und
+        //   wenn die Karte ablehnt, die CPU je Kopf.
+        let auf_der_karte = || -> Option<Vec<Gruppe>> {
+            if !crate::ressourcen::beschleunigt::rueckweg::an() {
+                return None;
+            }
+            let (kh, kvh) = (v.num_heads, v.num_kv_heads);
+            if (0..t_len).any(|t| spur.wahrscheinlichkeiten[t].len() != kh || spur.wahrscheinlichkeiten[t].iter().any(|r| r.len() != t + 1)) {
+                return None;
+            }
+            let g_flach: Vec<i32> = g_attn_alle.iter().flat_map(|z| z.iter().copied()).collect();
+            let q_flach: Vec<i16> = spur.q.iter().flat_map(|qt| qt.iter().flat_map(|x| x.iter().copied())).collect();
+            let k_flach: Vec<i16> = spur.k.iter().flat_map(|kt| kt.iter().flat_map(|x| x.iter().copied())).collect();
+            let v_flach: Vec<i16> = spur.v.iter().flat_map(|vt| vt.iter().flat_map(|x| x.iter().copied())).collect();
+            let mut p_flach: Vec<i32> = Vec::with_capacity(kh * t_len * (t_len + 1) / 2);
+            for h in 0..kh {
+                for t in 0..t_len {
+                    p_flach.extend_from_slice(&spur.wahrscheinlichkeiten[t][h]);
+                }
+            }
+            let a = crate::ressourcen::beschleunigt::rueckweg::Achtungsrueckweg {
+                t_len,
+                koepfe: kh,
+                kv_koepfe: kvh,
+                hd,
+                g: &g_flach,
+                q: &q_flach,
+                k: &k_flach,
+                v: &v_flach,
+                p: &p_flach,
+                p_frac: skalen.prob_frac,
+                v_frac: skalen.v_frac,
+                gq_shift: skalen.k_frac + skalen.score_mult_frac,
+                gk_shift: skalen.q_frac + skalen.score_mult_frac,
+                score_mult: skalen.score_mult,
+            };
+            let karte = ACHTUNG_KARTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (gq, gk, gv) = crate::ressourcen::beschleunigt::rueckweg::achtung_rueckwaerts(karte, &a).ok()?;
+            Some(
+                (0..kvh)
+                    .map(|kv| Gruppe {
+                        q: (0..t_len)
+                            .map(|t| {
+                                (0..gruppe)
+                                    .map(|im| {
+                                        let z = t * kh + kv * gruppe + im;
+                                        gq[z * hd..(z + 1) * hd].iter().map(|x| i64::from(*x)).collect()
+                                    })
+                                    .collect()
+                            })
+                            .collect(),
+                        k: (0..t_len).map(|j| gk[(j * kvh + kv) * hd..(j * kvh + kv + 1) * hd].to_vec()).collect(),
+                        v: (0..t_len).map(|j| gv[(j * kvh + kv) * hd..(j * kvh + kv + 1) * hd].to_vec()).collect(),
+                    })
+                    .collect(),
+            )
+        };
+        let gruppen: Vec<Gruppe> = match auf_der_karte() {
+            Some(g) => g,
+            None => {
+                let koepfe: Vec<(usize, usize)> = (0..v.num_kv_heads).flat_map(|kv| (0..gruppe).map(move |im| (kv, im))).collect();
+                let je_kopf: Vec<Gruppe> = if crate::linear::kerngrenze() < 2 || t_len < 2 {
+                    koepfe.iter().map(|&(kv, im)| ein_kopf(kv, im)).collect()
+                } else {
+                    // `std::thread::scope` statt des Fadenpools: `attention_backward`
+                    // traegt Zusicherungen, und deren Panik muss beim Aufrufer ankommen.
+                    std::thread::scope(|bereich| {
+                        let griffe: Vec<_> = koepfe
+                            .iter()
+                            .map(|&(kv, im)| {
+                                let ein_kopf = &ein_kopf;
+                                bereich.spawn(move || ein_kopf(kv, im))
+                            })
+                            .collect();
+                        griffe.into_iter().map(|g| g.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+                    })
+                };
+                let mut je_kopf = je_kopf.into_iter();
+                let gruppen: Vec<Gruppe> = (0..v.num_kv_heads)
+                    .map(|_| {
+                        let mut aus = Gruppe { q: vec![Vec::with_capacity(gruppe); t_len], k: vec![vec![0i64; hd]; t_len], v: vec![vec![0i64; hd]; t_len] };
+                        for kopf in je_kopf.by_ref().take(gruppe) {
+                            for (t, mut q) in kopf.q.into_iter().enumerate() {
+                                aus.q[t].push(q.pop().expect("eine Zeile je Kopf"));
+                            }
+                            for (z, k) in aus.k.iter_mut().zip(&kopf.k) {
+                                for (a, b) in z.iter_mut().zip(k) {
+                                    *a += *b;
+                                }
+                            }
+                            for (z, w) in aus.v.iter_mut().zip(&kopf.v) {
+                                for (a, b) in z.iter_mut().zip(w) {
+                                    *a += *b;
+                                }
+                            }
+                        }
+                        aus
                     })
                     .collect();
-                griffe
-                    .into_iter()
-                    .flat_map(|g| g.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                    .collect()
-            })
+                gruppen
+            }
         };
         for (kv, gr) in gruppen.into_iter().enumerate() {
             for t in 0..t_len {
@@ -1999,6 +2327,7 @@ pub fn gradienten_der_aufmerksamkeit_gruppe(
             griffe.into_iter().map(|g| g.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
         })
     };
+    let t_kern = uhr_a.elapsed().as_millis();
     for (teil, &x) in je_folge.into_iter().zip(x_je) {
         vorbereitet.extend(teil);
         x_alle.extend(x.iter().map(Vec::as_slice));
@@ -2025,6 +2354,7 @@ pub fn gradienten_der_aufmerksamkeit_gruppe(
         let fertig = |h: std::thread::ScopedJoinHandle<'_, Vec<Vec<i32>>>| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
         (fertig(a), fertig(b), fertig(c))
     });
+    let t_proj = uhr_a.elapsed().as_millis();
     for (t, (_, _, _, _, wer)) in vorbereitet.iter().enumerate() {
         let mut gx_summe = vec![0i64; hs];
         let mut gx_gedreht: [Vec<i64>; 3] = Default::default();
@@ -2056,6 +2386,9 @@ pub fn gradienten_der_aufmerksamkeit_gruppe(
 
     let mut rest = eingang.into_iter();
     let eingaenge = x_je.iter().map(|x| rest.by_ref().take(x.len()).collect()).collect();
+    if zeitspur {
+        eprintln!("[V2 Zeit] Aufmerksamkeit: o_proj bis {t_o} ms, Kern bis {t_kern} ms, Projektionen bis {t_proj} ms, Ende {} ms", uhr_a.elapsed().as_millis());
+    }
     Aufmerksamkeitsgruppengradienten { q: gw_q, k: gw_k, v: gw_v, o: gw_o, eingaenge }
 }
 
@@ -2242,14 +2575,33 @@ pub fn vorwaerts_der_ebene(
     t: Ebenentabellen<'_>,
     v: Ebenenvorgaben<'_>,
 ) -> Ebenenspur {
+    vorwaerts_der_ebene_gruppe(g, &[hidden], vorspannungen, t, v).pop().expect("eine Folge")
+}
+
+/// **Der Vorwaertslauf einer dichten Ebene fuer eine Gruppe von Folgen**
+/// (2026-12-24): Normierungen, Aufmerksamkeit und Residualadditionen je Folge
+/// wie in [`vorwaerts_der_ebene`], der Feedforward-Block fuer alle Positionen
+/// aller Folgen auf einmal (gebuendelt, wenn das Training die Karte
+/// eingeschaltet hat und der Block keine Drehung traegt; sonst je Position).
+/// Je Folge dieselbe Spur wie Folge fuer Folge; [`vorwaerts_der_ebene`] ist
+/// die Gruppe aus einer Folge.
+pub fn vorwaerts_der_ebene_gruppe(
+    g: Ebenengewichte<'_>,
+    hidden: &[&[Vec<i16>]],
+    vorspannungen: Option<Vorspannungen<'_>>,
+    t: Ebenentabellen<'_>,
+    v: Ebenenvorgaben<'_>,
+) -> Vec<Ebenenspur> {
     let hs = v.aufmerksamkeit.hidden_size;
     let (a_vorgaben, m_vorgaben) = v.bloecke();
     let acc_attn = v.acc_attn();
     let acc_mlp = v.acc_mlp();
-    let mut spur = Ebenenspur::default();
-
-    // 1. Erste Normierung je Position.
-    for h in hidden.iter() {
+    // ⚑ Je Position unabhaengig, also verteilt (2026-12-24), dieselben Zahlen;
+    //   die Aufmerksamkeit fuer alle Folgen als Gruppe
+    //   ([`vorwaerts_der_aufmerksamkeit_gruppe`]).
+    let laengen: Vec<usize> = hidden.iter().map(|h| h.len()).collect();
+    let ersten: Vec<Vec<(Vec<i16>, crate::rmsnorm::Rmsnormspur)>> = je_position_verteilt(&laengen, |s, nr| {
+        let h = &hidden[s][nr];
         assert_eq!(h.len(), hs, "vorwaerts_der_ebene: falsche Breite im Residualstrom");
         let mut ns = crate::rmsnorm::Rmsnormspur::Leer;
         let n = crate::rmsnorm::rmsnorm_i16_mit_spur(
@@ -2257,55 +2609,133 @@ pub fn vorwaerts_der_ebene(
             v.rsqrt_input_shift, v.rsqrt_output_frac, v.inv_n_q20,
             a_vorgaben.act_frac, Some(&mut ns),
         );
-        spur.norm_ein.push(n);
-        spur.norm_ein_spur.push(ns);
-    }
-
-    // 2. Der Aufmerksamkeitsblock ueber die ganze Folge.
-    spur.aufmerksamkeit = vorwaerts_der_aufmerksamkeit(
-        g.aufmerksamkeit, &spur.norm_ein, vorspannungen, t.cos, t.sin, t.exp,
+        (n, ns)
+    });
+    let mut spuren: Vec<Ebenenspur> = ersten
+        .into_iter()
+        .map(|folge| {
+            let mut spur = Ebenenspur::default();
+            for (n, ns) in folge {
+                spur.norm_ein.push(n);
+                spur.norm_ein_spur.push(ns);
+            }
+            spur
+        })
+        .collect();
+    let normen: Vec<&[Vec<i16>]> = spuren.iter().map(|s| s.norm_ein.as_slice()).collect();
+    let aufmerksamkeiten = vorwaerts_der_aufmerksamkeit_gruppe(
+        g.aufmerksamkeit, &normen, vorspannungen, t.cos, t.sin, t.exp,
         Some(&acc_attn),
         v.qk_norm,
         v.tor,
         a_vorgaben,
     );
-
-    // 3. Erste Residualaddition, zweite Normierung, Feedforward,
-    //    zweite Residualaddition.
-    for (nr, h) in hidden.iter().enumerate() {
-        let o_aus = &spur.aufmerksamkeit.y[nr];
+    for (spur, a) in spuren.iter_mut().zip(aufmerksamkeiten) {
+        spur.aufmerksamkeit = a;
+    }
+    type Mitte = (Vec<i16>, Vec<i16>, crate::rmsnorm::Rmsnormspur);
+    let mitten: Vec<Vec<Mitte>> = je_position_verteilt(&laengen, |s, nr| {
+        let (h, o_aus) = (&hidden[s][nr], &spuren[s].aufmerksamkeit.y[nr]);
         let mut residual = vec![0i16; hs];
         for i in 0..hs {
             let r = rescale_i64(i64::from(h[i]), v.residual_in_frac[i], acc_attn[i]);
             let summe = r + i64::from(o_aus[i]);
-            residual[i] =
-                clamp_i16_von_i64(rescale_i64(summe, acc_attn[i], v.residual_mid_frac[i]));
+            residual[i] = clamp_i16_von_i64(rescale_i64(summe, acc_attn[i], v.residual_mid_frac[i]));
         }
-
         let mut ns = crate::rmsnorm::Rmsnormspur::Leer;
         let norm = crate::rmsnorm::rmsnorm_i16_mit_spur(
             &residual, v.residual_mid_frac, g.gamma_mitte, g.gamma_mitte_skalen, t.rsqrt,
             v.rsqrt_input_shift, v.rsqrt_output_frac, v.inv_n_q20,
             m_vorgaben.act_frac, Some(&mut ns),
         );
-
-        let mut ms = Mlpspur::default();
-        let mlp_out = mlp_der_ebene(&norm, &g, t.silu, m_vorgaben, &acc_mlp, &mut ms);
-
-        let mut y = vec![0i16; hs];
-        for i in 0..hs {
-            let r = rescale_i64(i64::from(residual[i]), v.residual_mid_frac[i], acc_mlp[i]);
-            let summe = r + i64::from(mlp_out[i]);
-            y[i] = clamp_i16_von_i64(rescale_i64(summe, acc_mlp[i], v.aus_frac[i]));
+        (residual, norm, ns)
+    });
+    for (spur, folge) in spuren.iter_mut().zip(mitten) {
+        for (residual, norm, ns) in folge {
+            spur.residual.push(residual);
+            spur.norm_mitte.push(norm);
+            spur.norm_mitte_spur.push(ns);
         }
-
-        spur.residual.push(residual);
-        spur.norm_mitte.push(norm);
-        spur.norm_mitte_spur.push(ns);
-        spur.mlp.push(ms);
-        spur.y.push(y);
     }
-    spur
+
+    let bloecke: Vec<(Vec<i16>, Mlpspur)> = if crate::ressourcen::beschleunigt::rueckweg::an() && g.mlp_drehung.ist_leer() {
+        let ein: Vec<&[i16]> = spuren.iter().flat_map(|s| s.norm_mitte.iter().map(Vec::as_slice)).collect();
+        mlp_block_stapel(&ein, [(g.gate, g.gate_skalen), (g.up, g.up_skalen), (g.down, g.down_skalen)], m_vorgaben, &acc_mlp, t.silu)
+    } else {
+        spuren
+            .iter()
+            .flat_map(|s| s.norm_mitte.iter())
+            .map(|norm| {
+                let mut ms = Mlpspur::default();
+                let b = mlp_der_ebene(norm, &g, t.silu, m_vorgaben, &acc_mlp, &mut ms);
+                (b, ms)
+            })
+            .collect()
+    };
+
+    // 5. Zweite Residualaddition, je Folge.
+    let mut bloecke = bloecke.into_iter();
+    for spur in spuren.iter_mut() {
+        for nr in 0..spur.residual.len() {
+            let (mlp_out, ms) = bloecke.next().expect("ein Block je Position");
+            let residual = &spur.residual[nr];
+            let mut y = vec![0i16; hs];
+            for i in 0..hs {
+                let r = rescale_i64(i64::from(residual[i]), v.residual_mid_frac[i], acc_mlp[i]);
+                let summe = r + i64::from(mlp_out[i]);
+                y[i] = clamp_i16_von_i64(rescale_i64(summe, acc_mlp[i], v.aus_frac[i]));
+            }
+            spur.mlp.push(ms);
+            spur.y.push(y);
+        }
+    }
+    spuren
+}
+
+/// **Ein dichter Block ohne Drehung fuer viele Eingaben** (2026-12-24):
+/// `gate` und `up` gebuendelt, das SiLU-Produkt je Eingabe, `down`
+/// gebuendelt, mit [`crate::linear::linear_w8a16_stapel_viele`] (auf der
+/// Karte, wenn sich die Buendelung lohnt, sonst die CPU mit denselben
+/// Zahlen). Dieselbe Rechnung wie [`mlp_int_mit_spur`] je Eingabe und wie der
+/// Expertenstapel im Gemischweg. Gibt je Eingabe Ausgabe und Spur.
+pub fn mlp_block_stapel(
+    ein: &[&[i16]],
+    w: [(&[i8], &[u8]); 3],
+    mv: Mlpvorgaben,
+    acc_mlp: &[u8],
+    silu: &[i16],
+) -> Vec<(Vec<i16>, Mlpspur)> {
+    use crate::linear::{linear_w8a16_stapel_viele, Ausgangsskala, Gewichtsmatrix, Stapelauftrag};
+    let (hs, is) = (mv.hidden_size, mv.intermediate_size);
+    let uhr_gu = std::time::Instant::now();
+    let gu = linear_w8a16_stapel_viele(&[
+        Stapelauftrag { xs: ein, w: Gewichtsmatrix::Int8(w[0].0), in_features: hs, w_shifts: w[0].1, act_frac_bits: mv.act_frac, aus: Ausgangsskala::Eine(mv.gate_frac) },
+        Stapelauftrag { xs: ein, w: Gewichtsmatrix::Int8(w[1].0), in_features: hs, w_shifts: w[1].1, act_frac_bits: mv.act_frac, aus: Ausgangsskala::Eine(mv.up_frac) },
+    ]);
+    // Je Position unabhaengig, also verteilt (2026-12-24; vorher in einem
+    // Faden), dieselben Zahlen.
+    let uhr = std::time::Instant::now();
+    let h: Vec<Vec<i16>> = crate::fadenpool::verteilen(gu[0].len(), crate::fadenpool::faeden(), |t| {
+        crate::mlp::silu_produkt(&gu[0][t], &gu[1][t], silu, mv.gate_frac, mv.up_frac, mv.down_in_frac, mv.silu_in_frac, mv.silu_lut_offset, mv.silu_out_frac)
+    });
+    let t_silu = uhr.elapsed().as_millis();
+    let h_refs: Vec<&[i16]> = h.iter().map(Vec::as_slice).collect();
+    let aus = linear_w8a16_stapel_viele(&[Stapelauftrag {
+        xs: &h_refs,
+        w: Gewichtsmatrix::Int8(w[2].0),
+        in_features: is,
+        w_shifts: w[2].1,
+        act_frac_bits: mv.down_in_frac,
+        aus: Ausgangsskala::JeZeile(acc_mlp),
+    }])
+    .pop()
+    .expect("ein Auftrag");
+    if std::env::var_os("MYL_V2_ZEIT").is_some() {
+        eprintln!("[V2 Zeit] Block vorwaerts: gesamt {} ms, davon Silu {t_silu} ms ({} Positionen)", uhr_gu.elapsed().as_millis(), h.len());
+    }
+    let mut gu = gu.into_iter();
+    let (gate, up) = (gu.next().expect("gate"), gu.next().expect("up"));
+    aus.into_iter().zip(gate).zip(up).zip(h).map(|(((a, gate), up), h)| (a, Mlpspur { gate, up, h })).collect()
 }
 
 /// Der Feedforward-Block einer Ebene, mit Mitschnitt und mit den
@@ -2324,21 +2754,44 @@ fn mlp_der_ebene(
     acc_mlp: &[u8],
     spur: &mut Mlpspur,
 ) -> Vec<i16> {
-    if g.mlp_drehung.ist_leer() {
+    mlp_block_mit_spur(norm, g.gate, g.gate_skalen, g.up, g.up_skalen, g.down, g.down_skalen, g.mlp_drehung, silu, m, acc_mlp, spur)
+}
+
+/// **Der dichte Feedforward-Block an einer Position, mit Mitschnitt**: die
+/// Rechnung von [`vorwaerts_der_ebene`] fuer den Block, fuer Aufrufer, deren
+/// Ebene einen anderen Mischer hat (2026-12-24: die Zustandsschicht mit
+/// dichtem Block der kleinen Hybriden). Eine Rechnung, nicht zwei: die
+/// dichte Ebene ruft dieselbe.
+#[allow(clippy::too_many_arguments)]
+pub fn mlp_block_mit_spur(
+    norm: &[i16],
+    gate: &[i8],
+    gate_skalen: &[u8],
+    up: &[i8],
+    up_skalen: &[u8],
+    down: &[i8],
+    down_skalen: &[u8],
+    drehung: Mlpdrehungen<'_>,
+    silu: &[i16],
+    m: Mlpvorgaben,
+    acc_mlp: &[u8],
+    spur: &mut Mlpspur,
+) -> Vec<i16> {
+    if drehung.ist_leer() {
         return mlp_int_mit_spur(
-            norm, g.gate, g.up, g.down, m.hidden_size, m.intermediate_size,
-            g.gate_skalen, g.up_skalen, g.down_skalen, silu,
+            norm, gate, up, down, m.hidden_size, m.intermediate_size,
+            gate_skalen, up_skalen, down_skalen, silu,
             m.act_frac, m.gate_frac, m.up_frac, m.down_in_frac, m.silu_in_frac, m.silu_lut_offset,
             m.silu_out_frac, acc_mlp, Some(spur),
         );
     }
-    let (xe, xf) = eingang(g.mlp_drehung.ein, norm, m.act_frac);
+    let (xe, xf) = eingang(drehung.ein, norm, m.act_frac);
     let h = crate::mlp::mlp_h_mit_spur(
-        &xe, g.gate.into(), g.up.into(), m.hidden_size, g.gate_skalen, g.up_skalen, silu, xf,
+        &xe, gate.into(), up.into(), m.hidden_size, gate_skalen, up_skalen, silu, xf,
         m.gate_frac, m.up_frac, m.down_in_frac, m.silu_in_frac, m.silu_lut_offset, m.silu_out_frac, spur,
     );
-    let (he, hf) = eingang(g.mlp_drehung.down, &h, m.down_in_frac);
-    crate::linear::linear_w8a16_pc(&he, g.down, m.intermediate_size, g.down_skalen, hf, acc_mlp)
+    let (he, hf) = eingang(drehung.down, &h, m.down_in_frac);
+    crate::linear::linear_w8a16_pc(&he, down, m.intermediate_size, down_skalen, hf, acc_mlp)
 }
 
 /// Rechnet Abstand und Gradienten einer ganzen Ebene.
@@ -2387,6 +2840,355 @@ pub fn gradienten_der_ebene(
     (abstand, gradienten_der_ebene_aus_gradient(g, spur, hidden, &g_aus, t, v))
 }
 
+/// **Kann eine Summe ueber die Positionen saettigen?** (2026-12-24) Je Zeile
+/// `i` ist `sum_p |g_p[i]| * max_j |x_p[j]|` eine Schranke fuer jeden
+/// Zwischenstand der Summe und jedes Produkt. Liegt sie fuer alle Zeilen unter
+/// der Grenze eines [`Grad`], saettigt weder ein Produkt noch eine Summe, und
+/// das exakte Aufsummieren (die Karte) gibt dieselben Zahlen wie das
+/// gesaettigte Aufaddieren je Position.
+fn kann_saettigen(gs: &[&[Grad]], xs: &[&[i16]]) -> bool {
+    let zeilen = gs.first().map_or(0, |g| g.len());
+    let mut schranke = vec![0i128; zeilen];
+    for (g, x) in gs.iter().zip(xs) {
+        let gross = x.iter().map(|v| i128::from(*v).abs()).max().unwrap_or(0);
+        if gross == 0 {
+            continue;
+        }
+        for (s, gi) in schranke.iter_mut().zip(g.iter()) {
+            *s += i128::from(*gi).abs() * gross;
+        }
+    }
+    schranke.iter().any(|s| *s > i128::from(Grad::MAX))
+}
+
+/// **Die Gewichte eines dichten Blocks** in Uebertragungsform, mit seinen
+/// Drehungen (2026-12-24): fuer die Rueckwege des Blocks, die eine dichte Ebene
+/// wie eine Zustandsebene mit dichtem Block rufen.
+#[derive(Debug, Clone, Copy)]
+pub struct Mlpgewichte<'a> {
+    pub gate: &'a [i8],
+    pub gate_skalen: &'a [u8],
+    pub up: &'a [i8],
+    pub up_skalen: &'a [u8],
+    pub down: &'a [i8],
+    pub down_skalen: &'a [u8],
+    pub drehung: Mlpdrehungen<'a>,
+}
+
+impl<'a> Mlpgewichte<'a> {
+    /// Der Block einer dichten Ebene.
+    pub fn der_ebene(g: &Ebenengewichte<'a>) -> Self {
+        Self { gate: g.gate, gate_skalen: g.gate_skalen, up: g.up, up_skalen: g.up_skalen, down: g.down, down_skalen: g.down_skalen, drehung: g.mlp_drehung }
+    }
+}
+
+/// Ab so vielen Positionen je Karte lohnt eine weitere Karte im MLP-Rueckweg.
+pub const KARTE_AB_POSITIONEN: usize = 2048;
+
+/// Ein Stueck Positionen auf einer Karte: `dL/dx` je Position, die exakten
+/// Summen von `dL/dW` (Gate, Up, Down, je Produkt begrenzt) und die
+/// Gradienten nach Gate und Up je Position (fuer die Schranke).
+type Kartenstueck = (Vec<Vec<Grad>>, [Vec<i64>; 3], Vec<Grad>, Vec<Grad>);
+
+/// Reihum die Karte fuer den Kern der Aufmerksamkeit rueckwaerts (je Folge ein
+/// Aufruf, die Folgen rechnen in eigenen Faeden).
+static ACHTUNG_KARTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Rechnet `f(folge, position)` fuer alle Positionen aller Folgen, verteilt
+/// auf die Faeden; je Folge in der Reihenfolge der Positionen (2026-12-24).
+/// Jede Position ist dieselbe Rechnung wie nacheinander, also dieselben Zahlen.
+pub fn je_position_verteilt<T: Send + Sync>(laengen: &[usize], f: impl Fn(usize, usize) -> T + Sync) -> Vec<Vec<T>> {
+    let paare: Vec<(usize, usize)> = laengen.iter().enumerate().flat_map(|(s, &n)| (0..n).map(move |p| (s, p))).collect();
+    let faeden = crate::fadenpool::faeden();
+    let mut alle = crate::fadenpool::verteilen(paare.len(), faeden, |i| f(paare[i].0, paare[i].1)).into_iter();
+    laengen.iter().map(|&n| alle.by_ref().take(n).collect()).collect()
+}
+
+/// `ziel += teil`, Element fuer Element, verteilt auf die Kerne der CPU.
+pub(crate) fn addieren_verteilt(ziel: &mut [i64], teil: &[i64]) {
+    assert_eq!(ziel.len(), teil.len(), "addieren_verteilt: Laengen");
+    let faeden = crate::linear::kerngrenze().clamp(1, 32);
+    if ziel.len() < (1 << 16) || faeden < 2 {
+        for (z, t) in ziel.iter_mut().zip(teil) {
+            *z += *t;
+        }
+        return;
+    }
+    let je = ziel.len().div_ceil(faeden);
+    std::thread::scope(|bereich| {
+        for (z, t) in ziel.chunks_mut(je).zip(teil.chunks(je)) {
+            bereich.spawn(move || {
+                for (a, b) in z.iter_mut().zip(t) {
+                    *a += *b;
+                }
+            });
+        }
+    });
+}
+
+/// **Haengt gleich breite Zeilen aneinander**, verteilt auf die Kerne der CPU
+/// (2026-12-24): fuer die flachen Stapel der Karte (vorher in einem Faden,
+/// rund 45 ms je Ebene am kleinen Hybriden).
+pub(crate) fn flach_verteilt<T: Copy + Default + Send + Sync>(zeilen: &[&[T]], breite: usize) -> Vec<T> {
+    // Kleine Stapel in einem Faden: Faeden zu starten kostete mehr.
+    if zeilen.len() * breite < (1 << 20) {
+        return zeilen.iter().flat_map(|z| z.iter().copied()).collect();
+    }
+    let mut flach = vec![T::default(); zeilen.len() * breite];
+    let faeden = crate::linear::kerngrenze().clamp(1, 32);
+    let je = zeilen.len().div_ceil(faeden).max(1);
+    std::thread::scope(|bereich| {
+        for (t, stueck) in flach.chunks_mut(je * breite.max(1)).enumerate() {
+            bereich.spawn(move || {
+                for (q, ziel) in stueck.chunks_exact_mut(breite.max(1)).enumerate() {
+                    ziel.copy_from_slice(zeilen[t * je + q]);
+                }
+            });
+        }
+    });
+    flach
+}
+
+/// Die Produktregel und Silu des MLP-Rueckwegs fuer alle Positionen, verteilt
+/// auf die Kerne der CPU (2026-12-24; vorher in einem Faden, 167 ms je Ebene
+/// am kleinen Hybriden). Je Position dieselbe Rechnung wie in
+/// [`mlp_signale_aus_gradient`]; gibt `(g_gate, g_up)` flach.
+fn produktregel_verteilt(g_h: &[Grad], spuren: &[&Mlpspur], silu_lut: &[i16], grad_lut: &[i16], v: Mlpvorgaben) -> (Vec<Grad>, Vec<Grad>) {
+    let is = v.intermediate_size;
+    let n = spuren.len();
+    let mut g_gate_alle: Vec<Grad> = vec![0; n * is];
+    let mut g_up_alle: Vec<Grad> = vec![0; n * is];
+    // Kleine Stapel in einem Faden (eine Einheit), sonst verteilt.
+    let faeden = if n * is < (1 << 18) { 1 } else { crate::linear::kerngrenze().clamp(1, 32) };
+    let je = n.div_ceil(faeden).max(1);
+    std::thread::scope(|bereich| {
+        for (t, (gg, gu)) in g_gate_alle.chunks_mut(je * is).zip(g_up_alle.chunks_mut(je * is)).enumerate() {
+            bereich.spawn(move || {
+                for (q, (gg, gu)) in gg.chunks_exact_mut(is).zip(gu.chunks_exact_mut(is)).enumerate() {
+                    let k = t * je + q;
+                    let sp = spuren[k];
+                    let mut g_aktiv: Vec<Grad> = Vec::with_capacity(is);
+                    for (((gh, gate_i), up_i), u) in g_h[k * is..(k + 1) * is].iter().zip(&sp.gate).zip(&sp.up).zip(gu.iter_mut()) {
+                        let dom = rescale(i32::from(*gate_i), v.gate_frac, v.silu_in_frac);
+                        let aktiv = silu_nachschlagen(dom, silu_lut, v.silu_lut_offset, v.silu_in_frac, v.silu_out_frac);
+                        let gh = i64::from(*gh);
+                        g_aktiv.push(begrenze(rescale_i64(gh * i64::from(*up_i), v.down_in_frac + v.up_frac, v.down_in_frac)));
+                        *u = begrenze(rescale_i64(gh * aktiv, v.down_in_frac + v.silu_out_frac, v.down_in_frac));
+                    }
+                    gg.copy_from_slice(&silu_backward(
+                        &g_aktiv,
+                        &sp.gate,
+                        grad_lut,
+                        v.gate_frac,
+                        v.silu_in_frac,
+                        v.silu_lut_offset,
+                        silu_grad_frac(v.silu_in_frac, v.silu_out_frac),
+                        v.down_in_frac,
+                        v.down_in_frac,
+                    ));
+                }
+            });
+        }
+    });
+    (g_gate_alle, g_up_alle)
+}
+
+/// Ein Stueck Positionen des MLP-Rueckwegs auf der Karte `karte`; Up rechnet
+/// auf `zweite`, gleichzeitig mit Gate, wenn das eine andere Karte ist
+/// (2026-12-24: die zweite Karte stand sonst still, solange alle Positionen
+/// auf eine passen).
+#[allow(clippy::too_many_arguments)]
+fn mlp_stueck_auf_karte(
+    karte: usize,
+    zweite: usize,
+    g_mlps: &[&[Grad]],
+    xs: &[&[i16]],
+    spuren: &[&Mlpspur],
+    g: &Mlpgewichte<'_>,
+    silu_lut: &[i16],
+    grad_lut: &[i16],
+    v: Mlpvorgaben,
+) -> Result<Kartenstueck, String> {
+    use crate::ressourcen::beschleunigt::rueckweg::matrix_rueckwaerts;
+    let (hs, is) = (v.hidden_size, v.intermediate_size);
+    let n = g_mlps.len();
+    let g_flach: Vec<Grad> = flach_verteilt(g_mlps, hs);
+    let hs_ref: Vec<&[i16]> = spuren.iter().map(|s| s.h.as_slice()).collect();
+    let h_flach: Vec<i16> = flach_verteilt(&hs_ref, is);
+    let mut sum_down = vec![0i64; g.down.len()];
+    let g_h = matrix_rueckwaerts(karte, g.down, g.down_skalen, hs, is, &g_flach, &h_flach, v.aus_frac, v.down_in_frac, true, true, &mut sum_down)?;
+    drop((g_flach, h_flach));
+    let (g_gate_alle, g_up_alle) = produktregel_verteilt(&g_h, spuren, silu_lut, grad_lut, v);
+    drop(g_h);
+    let x_flach: Vec<i16> = flach_verteilt(xs, hs);
+    let mut sum_gate = vec![0i64; g.gate.len()];
+    let mut sum_up = vec![0i64; g.up.len()];
+    let (gx_gate, gx_up) = if zweite != karte {
+        std::thread::scope(|bereich| {
+            let (x, gu, su) = (&x_flach, &g_up_alle, &mut sum_up);
+            let up = bereich.spawn(move || matrix_rueckwaerts(zweite, g.up, g.up_skalen, is, hs, gu, x, v.down_in_frac, v.act_frac, true, true, su));
+            let gate = matrix_rueckwaerts(karte, g.gate, g.gate_skalen, is, hs, &g_gate_alle, &x_flach, v.down_in_frac, v.act_frac, true, true, &mut sum_gate);
+            let up = up.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+            (gate, up)
+        })
+    } else {
+        let gate = matrix_rueckwaerts(karte, g.gate, g.gate_skalen, is, hs, &g_gate_alle, &x_flach, v.down_in_frac, v.act_frac, true, true, &mut sum_gate);
+        let up = matrix_rueckwaerts(karte, g.up, g.up_skalen, is, hs, &g_up_alle, &x_flach, v.down_in_frac, v.act_frac, true, true, &mut sum_up);
+        (gate, up)
+    };
+    let (gx_gate, gx_up) = (gx_gate?, gx_up?);
+    let eingang = (0..n).map(|k| (0..hs).map(|j| begrenze(i64::from(gx_gate[k * hs + j]) + i64::from(gx_up[k * hs + j]))).collect()).collect();
+    Ok((eingang, [sum_gate, sum_up, sum_down], g_gate_alle, g_up_alle))
+}
+
+/// **Der MLP-Rueckweg fuer viele Positionen auf den Karten**, exakt summiert
+/// (2026-12-24): die Positionen in zusammenhaengenden Stuecken auf alle
+/// bereiten Karten (erst ab [`KARTE_AB_POSITIONEN`] je Karte), je Karte ein
+/// Faden; die exakten Summen (je Produkt begrenzt) danach addiert, `dL/dx` in
+/// der Reihenfolge der Positionen. Dazu die Gradienten nach Gate und Up je
+/// Position (flach). `None`, wenn keine Karte rechnet.
+#[allow(clippy::too_many_arguments)]
+fn mlp_rueckwaerts_karten(
+    g_mlps: &[&[Grad]],
+    xs: &[&[i16]],
+    spuren: &[&Mlpspur],
+    g: &Mlpgewichte<'_>,
+    silu_lut: &[i16],
+    grad_lut: &[i16],
+    v: Mlpvorgaben,
+) -> Option<Kartenstueck> {
+    let n = g_mlps.len();
+    if n == 0 {
+        return None;
+    }
+    // ⚑ **Erst ab vielen Positionen auf mehrere Karten** (2026-12-24): Jede
+    //   Karte legt Summen ueber die ganze Matrix an (i64, am kleinen
+    //   Hybriden rund 100 MB je Matrix), laedt sie herunter, und die CPU
+    //   addiert sie. Bei einer Folge (einige hundert Positionen) ueberwog das
+    //   die Rechnung: zwei Karten waren langsamer als eine.
+    let bereit = crate::ressourcen::beschleunigt::rueckweg::bereite_karten();
+    let karten = bereit.clamp(1, (n / KARTE_AB_POSITIONEN).max(1));
+    let je = n.div_ceil(karten);
+    // Ein Stueck auf einer von mehreren Karten: Up auf der naechsten.
+    let zweite = if karten == 1 && bereit > 1 { 1 } else { usize::MAX };
+    let stuecke: Vec<Result<Kartenstueck, String>> = std::thread::scope(|bereich| {
+        let griffe: Vec<_> = (0..karten)
+            .map(|k| {
+                let (a, b) = ((k * je).min(n), ((k + 1) * je).min(n));
+                let zweite = if zweite == usize::MAX { k } else { zweite };
+                bereich.spawn(move || mlp_stueck_auf_karte(k, zweite, &g_mlps[a..b], &xs[a..b], &spuren[a..b], g, silu_lut, grad_lut, v))
+            })
+            .collect();
+        griffe.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+    });
+    // ⚑ Ein Stueck: seine Summen sind schon die ganzen (2026-12-24; vorher in
+    //   frische Felder addiert, rund 300 MB je Ebene in einem Faden).
+    if stuecke.len() == 1 {
+        return stuecke.into_iter().next().and_then(Result::ok);
+    }
+    // Mehrere Stuecke: die Summen des ersten tragen, die anderen dazu, verteilt.
+    let mut stuecke = stuecke.into_iter();
+    let (mut eingang, mut summen, mut g_gate_alle, mut g_up_alle) = stuecke.next()?.ok()?;
+    for stueck in stuecke {
+        let (e, s, gg, gu) = stueck.ok()?;
+        eingang.extend(e);
+        for (ziel, teil) in summen.iter_mut().zip(&s) {
+            addieren_verteilt(ziel, teil);
+        }
+        g_gate_alle.extend(gg);
+        g_up_alle.extend(gu);
+    }
+    Some((eingang, summen, g_gate_alle, g_up_alle))
+}
+
+/// **Der MLP-Rueckweg einer dichten Ebene (eine Folge) auf den Karten**
+/// (2026-12-24, wenn `ressourcen::beschleunigt::rueckweg::an()` und der Block
+/// keine Drehung traegt). Dieselben Zahlen wie [`mlp_signale_aus_gradient`]
+/// je Position und [`Mlpsignale::alle_dazu`]: `dL/dx` ist auf der Karte und
+/// auf der CPU dieselbe exakte ganze Zahl; `dL/dW` kommt von den Karten nur,
+/// wo [`kann_saettigen`] es ausschliesst, sonst rechnet diese Matrix auf der
+/// CPU (gesaettigt aufaddiert wie bisher). `None`, wenn keine Karte rechnet.
+#[allow(clippy::too_many_arguments)]
+fn mlp_rueckwaerts_auf_karte(
+    g_mlps: &[Vec<Grad>],
+    xs: &[Vec<i16>],
+    spuren: &[Mlpspur],
+    g: &Ebenengewichte<'_>,
+    silu_lut: &[i16],
+    grad_lut: &[i16],
+    v: Mlpvorgaben,
+    gesamt: &mut Mlpgradienten,
+) -> Option<Vec<Vec<Grad>>> {
+    let (hs, is) = (v.hidden_size, v.intermediate_size);
+    let g_je: Vec<&[Grad]> = g_mlps.iter().map(Vec::as_slice).collect();
+    let x_je: Vec<&[i16]> = xs.iter().map(Vec::as_slice).collect();
+    let sp_je: Vec<&Mlpspur> = spuren.iter().collect();
+    let (eingang, summen, g_gate_alle, g_up_alle) = mlp_rueckwaerts_karten(&g_je, &x_je, &sp_je, &Mlpgewichte::der_ebene(g), silu_lut, grad_lut, v)?;
+
+    // dL/dW: von den Karten, wo nichts saettigen kann, sonst gesaettigt auf der CPU.
+    fn je_zeile(flach: &[Grad], breite: usize) -> Vec<&[Grad]> {
+        flach.chunks_exact(breite).collect()
+    }
+    let h_je: Vec<&[i16]> = spuren.iter().map(|s| s.h.as_slice()).collect();
+    let uebernehmen = |ziel: &mut [Grad], summe: &[i64], gs: &[&[Grad]], ein: &[&[i16]], breite: usize| {
+        if kann_saettigen(gs, ein) {
+            crate::backward::gewichtsgradient_begrenzt_aufaddiert(ziel, gs, ein, breite);
+        } else {
+            for (z, s) in ziel.iter_mut().zip(summe) {
+                *z = begrenze(i64::from(*z) + *s);
+            }
+        }
+    };
+    let [s_gate, s_up, s_down] = &summen;
+    uebernehmen(&mut gesamt.gate, s_gate, &je_zeile(&g_gate_alle, is), &x_je, hs);
+    uebernehmen(&mut gesamt.up, s_up, &je_zeile(&g_up_alle, is), &x_je, hs);
+    uebernehmen(&mut gesamt.down, s_down, &g_je, &h_je, is);
+    Some(eingang)
+}
+
+/// **Der MLP-Rueckweg fuer eine Gruppe von Positionen, exakt summiert**
+/// (2026-12-24): auf den Karten, wenn das Training sie eingeschaltet hat und
+/// der Block keine Drehung traegt, sonst je Position auf der CPU
+/// ([`mlp_signale_aus_gradient`], [`crate::backward::gewichtsgradient_begrenzt_summierend`]).
+/// Beide Wege geben dieselben Zahlen: `dL/dx` je Position und `dL/dW`
+/// (Gate, Up, Down) als exakte Summe der je Produkt begrenzten Beitraege, wie
+/// bei den Experten im Gemischweg.
+#[allow(clippy::too_many_arguments)]
+pub fn mlp_rueckwaerts_gruppe(
+    g_mlps: &[&[Grad]],
+    xs: &[&[i16]],
+    spuren: &[&Mlpspur],
+    g: &Mlpgewichte<'_>,
+    silu_lut: &[i16],
+    grad_lut: &[i16],
+    v: Mlpvorgaben,
+) -> (Vec<Vec<Grad>>, [Vec<i64>; 3]) {
+    if crate::ressourcen::beschleunigt::rueckweg::an() && g.drehung.ist_leer() {
+        if let Some((eingang, summen, _, _)) = mlp_rueckwaerts_karten(g_mlps, xs, spuren, g, silu_lut, grad_lut, v) {
+            return (eingang, summen);
+        }
+    }
+    let signale: Vec<Mlpsignale> = (0..g_mlps.len())
+        .map(|p| {
+            mlp_signale_aus_gradient(
+                g_mlps[p], xs[p], spuren[p], g.gate, g.gate_skalen, g.up, g.up_skalen, g.down, g.down_skalen, silu_lut, grad_lut, g.drehung, v,
+            )
+        })
+        .collect();
+    let summiere = crate::backward::gewichtsgradient_begrenzt_summierend;
+    let mut summen: [Vec<i64>; 3] = [vec![0; g.gate.len()], vec![0; g.up.len()], vec![0; g.down.len()]];
+    let gg: Vec<&[Grad]> = signale.iter().map(|s| s.g_gate.as_slice()).collect();
+    let gu: Vec<&[Grad]> = signale.iter().map(|s| s.g_up.as_slice()).collect();
+    let gd: Vec<&[Grad]> = signale.iter().map(|s| s.g.as_slice()).collect();
+    let xe: Vec<&[i16]> = signale.iter().map(|s| s.xe.as_slice()).collect();
+    let he: Vec<&[i16]> = signale.iter().map(|s| s.he.as_slice()).collect();
+    let [s_gate, s_up, s_down] = &mut summen;
+    summiere(s_gate, &gg, &xe, v.hidden_size);
+    summiere(s_up, &gu, &xe, v.hidden_size);
+    summiere(s_down, &gd, &he, v.intermediate_size);
+    (signale.into_iter().map(|s| s.eingang).collect(), summen)
+}
+
 /// Die Gradienten einer Ebene aus einem **eingehenden** Gradienten.
 ///
 /// # ⚑ Warum es diese Fassung gibt
@@ -2424,38 +3226,51 @@ pub fn gradienten_der_ebene_aus_gradient(
         eingang: Vec::new(),
     };
     let mut g_residual: Vec<Vec<Grad>> = Vec::with_capacity(t_len);
+    // ⚑ **Erst die Signale aller Positionen, dann `dL/dW` in einem Durchgang**
+    //   (2026-12-24). Bis hierher entstanden je Position drei volle
+    //   Gewichtsgradienten, die auf einem Faden gesaettigt aufaddiert wurden:
+    //   am 0,6B rund 9 Mio. Werte je Position und Ebene, gemessen der groesste
+    //   Teil eines Trainingsschritts. Jetzt sieht jedes Gewicht dieselben
+    //   Summanden in derselben Folge, verteilt ueber die Zeilen; dieselben
+    //   Zahlen, auch an der Grenze (Probe `ebene_aus_gradient_wie_je_position`).
+    // Der Verlustgradient je Position auf dem Bus des Blocks.
+    // ⚑ **Je Kanal herein, eine Skala hinaus.** Der Verlustgradient liegt auf
+    //   der Ausgabeskala des jeweiligen Kanals; der Block rechnet auf **einem**
+    //   Bus.
+    let g_mlps: Vec<Vec<Grad>> = g_aus
+        .iter()
+        .map(|g_y| g_y.iter().enumerate().map(|(i, x)| begrenze(rescale_i64(i64::from(*x), v.aus_frac[i], m_bus))).collect())
+        .collect();
+    // ⚑ **Der Block fuer alle Positionen auf der Karte**, wenn das Training
+    //   sie eingeschaltet hat und der Block keine Drehung traegt (2026-12-24);
+    //   dieselben Zahlen wie je Position auf der CPU.
+    let auf_karte = if crate::ressourcen::beschleunigt::rueckweg::an() && g.mlp_drehung.ist_leer() {
+        mlp_rueckwaerts_auf_karte(&g_mlps, &spur.norm_mitte, &spur.mlp, &g, t.silu, t.silu_grad, m_vorgaben, &mut mlp_gesamt)
+    } else {
+        None
+    };
+    let eingaenge_mlp: Vec<Vec<Grad>> = match auf_karte {
+        Some(e) => e,
+        None => {
+            let signale: Vec<Mlpsignale> = (0..t_len)
+                .map(|nr| {
+                    mlp_signale_aus_gradient(
+                        &g_mlps[nr], &spur.norm_mitte[nr], &spur.mlp[nr],
+                        g.gate, g.gate_skalen, g.up, g.up_skalen, g.down, g.down_skalen,
+                        t.silu, t.silu_grad, g.mlp_drehung, m_vorgaben,
+                    )
+                })
+                .collect();
+            Mlpsignale::alle_dazu(&signale, &mut mlp_gesamt, m_vorgaben);
+            signale.into_iter().map(|s| s.eingang).collect()
+        }
+    };
 
     for (nr, g_y) in g_aus.iter().enumerate() {
-        // Zweite Residualaddition: **beide** Zweige bekommen `g_aus`.
-        // Der Bus wechselt dabei von `aus_frac` auf die Skala, die der
-        // jeweilige Empfaenger erwartet.
-        // ⚑ **Je Kanal herein, eine Skala hinaus.** Der Verlustgradient
-        // liegt auf der Ausgabeskala des jeweiligen Kanals; der Block
-        // rechnet auf **einem** Bus.
-        let g_mlp: Vec<Grad> = g_y
-            .iter()
-            .enumerate()
-            .map(|(i, x)| begrenze(rescale_i64(i64::from(*x), v.aus_frac[i], m_bus)))
-            .collect();
-        let teil = gradienten_des_mlp_aus_gradient(
-            &g_mlp, &spur.norm_mitte[nr], &spur.mlp[nr],
-            g.gate, g.gate_skalen, g.up, g.up_skalen, g.down, g.down_skalen,
-            t.silu, t.silu_grad, g.mlp_drehung, m_vorgaben,
-        );
-        for (z, p) in mlp_gesamt.gate.iter_mut().zip(teil.gate.iter()) {
-            *z = begrenze(i64::from(*z) + i64::from(*p));
-        }
-        for (z, p) in mlp_gesamt.up.iter_mut().zip(teil.up.iter()) {
-            *z = begrenze(i64::from(*z) + i64::from(*p));
-        }
-        for (z, p) in mlp_gesamt.down.iter_mut().zip(teil.down.iter()) {
-            *z = begrenze(i64::from(*z) + i64::from(*p));
-        }
-
         // Durch die zweite Normierung: von `norm_mlp_frac` auf
         // `residual_mid_frac`.
         let g_norm = normrueckwaerts(
-            &teil.eingang, &spur.residual[nr], v.residual_mid_frac, g.gamma_mitte,
+            &eingaenge_mlp[nr], &spur.residual[nr], v.residual_mid_frac, g.gamma_mitte,
             g.gamma_mitte_skalen, &spur.norm_mitte_spur[nr], v.inv_n_q20,
             m_vorgaben.act_frac, mid_bus,
         );
@@ -2475,7 +3290,6 @@ pub fn gradienten_der_ebene_aus_gradient(
             .collect();
         g_residual.push(zeile);
     }
-    mlp_gesamt.eingang = Vec::new();
 
     // Durch den Aufmerksamkeitsblock, mit dem Bus auf `acc_attn`.
     let g_attn: Vec<Vec<Grad>> = g_residual
@@ -2525,6 +3339,94 @@ pub fn gradienten_der_ebene_aus_gradient(
     }
 
     Ebenengradienten { aufmerksamkeit: a_grad, mlp: mlp_gesamt, eingang }
+}
+
+/// Die Gradienten einer dichten Ebene ueber eine **Gruppe von Folgen**
+/// ([`gradienten_der_ebene_gruppe`]): je Matrix die exakte Summe ueber alle
+/// Folgen (Q, K, V, O, Gate, Up, Down), je Folge der Gradient nach dem Eingang.
+pub struct Ebenengruppengradienten {
+    pub matrizen: [Vec<i64>; 7],
+    pub eingaenge: Vec<Vec<Vec<Grad>>>,
+}
+
+/// **Der Rueckweg einer dichten Ebene fuer eine Gruppe von Folgen**
+/// (2026-12-24): der Block fuer alle Positionen aller Folgen auf einmal
+/// ([`mlp_rueckwaerts_gruppe`], auf den Karten oder je Position auf der CPU),
+/// die Aufmerksamkeit ueber [`gradienten_der_aufmerksamkeit_gruppe`], die
+/// Normierungen und Residualadditionen je Position wie in
+/// [`gradienten_der_ebene_aus_gradient`]. `dL/dW` je Matrix als **exakte
+/// Summe ueber die Gruppe** (je Produkt begrenzt), wie die Gruppen im
+/// Gemischweg; mit einer Folge und ohne Saettigung dieselben Zahlen wie die
+/// Fassung je Folge.
+pub fn gradienten_der_ebene_gruppe(
+    g: Ebenengewichte<'_>,
+    spuren: &[&Ebenenspur],
+    hidden: &[&[Vec<i16>]],
+    g_aus: &[&[Vec<Grad>]],
+    t: Ebenentabellen<'_>,
+    v: Ebenenvorgaben<'_>,
+) -> Ebenengruppengradienten {
+    assert!(spuren.len() == hidden.len() && hidden.len() == g_aus.len(), "gradienten_der_ebene_gruppe: je Folge eine Spur, ein Eingang, ein Gradient");
+    let (a_vorgaben, m_vorgaben) = v.bloecke();
+    let a_bus = a_vorgaben.aus_frac;
+    let m_bus = m_vorgaben.aus_frac;
+    let mid_bus = v.residual_mid_frac.iter().copied().max().unwrap_or(0);
+    let in_bus = v.residual_in_frac.iter().copied().max().unwrap_or(0);
+
+    // Der Block fuer alle Positionen aller Folgen.
+    let g_mlps: Vec<Vec<Grad>> = g_aus
+        .iter()
+        .flat_map(|ga| ga.iter())
+        .map(|g_y| g_y.iter().enumerate().map(|(i, x)| begrenze(rescale_i64(i64::from(*x), v.aus_frac[i], m_bus))).collect())
+        .collect();
+    let g_ref: Vec<&[Grad]> = g_mlps.iter().map(Vec::as_slice).collect();
+    let x_ref: Vec<&[i16]> = spuren.iter().flat_map(|s| s.norm_mitte.iter().map(Vec::as_slice)).collect();
+    let sp_ref: Vec<&Mlpspur> = spuren.iter().flat_map(|s| s.mlp.iter()).collect();
+    let (eingaenge_mlp, [gate, up, down]) = mlp_rueckwaerts_gruppe(&g_ref, &x_ref, &sp_ref, &Mlpgewichte::der_ebene(&g), t.silu, t.silu_grad, m_vorgaben);
+    drop(g_mlps);
+
+    // Zweite Normierung und beide Zweige der zweiten Addition, je Position.
+    // ⚑ Je Position unabhaengig, also verteilt (2026-12-24), dieselben Zahlen.
+    let laengen: Vec<usize> = hidden.iter().map(|h| h.len()).collect();
+    let anfaenge: Vec<usize> = laengen.iter().scan(0usize, |a, n| { let b = *a; *a += n; Some(b) }).collect();
+    let g_residual: Vec<Vec<Vec<Grad>>> = je_position_verteilt(&laengen, |s, nr| {
+        let (spur, g_y, e) = (spuren[s], &g_aus[s][nr], &eingaenge_mlp[anfaenge[s] + nr]);
+        let g_norm = normrueckwaerts(
+            e, &spur.residual[nr], v.residual_mid_frac, g.gamma_mitte, g.gamma_mitte_skalen, &spur.norm_mitte_spur[nr], v.inv_n_q20,
+            m_vorgaben.act_frac, mid_bus,
+        );
+        g_y.iter()
+            .zip(g_norm.iter())
+            .enumerate()
+            .map(|(i, (a, b))| begrenze(rescale_i64(i64::from(*a), v.aus_frac[i], v.residual_mid_frac[i]) + rescale_i64(i64::from(*b), mid_bus, v.residual_mid_frac[i])))
+            .collect()
+    });
+    drop(eingaenge_mlp);
+
+    let g_attn: Vec<Vec<Vec<Grad>>> = je_position_verteilt(&laengen, |s, nr| {
+        g_residual[s][nr].iter().enumerate().map(|(i, x)| begrenze(rescale_i64(i64::from(*x), v.residual_mid_frac[i], a_bus))).collect()
+    });
+    let g_attn_ref: Vec<&[Vec<Grad>]> = g_attn.iter().map(Vec::as_slice).collect();
+    let x_attn: Vec<&[Vec<i16>]> = spuren.iter().map(|s| s.norm_ein.as_slice()).collect();
+    let a_spuren: Vec<&Aufmerksamkeitsspur> = spuren.iter().map(|s| &s.aufmerksamkeit).collect();
+    let a = gradienten_der_aufmerksamkeit_gruppe(
+        &g_attn_ref, &x_attn, &a_spuren, g.aufmerksamkeit, t.cos, t.sin, v.qk_norm, v.tor, a_vorgaben, a_vorgaben.act_frac, true,
+    );
+
+    // Erste Normierung und erste Residualaddition, je Position.
+    let eingaenge: Vec<Vec<Vec<Grad>>> = je_position_verteilt(&laengen, |s, nr| {
+        let (spur, h, a_ein, g_res) = (spuren[s], hidden[s], &a.eingaenge[s], &g_residual[s]);
+        let g_norm = normrueckwaerts(
+            &a_ein[nr], &h[nr], v.residual_in_frac, g.gamma_ein, g.gamma_ein_skalen, &spur.norm_ein_spur[nr], v.inv_n_q20, a_vorgaben.act_frac, in_bus,
+        );
+        g_res[nr]
+            .iter()
+            .zip(g_norm.iter())
+            .enumerate()
+            .map(|(i, (x, y))| begrenze(rescale_i64(i64::from(*x), v.residual_mid_frac[i], v.residual_in_frac[i]) + rescale_i64(i64::from(*y), in_bus, v.residual_in_frac[i])))
+            .collect()
+    });
+    Ebenengruppengradienten { matrizen: [a.q, a.k, a.v, a.o, gate, up, down], eingaenge }
 }
 
 /// Die sechs Tabellen, die eine Ebene braucht.
@@ -3888,6 +4790,171 @@ mod tests {
             letzter * 2 < erster,
             "der Abstand fiel nur von {erster} auf {letzter}, also um weniger als die Haelfte"
         );
+    }
+
+    /// ⚑ **Der Rueckweg der Ebene rechnet `dL/dW` des MLP wie Position fuer
+    /// Position** (2026-12-24): Bis dahin entstand je Position ein voller
+    /// Gewichtsgradient ([`crate::backward::linear_backward_begrenzt`]), der
+    /// gesaettigt aufaddiert wurde. Diese Probe rechnet genau das nach, aus
+    /// denselben Signalen, und vergleicht die MLP-Gradienten der Ebene: einmal
+    /// mit dem Verlustgradienten, einmal mit einem so grossen, dass Summen
+    /// saettigen (dort haengt das Ergebnis an der Reihenfolge der Summanden).
+    /// ⚑ **Die Gruppe rechnet wie je Folge** (2026-12-24): eine Folge als
+    /// Gruppe gibt dieselben Eingangsgradienten und, ohne Saettigung,
+    /// dieselben Gewichtsgradienten; zwei Folgen geben je Folge denselben
+    /// Eingangsgradienten und als Summe die Summe der beiden Einzelfolgen.
+    #[test]
+    fn ebene_gruppe_wie_je_folge() {
+        let (m, hidden, ziel) = e_aufbau();
+        let (cos, sin) = rope_tabellen();
+        let sk = e_skalen();
+        let v = e_vorgaben(&sk, 1 << 13, 1, 0);
+        let exp = exp_tabelle(v.aufmerksamkeit.score_frac, v.aufmerksamkeit.exp_input_frac);
+        let rsqrt = rsqrt_tabelle();
+        let silu = silu_tabelle(-256, 256, v.mlp.silu_in_frac, v.mlp.silu_out_frac);
+        let grad = crate::backward::silu_grad_aus_lut(&silu);
+        let gam = e_gammas();
+        let mf = v.aufmerksamkeit.master_frac;
+        let qb = A_KOEPFE * A_HD;
+        let (wq, sq) = gewicht_aus_master(&m[0], A_HS, mf);
+        let (wk, skk) = gewicht_aus_master(&m[1], A_HS, mf);
+        let (wv, sv) = gewicht_aus_master(&m[2], A_HS, mf);
+        let (wo, so) = gewicht_aus_master(&m[3], qb, mf);
+        let (wg, sg) = gewicht_aus_master(&m[4], A_HS, v.mlp.master_frac);
+        let (wu, su) = gewicht_aus_master(&m[5], A_HS, v.mlp.master_frac);
+        let (wd, sd) = gewicht_aus_master(&m[6], E_IS, v.mlp.master_frac);
+        let gew = Ebenengewichte {
+            aufmerksamkeit: Aufmerksamkeitsgewichte {
+                q: &wq, q_skalen: &sq, k: &wk, k_skalen: &skk,
+                v: &wv, v_skalen: &sv, o: &wo, o_skalen: &so,
+                drehung: Default::default(),
+            },
+            gate: &wg, gate_skalen: &sg, up: &wu, up_skalen: &su,
+            down: &wd, down_skalen: &sd,
+            gamma_ein: &gam.0, gamma_ein_skalen: &gam.1,
+            gamma_mitte: &gam.2, gamma_mitte_skalen: &gam.3,
+            mlp_drehung: Default::default(),
+        };
+        let t = Ebenentabellen { cos: &cos, sin: &sin, exp: &exp, rsqrt: &rsqrt, silu: &silu, silu_grad: &grad };
+        // Zwei Folgen: die Aufbaufolge und eine verschobene.
+        let hidden2: Vec<Vec<i16>> = hidden.iter().map(|z| z.iter().map(|x| x.saturating_add(7)).collect()).collect();
+        let folgen = [hidden.clone(), hidden2];
+        let spuren: Vec<Ebenenspur> = folgen.iter().map(|h| vorwaerts_der_ebene(gew, h, None, t, v)).collect();
+        let g_aus: Vec<Vec<Vec<Grad>>> = spuren
+            .iter()
+            .map(|sp| sp.y.iter().zip(&ziel).map(|(y, z)| y.iter().zip(z).map(|(a, b)| begrenze(2 * (i64::from(*a) - i64::from(*b)))).collect()).collect())
+            .collect();
+        let je: Vec<Ebenengradienten> = (0..2).map(|f| gradienten_der_ebene_aus_gradient(gew, &spuren[f], &folgen[f], &g_aus[f], t, v)).collect();
+        let matrizen = |e: &Ebenengradienten| -> [Vec<Grad>; 7] {
+            [e.aufmerksamkeit.q.clone(), e.aufmerksamkeit.k.clone(), e.aufmerksamkeit.v.clone(), e.aufmerksamkeit.o.clone(), e.mlp.gate.clone(), e.mlp.up.clone(), e.mlp.down.clone()]
+        };
+        let eine = gradienten_der_ebene_gruppe(gew, &[&spuren[0]], &[&folgen[0][..]], &[&g_aus[0][..]], t, v);
+        assert_eq!(eine.eingaenge[0], je[0].eingang, "eine Folge: Eingang wie je Folge");
+        for (n, (gr, ein)) in eine.matrizen.iter().zip(matrizen(&je[0])).enumerate() {
+            assert!(gr.iter().all(|x| x.abs() < i64::from(Grad::MAX)), "die Probe saettigt in Matrix {n}");
+            assert!(gr.iter().map(|x| *x as Grad).eq(ein.iter().copied()), "eine Folge: Matrix {n} anders");
+        }
+        let zwei = gradienten_der_ebene_gruppe(gew, &[&spuren[0], &spuren[1]], &[&folgen[0][..], &folgen[1][..]], &[&g_aus[0][..], &g_aus[1][..]], t, v);
+        assert_eq!(zwei.eingaenge[0], je[0].eingang);
+        assert_eq!(zwei.eingaenge[1], je[1].eingang);
+        let (m0, m1) = (matrizen(&je[0]), matrizen(&je[1]));
+        for n in 0..7 {
+            let summe: Vec<i64> = m0[n].iter().zip(&m1[n]).map(|(a, b)| i64::from(*a) + i64::from(*b)).collect();
+            assert_eq!(zwei.matrizen[n], summe, "zwei Folgen: Matrix {n} nicht die Summe der Einzelfolgen");
+        }
+    }
+
+    /// ⚑ **Die Saettigungsschranke** (2026-12-24): unter der Grenze eines
+    /// `Grad` nein, darueber ja, auch wenn erst die Summe ueber die
+    /// Positionen sie ueberschreitet.
+    #[test]
+    fn die_saettigungsschranke() {
+        let g1 = vec![1000 as Grad, -2000];
+        let x1 = vec![100i16, -300];
+        assert!(!kann_saettigen(&[&g1], &[&x1]), "2000 * 300 liegt weit unter der Grenze");
+        let gross = vec![Grad::MAX / 300 + 1, 0];
+        assert!(kann_saettigen(&[&gross], &[&x1]), "ein Produkt ueber der Grenze");
+        let halb = vec![Grad::MAX / 600 + 1, 0];
+        assert!(!kann_saettigen(&[&halb], &[&x1]) && kann_saettigen(&[&halb, &halb], &[&x1, &x1]), "erst die Summe zweier Positionen ueber der Grenze");
+    }
+
+    #[test]
+    fn ebene_aus_gradient_wie_je_position() {
+        let (m, hidden, ziel) = e_aufbau();
+        let (cos, sin) = rope_tabellen();
+        let sk = e_skalen();
+        let v = e_vorgaben(&sk, 1 << 13, 1, 0);
+        let exp = exp_tabelle(v.aufmerksamkeit.score_frac, v.aufmerksamkeit.exp_input_frac);
+        let rsqrt = rsqrt_tabelle();
+        let silu = silu_tabelle(-256, 256, v.mlp.silu_in_frac, v.mlp.silu_out_frac);
+        let grad = crate::backward::silu_grad_aus_lut(&silu);
+        let gam = e_gammas();
+        let mf = v.aufmerksamkeit.master_frac;
+        let qb = A_KOEPFE * A_HD;
+        let (wq, sq) = gewicht_aus_master(&m[0], A_HS, mf);
+        let (wk, skk) = gewicht_aus_master(&m[1], A_HS, mf);
+        let (wv, sv) = gewicht_aus_master(&m[2], A_HS, mf);
+        let (wo, so) = gewicht_aus_master(&m[3], qb, mf);
+        let (wg, sg) = gewicht_aus_master(&m[4], A_HS, v.mlp.master_frac);
+        let (wu, su) = gewicht_aus_master(&m[5], A_HS, v.mlp.master_frac);
+        let (wd, sd) = gewicht_aus_master(&m[6], E_IS, v.mlp.master_frac);
+        let gew = Ebenengewichte {
+            aufmerksamkeit: Aufmerksamkeitsgewichte {
+                q: &wq, q_skalen: &sq, k: &wk, k_skalen: &skk,
+                v: &wv, v_skalen: &sv, o: &wo, o_skalen: &so,
+                drehung: Default::default(),
+            },
+            gate: &wg, gate_skalen: &sg, up: &wu, up_skalen: &su,
+            down: &wd, down_skalen: &sd,
+            gamma_ein: &gam.0, gamma_ein_skalen: &gam.1,
+            gamma_mitte: &gam.2, gamma_mitte_skalen: &gam.3,
+            mlp_drehung: Default::default(),
+        };
+        let t = Ebenentabellen { cos: &cos, sin: &sin, exp: &exp, rsqrt: &rsqrt, silu: &silu, silu_grad: &grad };
+        let spur = vorwaerts_der_ebene(gew, &hidden, None, t, v);
+        let (_, mv) = v.bloecke();
+
+        // Der MLP-Teil des alten Wegs: je Position ein voller Gradient, gesaettigt dazu.
+        let je_position = |g_aus: &[Vec<Grad>]| -> Mlpgradienten {
+            let mut summe = Mlpgradienten { gate: vec![0; wg.len()], up: vec![0; wu.len()], down: vec![0; wd.len()], eingang: Vec::new() };
+            for (nr, g_y) in g_aus.iter().enumerate() {
+                let g_mlp: Vec<Grad> =
+                    g_y.iter().enumerate().map(|(i, x)| begrenze(rescale_i64(i64::from(*x), v.aus_frac[i], mv.aus_frac))).collect();
+                let s = mlp_signale_aus_gradient(
+                    &g_mlp, &spur.norm_mitte[nr], &spur.mlp[nr], &wg, &sg, &wu, &su, &wd, &sd, &silu, &grad,
+                    Mlpdrehungen::default(), mv,
+                );
+                let (_, gw_gate) = crate::backward::linear_backward_begrenzt(&s.g_gate, &s.xe, &wg, A_HS, &sg, mv.down_in_frac, mv.act_frac);
+                let (_, gw_up) = crate::backward::linear_backward_begrenzt(&s.g_up, &s.xe, &wu, A_HS, &su, mv.down_in_frac, mv.act_frac);
+                let (_, gw_down) = crate::backward::linear_backward_begrenzt(&s.g, &s.he, &wd, E_IS, &sd, mv.aus_frac, mv.down_in_frac);
+                for (z, p) in [(&mut summe.gate, &gw_gate), (&mut summe.up, &gw_up), (&mut summe.down, &gw_down)] {
+                    for (a, b) in z.iter_mut().zip(p.iter()) {
+                        *a = begrenze(i64::from(*a) + i64::from(*b));
+                    }
+                }
+            }
+            summe
+        };
+
+        let (_, verlust) = gradienten_der_ebene(gew, &spur, &hidden, &ziel, t, v);
+        let g_verlust: Vec<Vec<Grad>> = spur
+            .y
+            .iter()
+            .zip(&ziel)
+            .map(|(y, z)| y.iter().zip(z).map(|(a, b)| begrenze(2 * (i64::from(*a) - i64::from(*b)))).collect())
+            .collect();
+        assert_eq!(verlust.mlp, je_position(&g_verlust), "MLP-Gradienten weichen vom Weg je Position ab");
+
+        let g_gross: Vec<Vec<Grad>> = g_verlust
+            .iter()
+            .map(|z| z.iter().map(|x| begrenze(i64::from(*x).signum() * (1 << 26) + i64::from(*x) * 4096)).collect())
+            .collect();
+        let gross = gradienten_der_ebene_aus_gradient(gew, &spur, &hidden, &g_gross, t, v);
+        let alt = je_position(&g_gross);
+        assert_eq!(gross.mlp, alt, "MLP-Gradienten weichen an der Grenze vom Weg je Position ab");
+        let am_rand = |z: &[Grad]| z.iter().filter(|x| **x == Grad::MAX || **x == Grad::MIN).count();
+        let saettigt = am_rand(&alt.gate) + am_rand(&alt.up) + am_rand(&alt.down);
+        assert!(saettigt > 0, "der grosse Gradient saettigt keine Summe; die Probe saehe die Grenze nicht");
     }
 
     /// Geht auf **einer** Matrix der Ebene entlang ihres Gradienten und

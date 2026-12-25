@@ -130,6 +130,8 @@ pub enum Wegkern {
     Aufmerksamkeit,
     ResidualNorm,
     ZustandSpalten,
+    /// Der Zustandsschritt mit 4 Warps je Block (beim Dekodieren).
+    ZustandSpaltenSchmal,
     ZustandAus,
     ZustandVorbereiten,
     AchtungVorbereiten,
@@ -154,8 +156,14 @@ pub enum Wegkern {
     KachelNorm,
     TcPv,
     TcMm8,
+    /// int8 auf den Tensor Cores in Kacheln zu 128 Zeilen und 64 Token.
+    TcMm8K,
     TcMm4,
+    /// Vier Bit auf den Tensor Cores in Kacheln zu 128 Zeilen und 32 Token.
+    TcMm4K,
     TcMm4p,
+    /// Das Paar auf den Tensor Cores in Kacheln zu 128 Zeilen und 16 Token.
+    TcMm4pK,
     TcQ,
     TcX,
     /// Die Aufmerksamkeit ueber die Positionen geteilt (`myl_achtung_*`).
@@ -207,6 +215,7 @@ impl Wegkern {
             Wegkern::Aufmerksamkeit => A::Aufmerksamkeit,
             Wegkern::ResidualNorm => A::ResidualNorm,
             Wegkern::ZustandSpalten => A::ZustandSpalten,
+            Wegkern::ZustandSpaltenSchmal => A::ZustandSpaltenSchmal,
             Wegkern::ZustandAus => A::ZustandAus,
             Wegkern::ZustandVorbereiten => A::ZustandVorbereiten,
             Wegkern::AchtungVorbereiten => A::AchtungVorbereiten,
@@ -227,6 +236,9 @@ impl Wegkern {
             Wegkern::KachelNorm => A::KachelNorm,
             Wegkern::TcPv => A::TcPv,
             Wegkern::TcMm8 => A::TcMm8,
+            Wegkern::TcMm8K => A::TcMm8K,
+            Wegkern::TcMm4K => A::TcMm4K,
+            Wegkern::TcMm4pK => A::TcMm4pK,
             Wegkern::TcMm4 => A::TcMm4,
             Wegkern::TcMm4p => A::TcMm4p,
             Wegkern::TcQ => A::TcQ,
@@ -496,7 +508,7 @@ impl Wegkarte {
             Wegkern::StapelMm | Wegkern::StapelMm8 | Wegkern::StapelMm4 | Wegkern::StapelMm4p => {
                 (vec![ganz(anzahl)?, ganz(bloecke)?], (128, 1))
             }
-            Wegkern::TcMm8 | Wegkern::TcMm4 | Wegkern::TcMm4p => {
+            Wegkern::TcMm8 | Wegkern::TcMm8K | Wegkern::TcMm4 | Wegkern::TcMm4K | Wegkern::TcMm4p | Wegkern::TcMm4pK => {
                 (vec![ganz(anzahl)?, ganz(bloecke)?], (256, 1))
             }
             _ => return Err("kein Stapelkern".into()),
@@ -707,6 +719,24 @@ impl Wegkarte {
     /// (`TCM_ZEILEN`, `TCM_TOKEN` in `kerne.cu`).
     pub const TC_ZEILEN: usize = 128;
     pub const TC_TOKEN: usize = 32;
+    /// Token je Fadengruppe von `myl_tc_mm8k` (`TCK_TOKEN`; Zeilen wie
+    /// `TC_ZEILEN`).
+    pub const TCK_TOKEN: usize = 64;
+    /// Token je Fadengruppe von `myl_tc_mm4pk` (`TC4PK_TOKEN`).
+    pub const TC4PK_TOKEN: usize = 16;
+
+    /// **Die Kachelkerne auf den Tensor Cores legen dicht an**
+    /// (`myl_tc_mm8k`, `myl_tc_mm4k`, `myl_tc_mm4pk`): je Auftrag Zeilenbloecke
+    /// mal Kacheln Fadengruppen, `block0` zaehlt beides, das Gitter hat eine
+    /// Zeile. Die Token je Kachel, oder `None` fuer die uebrigen Kerne.
+    pub fn tc_dicht(kern: Wegkern) -> Option<usize> {
+        match kern {
+            Wegkern::TcMm8K => Some(Self::TCK_TOKEN),
+            Wegkern::TcMm4K => Some(Self::TC_TOKEN),
+            Wegkern::TcMm4pK => Some(Self::TC4PK_TOKEN),
+            _ => None,
+        }
+    }
 
     /// Fadengruppen eines Auftrags auf den Tensor Cores (`myl_tc_mm*`); das
     /// up eines Paars hat keine.

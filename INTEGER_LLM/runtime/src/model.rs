@@ -2396,6 +2396,21 @@ impl IntegerModel {
         }
     }
 
+    /// **Wie viele Token ein Fenster der Vorbereitung nimmt**: im Stromweg
+    /// [`STROMWEG_FENSTER`], sonst [`VORBEREITUNGSFENSTER`];
+    /// `MYL_VORBEREITUNGSFENSTER` setzt es fuer alle Wege. An keiner Zahl
+    /// aendert das etwas (siehe [`VORBEREITUNGSFENSTER`]).
+    pub fn vorbereitungsfenster(&self) -> usize {
+        if let Some(n) = std::env::var("MYL_VORBEREITUNGSFENSTER").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&n| n > 0) {
+            return n;
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        if self.vierstrom.is_some() && self.stromweg.get_or_init(|| crate::stromweg::Stromweg::bauen(self)).is_some() {
+            return STROMWEG_FENSTER;
+        }
+        VORBEREITUNGSFENSTER
+    }
+
     /// **Wie [`Model::prompt_vorbereiten_ab`], aber zwischen zwei Fenstern
     /// anhaltbar.**
     ///
@@ -2428,8 +2443,9 @@ impl IntegerModel {
             self.kontextgrenze()
         );
         assert!(ab <= davor.len(), "prompt_vorbereiten_ab: {ab} Token wiederverwendet, aber nur {} vor dem letzten", davor.len());
-        for (i, fenster) in davor[ab..].chunks(VORBEREITUNGSFENSTER).enumerate() {
-            let anfang = ab + i * VORBEREITUNGSFENSTER;
+        let je_fenster = self.vorbereitungsfenster();
+        for (i, fenster) in davor[ab..].chunks(je_fenster).enumerate() {
+            let anfang = ab + i * je_fenster;
             if angehalten() {
                 return Err(anfang);
             }
@@ -4716,6 +4732,15 @@ pub(crate) fn vorbereitungsfaeden(n: usize) -> usize {
 /// vorige aufgehoert hat.
 pub const VORBEREITUNGSFENSTER: usize = 512;
 
+/// ⚑ **Das Fenster im Stromweg** (2026-12-25): Dort liegen die Zwischenwerte
+/// auf den Karten, und der gebuendelte Vorlauf stueckelt selbst
+/// (`stromweg::SSTAPEL_FLIESSBAND`). Mit Fenstern zu 512 Token war jedes
+/// Fenster ein Stueck, und die beiden Karten rechneten nacheinander statt im
+/// Fliessband: 5 177 Token in 3,58 s statt 2,32 s am Stueck (35B mit vier
+/// Stroemen, dieselben Zahlen). 8192 Token halten den Notaus bei rund drei
+/// Sekunden. `MYL_VORBEREITUNGSFENSTER` setzt das Fenster fuer alle Wege.
+pub const STROMWEG_FENSTER: usize = 8192;
+
 /// Die Akkumulationsskala der ersten Residualaddition, je Kanal.
 ///
 /// O-Projektion: Eingangsskala ist die Attention-Ausgabe, Ausgang auf der
@@ -5008,6 +5033,11 @@ impl IntegerModel {
             (&zs.in_proj_b, sk.b_frac),
             (&zs.in_proj_a, sk.a_frac),
         ];
+        let mut uhr_teil = std::time::Instant::now();
+        let teilzeit = |i: usize, u: &mut std::time::Instant| {
+            ZUSTAND_TEILZEIT[i].fetch_add(u.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+            *u = std::time::Instant::now();
+        };
         let [qkv, z, b_roh, a_roh]: [Vec<Vec<i16>>; 4] = match normen {
             [x] => {
                 let mut vier = buendel_einzeln(x, &matrizen, ein_frac).into_iter();
@@ -5015,6 +5045,7 @@ impl IntegerModel {
             }
             _ => matrizen.map(|(m, frac)| projektion_fuer_alle(normen, m, ein_frac, frac)),
         };
+        teilzeit(0, &mut uhr_teil);
 
         // --- 2. Die kausale Faltung, tiefenweise mit SiLU.
         //
@@ -5036,6 +5067,7 @@ impl IntegerModel {
             &sk.konv_fracs,
             faeden,
         );
+        teilzeit(1, &mut uhr_teil);
 
         let mit_spur = mitschnitt.is_some();
         // ⚑ **Schritte 3 bis 5 je Token.** Sie haengen nur am eigenen
@@ -5132,6 +5164,7 @@ impl IntegerModel {
             }
                 (q_norm, k_norm, v_wert, beta, zerfall, normspuren)
             });
+        teilzeit(2, &mut uhr_teil);
 
         // --- 6. Die Rekurrenz, je Wertkopf ueber alle Token des Fensters.
         //
@@ -5153,8 +5186,40 @@ impl IntegerModel {
             }
             _ => None,
         };
-        let (roh_aus, roh_fracs) = match auf_der_karte {
-            Some((aus, fracs)) => (vec![aus], vec![fracs]),
+        // ⚑ **Mit Mitschnitt (Training) die Rekurrenz auf der Karte**
+        //   (2026-12-24, `rueckweg::zustand_vorwaerts`): derselbe Kern wie der
+        //   gebuendelte Vorlauf, ab leerem Zustand (`zustandsschicht_mit_spur`
+        //   legt den Speicher frisch an), die Ausgangsskala wie
+        //   `schritte_fenster`; nur wenn das Training die Karte eingeschaltet
+        //   hat. Der Speicher wird dabei nicht fortgeschrieben, er wird danach
+        //   verworfen.
+        let einzeln = auf_der_karte.map(|(aus, fracs)| (vec![aus], vec![fracs]));
+        let auf_der_karte = einzeln.or_else(|| {
+            if !mit_spur || spur || !integer_llm_kernels::ressourcen::beschleunigt::rueckweg::an() {
+                return None;
+            }
+            let flach16 = |i: usize| -> Vec<i16> {
+                vorbereitet
+                    .iter()
+                    .flat_map(|e| match i {
+                        0 => e.0.iter(),
+                        1 => e.1.iter(),
+                        2 => e.2.iter(),
+                        _ => e.3.iter(),
+                    })
+                    .copied()
+                    .collect()
+            };
+            let (q, k, v, beta) = (flach16(0), flach16(1), flach16(2), flach16(3));
+            let g: Vec<i64> = vorbereitet.iter().flat_map(|e| e.4.iter().copied()).collect();
+            let karte = ZUSTAND_KARTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            integer_llm_kernels::ressourcen::beschleunigt::rueckweg::zustand_vorwaerts(
+                karte, normen.len(), masse.wert_koepfe, masse.schluessel_koepfe, sd, wd, &q, &k, &v, &g, &beta,
+            )
+            .ok()
+        });
+        let (roh_aus, roh_fracs): (Vec<Vec<i16>>, Vec<Vec<u8>>) = match auf_der_karte {
+            Some((aus, fracs)) => (aus, fracs),
             None => zk::schritte_fenster(
                 speicher.zustaende_mut(ebene),
                 normen.len(),
@@ -5172,6 +5237,7 @@ impl IntegerModel {
                 faeden,
             ),
         };
+        teilzeit(3, &mut uhr_teil);
 
         // --- 7. je Token das Ausgangstor, danach die Ruecktransformation
         //    fuer das ganze Fenster.
@@ -5231,6 +5297,7 @@ impl IntegerModel {
             (getort, normiert_spur)
         });
         let (getorte, normiert_spuren): (Vec<Vec<i16>>, Vec<_>) = getorte.into_iter().unzip();
+        teilzeit(4, &mut uhr_teil);
         if let Some(s) = mitschnitt {
             s.normen = normen.iter().map(|x| x.to_vec()).collect();
             s.qkv = qkv;
@@ -5257,12 +5324,31 @@ impl IntegerModel {
         }
         // ⚑ **Per Kanal**, wie `projektion_o` bei der Achtsamkeit, und
         //   gebuendelt wie sie.
+        teilzeit(5, &mut uhr_teil);
         let zeilen: Vec<&[i16]> = getorte.iter().map(Vec::as_slice).collect();
-        projektion_pc_fuer_alle(
+        let aus = projektion_pc_fuer_alle(
             &zeilen, &zs.out_proj, sk.norm_aus_frac, out_frac,
-        )
+        );
+        teilzeit(6, &mut uhr_teil);
+        aus
     }
 }
+
+/// Reihum die Karte fuer die Rekurrenz im Training (je Folge ein Aufruf).
+static ZUSTAND_KARTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Teilzeiten der Zustandsschicht in Mikrosekunden, nur Anzeige (das
+/// Training liest sie unter `MYL_V2_ZEIT`): Projektionen, Faltung,
+/// Vorbereitung, Rekurrenz, Ausgangstor, Mitschnitt, `out_proj`.
+pub static ZUSTAND_TEILZEIT: [std::sync::atomic::AtomicU64; 7] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 
 /// **Je Kopf auf Einheitslaenge**, ueber die vorhandene RMSNorm.
 ///
