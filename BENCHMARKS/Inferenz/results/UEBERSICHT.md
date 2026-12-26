@@ -2,7 +2,7 @@
 
 > ⚙️ **Erzeugt von `BENCHMARKS/Inferenz/uebersicht.py`.**
 > Nicht von Hand bearbeiten: Der nächste Lauf überschreibt die Datei.
-> Stand: 2026-10-21
+> Stand: 2026-12-26
 
 Gemessen wird Perplexität auf WikiText-2 mit Teacher-Forcing, für
 beide Pfade auf **identischen Sequenzen**; niedriger ist besser.
@@ -11,10 +11,10 @@ seine eigene Gleitkomma-Referenz, nicht auf ein anderes Modell.
 
 | Modell | Gleitkomma | Ganzzahl | Positionen | Abstand | Kriterium ≤ 5 % |
 |---|---|---|---|---|---|
+| Parrot 2B - INT8 | | | | **nicht gemessen** | |
 | Sparrow 0.6B - INT8 | 42,26 | 43,49 | 3558 | **+2,92 %** | erfüllt |
 | Pigeon 4B - INT8 | 19,63 | 19,95 | 435 | **+1,65 %** | erfüllt |
 | Jay 8B - INT8 | 12,79 | 13,27 | 435 | **+3,75 %** | erfüllt |
-| Crow 27B - INT8 | | | | **nicht gemessen** | |
 | Magpie 30B A3B - INT8 | 10,48 | 10,42 | 435 | **kein messbarer Abstand** | erfüllt |
 | Raven 35B A3B - INT8 | | | | **nicht gemessen** | |
 | Raven 35B A3B - INT4 | | | | **nicht gemessen** | |
@@ -77,10 +77,10 @@ einmal monoton.
 Je Modell ein Entscheidungsprotokoll und ein Vergleich, beide
 erzeugt von `perplexity.py`:
 
+- **Parrot 2B - INT8**: `decision_12-21_parrot-2b-int8.md`, `perplexity_comparison_parrot-2b-int8.json`
 - **Sparrow 0.6B - INT8**: `decision_12-21_myelith-06b.md`, `perplexity_comparison_myelith-06b.json`
 - **Pigeon 4B - INT8**: `decision_12-21_myelith-4b.md`, `perplexity_comparison_myelith-4b.json`
 - **Jay 8B - INT8**: `decision_12-21_myelith-8b.md`, `perplexity_comparison_myelith-8b.json`
-- **Crow 27B - INT8**: `decision_12-21_myelith-27b.md`, `perplexity_comparison_myelith-27b.json`
 - **Magpie 30B A3B - INT8**: `decision_12-21_myelith-30b-a3b.md`, `perplexity_comparison_myelith-30b-a3b.json`
 - **Raven 35B A3B - INT8**: `decision_12-21_myelith-35b-a3b.md`, `perplexity_comparison_myelith-35b-a3b.json`
 - **Raven 35B A3B - INT4**: `decision_12-21_myelith-35b-a3b-int4.md`, `perplexity_comparison_myelith-35b-a3b-int4.json`
@@ -107,7 +107,6 @@ Familienunterschied mit.
 | Modell | Gleitkomma | Ganzzahl | Positionen | Abstand | Boden des Schemas |
 |---|---|---|---|---|---|
 | Qwen/Qwen2.5-0.5B | 14,95 | 15,27 | 435 | **+2,11 %** | *keine Datei* |
-| Qwen/Qwen3-14B | 11,41 | 11,54 | 435 | **+1,16 %** | *keine Datei* |
 | Qwen/Qwen2.5-7B | 8,68 | 8,78 | 435 | **+1,14 %** | *keine Datei* |
 
 ⚠️ **Der Boden von Qwen2.5-7B (+0,84 %) hat keine Ergebnisdatei.**

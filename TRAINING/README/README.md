@@ -1,7 +1,7 @@
 # TRAINING: das Netzmodell fortschreiben (`myl-train`)
 
-> **Version:** 0.5.6 (`myl-train` 0.3.3)
-> **Datum:** 2026-12-25
+> **Version:** 0.5.7 (`myl-train` 0.3.3)
+> **Datum:** 2026-12-26
 > **Status:** Gebaut sind Datenprovenienz (Merkle-verankerte Korpora,
 > Beweise je Segment, Zuweisung über VRF), der Wachstumsoperator mit
 > Bitbudget und Tiefenwachstum und die Buchkette (aus einem Buch wird
@@ -258,6 +258,15 @@ Modell geht so Wissen verloren, bevor der neue Name sitzt.
 | `README/` | dieses Dokument und die Konzepte |
 
 ## Changelog
+
+### v0.5.7 (2026-12-26): Die mittleren dichten Modelle über das Trainingsmodul
+
+- **pigeon-4b und jay-8b zum ersten Mal den ganzen Weg gefahren** (Modul: `modell`, `cnf --schreiben`, `ausgangsmessung`, `lauf start`, `urteil`), mit der Identitätsmappe und einer kurzen Fassung der Vorlage (`AUSWAHL=mlp`, `NENNER=128`, 8 Schritte zu 8, Wertung alle 2): Phase 0 bis 4 durch, je ein bester Stand im letzten Schritt, Erhaltung hält während des Trainings.
+  - pigeon-4b, Ebenen 14 bis 35, 22 min: Kernverlust 6,686 → 5,758, Haltemenge 89,3 → 69,6, Erhaltung 1,083 → 1,095.
+  - jay-8b, Ebenen 23 bis 35 (ab 14 passte `alles` nicht in 87 GiB), 43 min: Kernverlust 6,873 → 6,093, Haltemenge 50,2 → 43,3, Erhaltung 1,065 → 1,074.
+  - Urteil je „nicht bestanden“, wie bei einem so kurzen Lauf erwartet: Lernziel verfehlt, Sicker bestanden, Erhaltung 2 (pigeon) und 1 (jay) von 18 Fragen verloren.
+- 📌 Mit `NENNER=512` und vier Schritten fand pigeon keinen besten Stand (Kernverlust −0,18 %, Mindestgewinn 1 %); das Skript bricht dann richtig ab („nichts zum Einsetzen“). `MINDESTENS` ist der Mindestgewinn in Promille, keine Schrittzahl.
+- Damit trägt der Weg `ebenen` alle dichten Größen der Reihe (0,6B, 4B, 8B), den dichten Hybriden (2B) und das Gemisch ohne Ströme (30B-A3B).
 
 ### v0.5.6 (2026-12-25): Der Fühler in beiden Skriptvorlagen
 

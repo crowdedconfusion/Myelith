@@ -1,7 +1,7 @@
 # CLIENT: Myelith auf dem eigenen Rechner
 
-> **Version:** 0.264.0 (`myl-client` 0.157.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0, `myl-senses` 0.47.3, `myl-module` 0.8.0, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
-> **Datum:** 2026-12-23
+> **Version:** 0.265.0 (`myl-client` 0.158.0, `myl-oberflaeche` 0.96.2, `myl-console` 0.74.0, `myl-senses` 0.47.3, `myl-module` 0.8.0, `myl-scan` 0.5.2, `myl-freigabe` 0.2.2)
+> **Datum:** 2026-12-26
 > **Status:** Alles, was auf dem eigenen Rechner läuft, ist da: Gespräch,
 > Agent, Loop, Module, Sehen, Hören und Sprechen, Modelle holen und bauen,
 > Updates nur mit der Signatur des Projekts. Mining und Testwallets laufen
@@ -210,6 +210,11 @@ Modell überhaupt etwas taugt, und weil eine Schnittstelle, die kein
 Mensch je bedient hat, an den Bedürfnissen vorbei entworfen wird.
 
 ## Changelog
+
+### v0.265.0 (2026-12-26, `myl-client` 0.158.0): Das dichte 27B entfernt
+
+- ⛔️ **Eine Einstellung, die auf das dichte 27B zeigte** (`crow-27b-int8`, `crow-27b-ternaer`, früher `myelith-27b`, `myelith-27b-ternaer`), **wandert zu `jay-8b-int8`**, dem größten verbliebenen dichten Modell (wie 2026-09-12 beim 14B: ein Modell, das antwortet, statt eines Pfads ins Leere). Das Modell ist seit dem 2026-12-26 aus Katalog und Repositorium entfernt.
+- Proben: `einstellungen` mit den neuen Wanderungen, `modellwahl` nennt ein Artefakt ohne Katalogeintrag am Beispiel `otter-126b-a7b-int4`, die Schemaprobe ohne das 27B. `cargo test` grün.
 
 ### v0.264.0 (2026-12-23): Unsignierte Module starten (`myl-module` 0.8.0, `myl-client` 0.157.0)
 

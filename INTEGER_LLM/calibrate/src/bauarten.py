@@ -217,10 +217,10 @@ BAUARTEN = (
     #   Eintrag gegen die Quelle. Der Sichtturm wird nicht exportiert.
     Bauart("Qwen3.8-Flash-Next, vier Stroeme", ("qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"),
            "qwen4-exp", "ebenenweise", ".venv", True, erzeuge_qwen4_exp, True),
-    # ⚑ Freigegeben am 2026-10-21: Erzeuger gegen den Eintrag `crow-27b-int8`
-    #   gehalten (`tests/test_bauarten.py`), der ganze Weg aus BF16 am
-    #   Zufallsmodell gebaut und gegen die Vorlage gerechnet
-    #   (`tests/test_qwen3_5_mini.py`). Das echte 27B ist noch nicht gebaut.
+    # ⚑ Freigegeben am 2026-10-21: Erzeuger gegen den Eintrag `parrot-2b-int8`
+    #   gehalten (`tests/test_bauarten.py`, bis 2026-12-26 gegen das 27B), der
+    #   ganze Weg aus BF16 am Zufallsmodell gebaut und gegen die Vorlage
+    #   gerechnet (`tests/test_qwen3_5_mini.py`).
     Bauart("Qwen3.5/3.8, hybrid dicht (etwa Qwen3.8-27B)", ("qwen3_5", "qwen3_5_text"),
            "qwen3_5-hybrid", "korpus", ".venv", False, erzeuge_qwen3_5, True),
 )

@@ -25,7 +25,6 @@ The artefacts are integer-converted derivative works of the base weights.
 
 | Artefakt / artefact | Grundgewichte / base weights | Lizenz der Gewichte / weights licence | Lizenz des Artefakts / artefact licence |
 |---|---|---|---|
-| `crow-27b-int8` | [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) | Apache-2.0 | PolyForm Shield License 1.0.0 |
 | `jay-8b-int8` | [Qwen/Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) | Apache-2.0 | PolyForm Shield License 1.0.0 |
 | `magpie-30b-a3b-int8` | [Qwen/Qwen3-30B-A3B](https://huggingface.co/Qwen/Qwen3-30B-A3B) | Apache-2.0 | PolyForm Shield License 1.0.0 |
 | `parrot-2b-int8` | [IndexTeam/Index-Translate-2B](https://huggingface.co/IndexTeam/Index-Translate-2B) | Apache-2.0 | PolyForm Shield License 1.0.0 |

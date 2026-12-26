@@ -1,7 +1,7 @@
 # INTEGER_LLM: Inferenz ganz ohne Gleitkomma (`kernels`, `runtime`, `pipeline`, θ_v)
 
-> **Version:** 0.167.0 (θ_v 0.22.0; kernels 0.105.0, runtime 0.119.0, pipeline 0.16.1)
-> **Datum:** 2026-12-25
+> **Version:** 0.168.0 (θ_v 0.22.0; kernels 0.105.0, runtime 0.119.0, pipeline 0.16.1)
+> **Datum:** 2026-12-26
 > **Status:** Rechnet die Modelle des Katalogs bitgleich auf der CPU
 > (`reference`, `cpu-simd` mit NEON und AVX2), auf Apple-Grafik (`metal`)
 > und, nach bestandener Selbstprüfung, auf Karten von NVIDIA und AMD. Das
@@ -672,7 +672,15 @@ aber die numerische Validierung erfolgt ausschließlich auf GPU-Hardware
 
 ## Changelog
 
-### v0.167.0 (2026-12-25, unveröffentlicht, `integer-llm-kernels` 0.105.0, `integer-llm-runtime` 0.119.0): Master nur für die gewählten Matrizen, der Anfangsstand aus dem Modell, `mischer` auch in dichten Ebenen; das Gemisch je Ebene auf beide Karten geteilt (Versuch, aus); der Vorlauf großer Gemische fast doppelt so schnell
+### v0.168.0 (2026-12-26, unveröffentlicht): Das dichte 27B entfernt
+
+- ⚑ **Das dichte 27B ist entfernt** (Festlegung des Projektinhabers vom 2026-12-26): die Einträge `crow-27b-int8` und `crow-27b-ternaer` in `calibrate/src/model_configs.py`, die Zeile in der Namenstafel. Die Bauart „hybrid dicht“ (Familie `qwen3_5-hybrid`) bleibt: Sie trägt das Übersetzungsmodell `parrot-2b-int8`.
+- **Die Bauartproben halten sich jetzt an parrot:** `tests/test_bauarten.py` prüft die leere und die belegte `mlp_only_layers` gegen `parrot-2b-int8` und die Quelle Index-Translate-2B, `tests/test_qwen3_5_mini.py` holt Felder und Tokenizer von dort (beide bestanden, 7 Bauarten geprüft, Zufallsmodell gebaut).
+- Entschlackung, erster Schritt: fünf Ergebnisse längst entfernter Modelle gelöscht (zwei Läufe des ternären 27B unter `BENCHMARKS/Agent/results`, Perplexität und Entscheidung des 14B unter `BENCHMARKS/Inferenz/results`). Die Belege zum 7B bleiben (`calibrate/src/scales.py` zitiert sie), der Stufenvergleich vom 2026-09-30 auch.
+- **K1 nachgefahren** (Bitgleichheit über zwei Architekturen, Stand 0.28.0 mit den AVX2-Kernen von v0.166.0): Konformität 55/55 nativ auf x86_64 mit `reference` und `cpu-simd/avx2`, `dot` der Kerne mit `cpu-simd` grün, `myl-test determinismus` (`standard.plan`) für sparrow und pigeon auf beiden Wegen mit den Vergleichswerten der Mac-Protokolle vom 2026-11-19 (`d82edd72e62910de`, `5d6173b15282dba2`); `vergleich` je Modell `NACHWEIS` über fünf Protokolle. Eingetragen in `BENCHMARKS/Inferenz/results/kreuzhardware.md`.
+- Ergebnisse des 27B unter `BENCHMARKS/Inferenz/results/` gelöscht, `UEBERSICHT.md` neu erzeugt (dabei kam das bisher fehlende parrot dazu); `BENCHMARKS/Agent/stufen_vergleich.py` ohne das ternäre 27B in der Vorgabe. Ältere, datierte Ergebnisse des Agentenvergleichs bleiben.
+
+### v0.167.0 (2026-12-25, `integer-llm-kernels` 0.105.0, `integer-llm-runtime` 0.119.0): Master nur für die gewählten Matrizen, der Anfangsstand aus dem Modell, `mischer` auch in dichten Ebenen; das Gemisch je Ebene auf beide Karten geteilt (Versuch, aus); der Vorlauf großer Gemische fast doppelt so schnell
 
 - ⚑ **Master nur für die gewählten Matrizen** (R10 a, Stufe 1): Eine Matrix einer dichten Ebene (mit Achtsamkeit oder mit Zustandsschicht), die `--auswahl` nicht lernen lässt, hielt bisher Master und Anfangsstand (je 4 Byte je Gewicht), obwohl sie sich nie bewegt. `Shardgewichte::nur_matrizen_setzen` gibt beides ab, und die Matrix rechnet aus dem Original wie die Experten außerhalb von `nur_experten`: `Festmatrix` hält den Tensor des Artefakts (seine Daten teilt er mit dem Modell) und das einmal je Lauf umgerechnete Gewicht der Rechnung (1 Byte je Gewicht). Abdruck, Δ-Abdruck, Standdatei und `gewichte_gesamt` setzen den Master aus dem Original ein, der Versatz der Schrittkennung die volle Länge; die Zahlen bleiben dieselben. Nur was noch Original ist, wird fest (nach `--stand-lesen` behält eine bewegte Matrix ihren Master); `stand_lesen` und `form_setzen` weisen danach ab, und eine Fortschreibung, die eine Matrix ohne Master bewegen wollte (Sofortschritt, Sammlung mit anderer Auswahl), bricht ab (`pruefe_master`), statt sie still auszulassen. `ebenen_training` setzt das bei jeder Auswahl außer `alles`, nicht mit `--rauschen`. `gewichte_der_ebene` nimmt die Paare aus Gewicht und Zeilenshift eigen oder geliehen (`Borrow`).
 - ⚑ **Der Anfangsstand aus dem Modell statt als Kopie** (R10 a, Stufe 2): `Shardgewichte` hielt neben jedem Master eine Kopie des Standes vor dem ersten Schritt (für Δ, Abdruck des Δ, bewegte Gewichte, Paare und den Zug zum Anfang). Bei einer dichten Ebene ist er `master_aus_gewicht(original)`, solange der Bereich aus dem Modell kam (`stand_lesen` setzt nur die Master). `anfang_aus_modell` gibt die Kopie ab (4 Byte je Gewicht der lernenden Matrizen, nur wo sie dem Original gleicht); die Methoden bilden den Anfang Matrix für Matrix neu, `bewegte_gewichte` zählt eine solche Matrix gleich nach dem Bilden, nie alle zugleich. `ebenen_training` setzt das bei jeder Auswahl. ⚠️ `anfangsstand()` zeigt diese Matrizen danach leer.
@@ -1604,11 +1612,11 @@ geordnet (das 27B ist stärker als das 35B):
 | `myelith-8b` | `jay-8b-int8` | Jay 8B - INT8 |
 | `myelith-30b-a3b` | `magpie-30b-a3b-int8` | Magpie 30B A3B - INT8 |
 | `myelith-35b-a3b`, `-int4` | `raven-35b-a3b-int8`, `-int4` | Raven 35B A3B - INT8 / INT4 |
-| `myelith-27b` | `crow-27b-int8` | Crow 27B - INT8 |
 | `myelith-125b-a6b` | `vulture-126b-a7b-int8` | Vulture 126B A7B - INT8 |
 
-Versuchsartefakte tragen ihr Anhängsel statt `-int8` (`crow-27b-ternaer`,
-`raven-35b-a3b-gemischt-50`).
+Versuchsartefakte tragen ihr Anhängsel statt `-int8` (`jay-8b-ternaer-gepackt`,
+`raven-35b-a3b-gemischt-50`). Das dichte 27B (`myelith-27b`, später `crow-27b-int8`) ist
+seit dem 2026-12-26 entfernt.
 
 - ⚑ **Abdrücke, Register und Konformitätsvektoren bleiben gültig.** In
   keiner gehashten Datei eines Artefakts steht der Name; `model_config.json`

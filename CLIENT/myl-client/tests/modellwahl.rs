@@ -69,11 +69,11 @@ fn mit(ordner: &std::path::Path, gewaehlt: &str) -> Einstellungen {
 /// (2026-10-17): In der Wahl stand bis CLIENT v0.168.0 der Ordnername.
 #[test]
 fn ein_artefakt_ohne_katalog_heisst_nach_dem_schema() {
-    let ordner = artefakte("schema", &["crow-27b-ternaer"]);
-    let e = mit(&ordner, "crow-27b-ternaer");
+    let ordner = artefakte("schema", &["otter-126b-a7b-int4"]);
+    let e = mit(&ordner, "otter-126b-a7b-int4");
     let namen: Vec<String> = liste(&e).into_iter().filter(|m| !m.ueber_netz).map(|m| m.name).collect();
     // ⚑ Seit CLIENT v0.175.0 privat: Es steht nicht auf der Netzliste.
-    assert_eq!(namen, vec!["Crow 27B - TERNÄR (privat)"]);
+    assert_eq!(namen, vec!["Otter 126B A7B - INT4 (privat)"]);
     let _ = std::fs::remove_dir_all(&ordner);
 }
 

@@ -82,11 +82,11 @@ def main() -> int:
                 print("[bauarten] ⛔️ Gegenprobe: eine falsche Ebenenzahl fiel nicht auf")
                 fehler += 1
     # Eine leere Ausnahmeliste traegt, eine belegte bricht ab, statt still falsch zu bauen.
-    dichter = REPO / "MODELS" / "llm" / "Qwen3.8-27B" / "config.json"
+    dichter = REPO / "MODELS" / "llm" / "Index-Translate-2B" / "config.json"
     if dichter.is_file():
         roh = json.loads(dichter.read_text(encoding="utf-8"))
         roh["text_config"]["mlp_only_layers"] = []
-        e = MODEL_CONFIGS["crow-27b-int8"]
+        e = MODEL_CONFIGS["parrot-2b-int8"]
         erzeugt = erkennen(roh).erzeuger(roh, e["variant"], e["verified"], e["hf_model_id"])
         if feldabgleich(erzeugt, flach(roh))["ungelesen"]:
             print("[bauarten] ⛔️ eine leere mlp_only_layers gilt als ungelesen")

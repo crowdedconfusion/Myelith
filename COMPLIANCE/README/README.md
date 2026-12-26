@@ -1,7 +1,7 @@
 # COMPLIANCE: was Myelith dem Recht zusagt
 
-> **Version:** 0.13.2
-> **Datum:** 2026-12-25
+> **Version:** 0.13.3
+> **Datum:** 2026-12-26
 > **Status:** Die Pflichten aus der KI-Verordnung sind dokumentiert und,
 > soweit technisch, umgesetzt; die Einordnung Artikel für Artikel steht in
 > der [Selbsteinschätzung](../de/Selbsteinschaetzung.md). Offen: ein
@@ -46,6 +46,10 @@ Schutzfilter (`CLIENT/myl-client/src/schutzfilter.rs`), Notaus
 (`AGENT_LAYER/local-agent/src/notaus.rs`).
 
 ## Changelog
+
+### v0.13.3 (2026-12-26): Das dichte 27B entfernt
+
+- `NOTICES.md` (`notices.py`) und `ethics/Modellkarte.md` (`modellkarte.py`) neu erzeugt: ohne `crow-27b-int8`, das am 2026-12-26 auf Festlegung des Projektinhabers entfernt wurde; die Lizenzdateien von Qwen3.8-27B und Ternary Bonsai 2 27B mit ihren Quellen gelöscht. `lizenztexte.py`, `notices.py` und `kryptoinventar.py` mit `--pruefe` bestanden.
 
 ### v0.13.2 (2026-12-25): Kalter Klon mit 60 Minuten
 

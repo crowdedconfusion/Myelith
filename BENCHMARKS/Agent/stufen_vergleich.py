@@ -38,7 +38,7 @@ ARTEFAKTE = WURZEL / "INTEGER_LLM" / "artifacts"
 
 #: ⚑ **Das langsamste zuletzt**: Das ternaere 27B bereitet mit rund 12 Token/s
 #: vor und haelt sonst alle anderen auf.
-VORGABE_MODELLE = "raven-35b-a3b-int8,magpie-30b-a3b-int8,jay-8b-int8,pigeon-4b-int8,crow-27b-ternaer"
+VORGABE_MODELLE = "raven-35b-a3b-int8,magpie-30b-a3b-int8,jay-8b-int8,pigeon-4b-int8"
 
 
 def saaten_ziehen(n: int) -> list[int]:

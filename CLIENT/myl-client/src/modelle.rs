@@ -829,7 +829,6 @@ mod empfehlung_proben {
             ("sparrow-0.6b-int8", "Sparrow 0.6B - INT8"),
             ("jay-8b-ternaer-gepackt", "Jay 8B - TERNÄR GEPACKT"),
             ("raven-35b-a3b-gemischt-50", "Raven 35B A3B - GEMISCHT 50"),
-            ("crow-27b-ternaer", "Crow 27B - TERNÄR"),
             ("otter-126b-a7b-int4", "Otter 126B A7B - INT4"),
             ("126b-a7b-int8", "126B A7B - INT8"),
             ("myelith-4b", "Myelith 4B - INT8"),

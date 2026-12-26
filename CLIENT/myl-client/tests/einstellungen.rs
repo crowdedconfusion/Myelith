@@ -130,7 +130,9 @@ fn eine_alte_ablage_findet_ihr_artefakt_wieder() {
         // im Katalog, auch mit eigenem Anhaengsel.
         ("INTEGER_LLM/artifacts/myelith-35b-a3b-int4", "INTEGER_LLM/artifacts/raven-35b-a3b-int4"),
         ("/anderswo/myelith-0.6b", "/anderswo/sparrow-0.6b-int8"),
-        ("/anderswo/myelith-27b-ternaer", "/anderswo/crow-27b-ternaer"),
+        // ⛔️ Das dichte 27B ist am 2026-12-26 entfallen.
+        ("/anderswo/myelith-27b-ternaer", "/anderswo/jay-8b-int8"),
+        ("/anderswo/crow-27b-int8", "/anderswo/jay-8b-int8"),
     ] {
         // ⚑ Geschrieben mit dem echten Schreiber: Eine von Hand
         // getippte Ablage koennte Felder auslassen, die es gibt, und

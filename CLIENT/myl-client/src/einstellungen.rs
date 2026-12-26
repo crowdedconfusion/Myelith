@@ -591,7 +591,7 @@ impl Einstellungen {
         // naechstgelegene; und es verlangt 5 GB Platte statt 32. Wer
         // von einem 7B kam, hat nicht zwangslaeufig Platz fuer ein
         // 30B.
-        const ALT_NEU: [(&str, &str); 7] = [
+        const ALT_NEU: [(&str, &str); 11] = [
             ("qwen2.5-0.5b", "sparrow-0.6b-int8"),
             ("qwen2.5-7b", "pigeon-4b-int8"),
             ("myelith-0.5b", "sparrow-0.6b-int8"),
@@ -603,6 +603,13 @@ impl Einstellungen {
             ("myelith-14b", "pigeon-4b-int8"),
             ("qwen3-30b-a3b", "magpie-30b-a3b-int8"),
             ("qwen3-4b", "pigeon-4b-int8"),
+            // ⛔️ Entfernt am 2026-12-26 (Festlegung des Projektinhabers):
+            // das dichte 27B in allen Formen; naechstgelegen ist das
+            // groesste verbliebene dichte Modell.
+            ("crow-27b-int8", "jay-8b-int8"),
+            ("crow-27b-ternaer", "jay-8b-int8"),
+            ("myelith-27b", "jay-8b-int8"),
+            ("myelith-27b-ternaer", "jay-8b-int8"),
         ];
         // ⚑ **Die vierte Wanderung (2026-09-30) ist ein Umzug**: Die
         //   mitgelieferten Kisten liegen jetzt unter `AGENT_LAYER`. Ein

@@ -253,53 +253,10 @@ MODEL_CONFIGS = {
         "verified": "MODELS/llm/Ternary-Bonsai-8B-unpacked/config.json@2026-09-28",
         "hf_model_id": "prism-ml/Ternary-Bonsai-8B-unpacked",
     },
-    # ⚑ **Qwen3.8-27B in int8** (2026-10-21; Name nach der Regel des
-    # Bauskripts: 26,90 Mrd. gerundet, `namensvorschlaege`). Dieselbe Form
-    # wie das ternaere 27B darunter, Feld fuer Feld gegen
-    # MODELS/llm/Qwen3.8-27B/config.json gehalten: 64 Ebenen, 48 mit linearer
-    # und 16 mit voller Aufmerksamkeit, dichtes MLP, Lizenz Apache-2.0. Anders
-    # nur `mtp_num_hidden_layers` (Quelle 1, Inferenz 0, wie beim 35B) und
-    # die Herkunft: BF16-Gewichte, kein gedrehtes Paket. Gebaut und gemessen
-    # wird es auf der Mietmaschine (Festlegung des Projektinhabers).
-    "crow-27b-int8": {
-        "rms_norm_offset": 1.0,
-        "family": "qwen3_5-hybrid",
-        "variant": "27b",
-        "num_layers": 64,
-        "hidden_size": 5120,
-        "intermediate_size": 17408,
-        "num_heads": 24,
-        "num_kv_heads": 4,
-        "head_dim": 256,
-        "vocab_size": 248320,
-        "max_context": 262144,
-        "tie_word_embeddings": False,
-        "attention_bias": False,
-        "qk_norm": True,
-        "num_experts": 0,
-        "layer_types": (["linear_attention"] * 3 + ["full_attention"]) * 16,
-        "linear_num_key_heads": 16,
-        "linear_num_value_heads": 48,
-        "linear_key_head_dim": 128,
-        "linear_value_head_dim": 128,
-        "linear_conv_kernel_dim": 4,
-        "output_gate_type": "sigmoid",
-        "mtp_num_hidden_layers": 0,
-        "rope_theta": 10000000.0,
-        "attn_output_gate": True,
-        "full_attention_interval": 4,
-        "rms_norm_eps": 1e-06,
-        "hidden_act": "silu",
-        "partial_rotary_factor": 0.25,
-        "rotary_dim": 64,
-        "mrope_section": [11, 11, 10],
-        "ausgang_auf_v": True,
-        "verified": "MODELS/llm/Qwen3.8-27B/config.json@2026-10-21",
-        "hf_model_id": "Qwen/Qwen3.8-27B",
-    },
     # ⚑ **Das Uebersetzungsmodell** (2026-11-10, Name vom Projektinhaber).
-    # Dieselbe Form wie das 27B, kleiner und mit gebundener Einbettung, Feld
-    # fuer Feld gegen IndexTeam/Index-Translate-2B gehalten. Nur fuer Buecher:
+    # Hybrid dicht (Gated DeltaNet und volle Aufmerksamkeit, dichtes MLP), mit
+    # gebundener Einbettung, Feld fuer Feld gegen IndexTeam/Index-Translate-2B
+    # gehalten; seit 2026-12-26 auch der Traeger der Bauartproben. Nur fuer Buecher:
     # Es steht nicht in der Reihung der Gespraechsmodelle und nicht im Netz.
     "parrot-2b-int8": {
         "rms_norm_offset": 1.0,
@@ -336,64 +293,6 @@ MODEL_CONFIGS = {
         "ausgang_auf_v": True,
         "verified": "MODELS/llm/Index-Translate-2B/config.json@2026-11-10",
         "hf_model_id": "IndexTeam/Index-Translate-2B",
-    },
-    # ⚠️ **Arbeitsname.** Ternary Bonsai 2 27B (PrismML, Apache-2.0),
-    # eine ternaer nachtrainierte Qwen3.5-Architektur: 64 Ebenen, davon 48
-    # mit linearer Aufmerksamkeit und 16 mit voller, dichtes MLP. Die
-    # Gewichte liegen als MLX-Paket mit 2 Bit je Gewicht vor, und die
-    # Eingaenge der meisten Projektionen sind mit einer festen
-    # Hadamard-Drehung gedreht (`calibrate/src/gedrehtes_paket.py`).
-    #
-    # **Drei Felder verlangen eine Entscheidung:**
-    #
-    # 1. `output_gate_type` steht in der Quelle auf `"swish"`, hier auf
-    #    `"sigmoid"`. ⚑ Das Feld der Quelle meint die gegatete Norm der
-    #    linearen Aufmerksamkeit; das Tor am Ausgang der vollen
-    #    Aufmerksamkeit rechnet die Referenz fest mit `sigmoid`, und genau
-    #    das beschreibt dieses Feld im Artefakt. Belegt durch die
-    #    Gleitkomma-Perplexitaet (11,37 auf zwei Sequenzen).
-    # 2. `rms_norm_offset` ist 1,0 wie beim 35B, obwohl das Paket den
-    #    Versatz schon eingerechnet hat: Der Lader zieht ihn ab
-    #    (`gedrehtes_paket`), und der Export rechnet ihn wieder ein. Ohne
-    #    den Abzug gemessen: Perplexitaet 1,3 Millionen.
-    # 3. `paket` und `gedreht` beschreiben die Quelle und kommen nicht ins
-    #    Artefakt; dort steht die Drehung als Merkmal `gedreht`.
-    "crow-27b-ternaer": {
-        "rms_norm_offset": 1.0,
-        "paket": "MODELS/llm/Ternary-Bonsai-2-27B-mlx",
-        "gedreht": True,
-        "family": "qwen3_5-hybrid",
-        "variant": "27b",
-        "num_layers": 64,
-        "hidden_size": 5120,
-        "intermediate_size": 17408,
-        "num_heads": 24,
-        "num_kv_heads": 4,
-        "head_dim": 256,
-        "vocab_size": 248320,
-        "max_context": 262144,
-        "tie_word_embeddings": False,
-        "attention_bias": False,
-        "qk_norm": True,
-        "num_experts": 0,
-        "layer_types": (["linear_attention"] * 3 + ["full_attention"]) * 16,
-        "linear_num_key_heads": 16,
-        "linear_num_value_heads": 48,
-        "linear_key_head_dim": 128,
-        "linear_value_head_dim": 128,
-        "linear_conv_kernel_dim": 4,
-        "output_gate_type": "sigmoid",
-        "mtp_num_hidden_layers": 0,
-        "rope_theta": 10000000.0,
-        "attn_output_gate": True,
-        "full_attention_interval": 4,
-        "rms_norm_eps": 1e-06,
-        "hidden_act": "silu",
-        "partial_rotary_factor": 0.25,
-        "rotary_dim": 64,
-        "mrope_section": [11, 11, 10],
-        "verified": "MODELS/llm/Ternary-Bonsai-2-27B-mlx/config.json@2026-09-28",
-        "hf_model_id": "prism-ml/Ternary-Bonsai-2-27B-mlx-2bit",
     },
     # Verifiziert gegen den lokalen Snapshot
     # MODELS/llm/Qwen3-30B-A3B/config.json, Revision

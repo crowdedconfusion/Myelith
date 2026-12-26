@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-**Die hybride dichte Bauart am Zufallsmodell** (Qwen3.8-27B, 2026-10-21).
+**Die hybride dichte Bauart am Zufallsmodell** (2026-10-21; Felder und Tokenizer der Quelle seit 2026-12-26 aus Index-Translate-2B, dem Uebersetzungsmodell derselben Bauart).
 
 Ein winziges Modell derselben Form wie Qwen3.8-27B (vier Ebenen, drei mit
 linearer und eine mit voller Aufmerksamkeit, dichtes MLP, Ausgangstor,
@@ -53,7 +53,7 @@ from src.bauarten import erkennen  # noqa: E402
 from src.konfigabgleich import feldabgleich, flach  # noqa: E402
 from src.model_configs import LOKALE_EINTRAEGE  # noqa: E402
 
-ECHT = WURZEL / "MODELS" / "llm" / "Qwen3.8-27B"
+ECHT = WURZEL / "MODELS" / "llm" / "Index-Translate-2B"
 TOKENIZER_DATEIEN = ("tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt", "chat_template.jinja")
 NAME = f"myelith-probe-qwen35-mini-{os.getpid()}"
 QUELLORDNER = WURZEL / "MODELS" / "llm" / f"_probe-qwen35-mini-{os.getpid()}"
